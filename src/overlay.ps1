@@ -22,6 +22,18 @@ function Test-ChatOverlayAutoStart {
     return [bool](Get-ChatOverlayConfig).autoStart
 }
 
+function Test-ChatOverlayVsCodeOnly {
+    # chatoverlay -AutoStart vscode: autoStart kept as that word, which
+    # every other reader takes as on - [bool] of a non-empty string, as
+    # config.rs's flag and the extension do - so a VS Code window starts the
+    # overlay and a shell's start (Start-ChatShellDuties, Test-ChatShellDuty)
+    # leaves it be.
+    Set-StrictMode -Off
+    if (-not (Test-Path -LiteralPath $script:ChatqConfigPath)) { return $false }
+    $cfg = Read-ChatqJson $script:ChatqConfigPath
+    return ("$($cfg.overlay.autoStart)" -eq 'vscode')
+}
+
 function Start-ChatOverlayAuto {
     <#
     The overlay started if it should be and is not running: what a new shell
@@ -513,7 +525,7 @@ function chatoverlay {
     .PARAMETER Print
     One pass, drawn in this console.
     .PARAMETER AutoStart
-    on (the default on Windows): start it with every new shell and every VS Code window, the way the watcher comes back after a reboot. off: only when asked for by name.
+    on (the default on Windows): start it with every new shell and every VS Code window, the way the watcher comes back after a reboot. vscode: with every VS Code window, never with a shell. off: only when asked for by name. A shell started to run a command (powershell -Command, -File or -EncodedCommand, with no -NoExit) never starts it.
     .PARAMETER Hotkey
     The key that unlocks it or shows it: Ctrl+Alt+Shift+O by default, none for no key.
     .PARAMETER LiveUsage
@@ -561,7 +573,7 @@ function chatoverlay {
     param(
         [switch]$Stop, [switch]$Unlock, [switch]$Lock, [switch]$Reset, [switch]$Print,
         [switch]$Collapse, [switch]$Expand, [switch]$Refresh, [switch]$Console,
-        [ValidateSet('on', 'off')][string]$AutoStart,
+        [ValidateSet('on', 'off', 'vscode')][string]$AutoStart,
         [string]$Hotkey,
         [string]$ConsoleHotkey,
         [ValidateSet('on', 'off')][string]$LiveUsage,
@@ -593,14 +605,16 @@ function chatoverlay {
             return
         }
         if (Stop-ChatOverlay) {
-            $after = if (-not $auto) { '' } elseif (Test-ChatOverlayClosedByHand) { $until } else { ' - the next shell or VS Code window starts it again' }
+            $after = if (-not $auto) { '' } elseif (Test-ChatOverlayClosedByHand) { $until } elseif (Test-ChatOverlayVsCodeOnly) { ' - the next VS Code window starts it again' } else { ' - the next shell or VS Code window starts it again' }
             Write-Host "  overlay closed$after" -ForegroundColor DarkGray
         }
         else { Write-Host '  asked the overlay to close - it has not yet; data/logs/overlay.log may say why' -ForegroundColor Yellow }
         return
     }
     $set = @{}
-    if ($AutoStart) { $set.autoStart = ($AutoStart -eq 'on') }
+    # vscode is kept as the word: every reader but a shell's start takes it
+    # as on (Test-ChatOverlayVsCodeOnly)
+    if ($AutoStart) { $set.autoStart = if ($AutoStart -eq 'vscode') { 'vscode' } else { $AutoStart -eq 'on' } }
     if ($LiveUsage) { $set.liveUsage = ($LiveUsage -eq 'on') }
     if ($Theme) { $set.theme = $Theme.ToLowerInvariant() }
     if ($UsageView) { $set.usageView = $UsageView.ToLowerInvariant() }
@@ -649,7 +663,11 @@ function chatoverlay {
         Set-ChatOverlayConfig $set
         # on asked for by name: a close by hand no longer holds it off
         if ($set.autoStart) { Clear-ChatOverlayClosed }
-        if ($set.ContainsKey('autoStart')) { Write-Host "  start with every shell and VS Code window: $AutoStart" -ForegroundColor Green }
+        if ($set.ContainsKey('autoStart')) {
+            # the extension's Overlay: start by itself reads these lines back
+            if ($AutoStart -eq 'vscode') { Write-Host '  start with every VS Code window, not a shell: vscode' -ForegroundColor Green }
+            else { Write-Host "  start with every shell and VS Code window: $AutoStart" -ForegroundColor Green }
+        }
         if ($set.ContainsKey('liveUsage')) { Write-Host "  live usage: $LiveUsage" -ForegroundColor Green }
         if ($set.ContainsKey('hotkey')) { Write-Host "  hotkey: $($set.hotkey)" -ForegroundColor Green }
         if ($set.ContainsKey('consoleHotkey')) { Write-Host "  console hotkey: $($set.consoleHotkey)" -ForegroundColor Green }
@@ -755,7 +773,7 @@ function chatoverlay {
         Write-Host "  chatoverlay -Stop, or its x, closes it until you next sign in $($script:ChatqDot) -AutoStart off keeps it to when you start it" -ForegroundColor DarkGray
     }
     elseif ((Get-ChatOverlayConfig).autoStart) {
-        Write-Host "  chatoverlay -Stop closes it $($script:ChatqDot) it starts again with every shell and VS Code window unless -AutoStart off" -ForegroundColor DarkGray
+        Write-Host "  chatoverlay -Stop closes it $($script:ChatqDot) it starts again with every $(if (-not (Test-ChatOverlayVsCodeOnly)) { 'shell and ' })VS Code window unless -AutoStart off" -ForegroundColor DarkGray
     }
     else { Write-Host "  chatoverlay -Stop closes it $($script:ChatqDot) -AutoStart on brings it back with every shell and VS Code window" -ForegroundColor DarkGray }
 }

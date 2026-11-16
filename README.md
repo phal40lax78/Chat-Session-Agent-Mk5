@@ -1916,12 +1916,17 @@ Windows no wider than a chat's tile, about 150 units:
 comes back after a reboot, and when a VS Code window starts - the extension
 starts it as the window opens, or on a first install the moment it has
 copied the scripts, without waiting on its setup's profile question. One
-already running is left alone.
+already running is left alone. A shell started to run a command -
+`powershell -Command`, `-File` or `-EncodedCommand` with no `-NoExit`, as
+some programs run one at sign-in - is not a new shell here: it starts
+nothing.
 `chatoverlay -AutoStart off` keeps it to when you start it, and so does
 **Chat Manager: Overlay: start by itself...** in VS Code's command palette
-(On or Off; Off also closes a running overlay), with no terminal needed.
-Both set `overlay.autoStart` in `data/config.json`. On macOS it starts that
-way only after `chatoverlay -AutoStart on`.
+(On, VS Code only or Off; Off also closes a running overlay), with no
+terminal needed. `chatoverlay -AutoStart vscode` (**VS Code only**) starts
+it with every VS Code window and never with a shell. All of them set
+`overlay.autoStart` in `data/config.json`. On macOS it starts that way
+only after `chatoverlay -AutoStart on` or `vscode`.
 
 **A close by hand holds until you next sign in,** on Windows. The panel's
 ×, the tray's **Quit** and `chatoverlay -Stop` keep it closed: a new shell
@@ -2746,7 +2751,7 @@ chatoverlay -Recent 10            # ten chats not open under the rest; 0 for non
 | `hotkey` | `Ctrl+Alt+Shift+O` | `chatoverlay -Hotkey Ctrl+Win+F9`; `none` for no key |
 | `consoleHotkey` | `Ctrl+Alt+Shift+Q` | opens the console, or brings it forward when another window covers it; again while it is in front, the panel; `chatoverlay -ConsoleHotkey none` for no key |
 | `cutOff` | `true` | `false`: no cut-off rows; the scan for them still runs while `autoContinue` asks, or auto-continue is on for anything, and stops with all off |
-| `autoStart` | `true` on Windows, `false` on macOS | with every new shell and VS Code window; `chatoverlay -AutoStart off`, or **Chat Manager: Overlay: start by itself...** in VS Code's command palette |
+| `autoStart` | `true` on Windows, `false` on macOS | with every new shell and VS Code window; `"vscode"`: with every VS Code window, never a shell; `chatoverlay -AutoStart on\|off\|vscode`, or **Chat Manager: Overlay: start by itself...** in VS Code's command palette |
 | `usageView` | `lines` | macOS and `-Print`: `bars` for a bar and reset countdown per window; `chatoverlay -UsageView bars`. The Windows panel draws a gauge, its figures on its card, whatever this says |
 | `liveUsage` | `true`, `false` on macOS | `chatoverlay -LiveUsage off` |
 | `copilotUsage` | `true` | `chatoverlay -CopilotUsage off`: no Copilot line, and `gh` never run for it |

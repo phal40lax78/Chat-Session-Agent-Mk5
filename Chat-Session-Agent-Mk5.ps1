@@ -20,7 +20,7 @@ Then type chat for the cheat sheet. Everything else is in README.md.
 # handing back what you already had. extension/package.json carries the same
 # version: the extension installs this copy by it, and extension/build.js
 # refuses to pack the two apart.
-$script:ChatVersion = '1.3.3'
+$script:ChatVersion = '1.3.4'
 
 # The tool's folder and this file, read here once and never inside a function:
 # data/ sits in that folder, and the profile line, the watcher and the overlay
@@ -180,10 +180,12 @@ if ($MyInvocation.InvocationName -ne '.') {
     Write-Host ''
 }
 elseif (-not $env:CHATQ_WATCHER -and -not $env:CHATQ_OVERLAY -and -not $env:CLAUDECODE -and [Environment]::UserInteractive -and
-    $Host.Name -in 'ConsoleHost', 'Visual Studio Code Host' -and -not $ExecutionContext.SessionState.PSVariable.GetValue('global:ChatShellLazy')) {
+    $Host.Name -in 'ConsoleHost', 'Visual Studio Code Host' -and -not $ExecutionContext.SessionState.PSVariable.GetValue('global:ChatShellLazy') -and
+    -not (Test-ChatShellScripted)) {
     # The watcher and the overlay back after a reboot, and the phone's
     # listening (Start-ChatShellDuties). Not in a lazy shell: it ran them as
     # it opened (Enter-ChatShell), and this is its first use loading the tool.
     # Asked of the session, not Get-Variable, which files a miss in $Error.
+    # Not in a shell started to run a command (Test-ChatShellScripted).
     Start-ChatShellDuties
 }

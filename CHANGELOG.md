@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.3.4 — A program's PowerShell at sign-in no longer starts the overlay
+
+- **A shell started to run a command runs none of a shell's start.** A
+  program that asks PowerShell one thing at sign-in - here a monitor-name
+  query, `powershell.exe -command & {Get-WmiObject WmiMonitorID ...}`,
+  run eight times in the first minute - does so without `-NoProfile`, so
+  the profile line loaded the tool and its shell start brought the overlay
+  up a minute after sign-in, long before VS Code. A shell whose command
+  line has `-Command`, `-File` or `-EncodedCommand` (or a short form:
+  `-c`, `-f`, `-fi`, `-e`, `-ec`, `-en`, `-com`...) with no `-NoExit`
+  before it now starts neither the overlay nor the watcher, and marks
+  nothing ([Test-ChatShellScripted](src/shell.ps1)). VS Code's terminal
+  starts its shell with `-NoExit -Command`, and the PowerShell
+  extension's console is host `Visual Studio Code Host`, so both still
+  count as a shell; a bare command with no switch is not told apart.
+- **`chatoverlay -AutoStart vscode`: the overlay with VS Code alone.** A
+  third setting beside on and off: every VS Code window starts it, a
+  shell never does ([Test-ChatOverlayVsCodeOnly](src/overlay.ps1)), so a
+  terminal opened before VS Code leaves it down. **Chat Manager: Overlay:
+  start by itself...** offers it as **VS Code only**. It is kept as
+  `"autoStart": "vscode"` in `data/config.json`, which the panel and an
+  older copy read as on. The default stays on: a `claude` chat in a plain
+  terminal is on the panel too, marked `>_`.
+
 ## 1.3.3 — Demo mode scenes drive the pointer
 
 - **A scene can hover a quest and click the keys under its card, with no

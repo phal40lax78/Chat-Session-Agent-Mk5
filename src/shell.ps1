@@ -284,10 +284,11 @@ function Start-ChatShellDuties {
     catch {}
     # The overlay, the same way back after a reboot: on by default on
     # Windows, since a chat clicked in it opens as a tab; chatoverlay
-    # -AutoStart off keeps it to when it is asked for. One file read and
-    # a lock check when it is running already.
+    # -AutoStart off keeps it to when it is asked for, and -AutoStart vscode
+    # to a VS Code window's start (Test-ChatOverlayVsCodeOnly). One file read
+    # and a lock check when it is running already.
     try {
-        if ((Start-ChatOverlayAuto) -eq 'started') { Write-Host '  chatoverlay started' -ForegroundColor DarkGray }
+        if (-not (Test-ChatOverlayVsCodeOnly) -and (Start-ChatOverlayAuto) -eq 'started') { Write-Host '  chatoverlay started' -ForegroundColor DarkGray }
     }
     catch {}
 }
@@ -330,6 +331,47 @@ function Get-ChatShellSignInAt {
     }
     catch {}
     return $null
+}
+
+function Test-ChatShellScripted {
+    <#
+    Whether this shell was started to run something and exit - powershell
+    -Command, -File or -EncodedCommand (any of their short forms) with no
+    -NoExit - rather than for a person to type in. Such a shell still runs
+    the profile unless -NoProfile, so a program that asks PowerShell one
+    thing at sign-in (a monitor's name, say) would otherwise start the
+    watcher and the overlay with it. -NoExit is a shell kept open: VS Code's
+    terminal starts one with -NoExit -Command for its shell integration.
+    The PowerShell extension's console is one too, whatever its command
+    line: its host is 'Visual Studio Code Host'.
+    Everything after -Command or -File is the command or the script's own
+    arguments, so the first of them ends the look. A bare command with no
+    switch before it is not told apart. $Arguments is the tests' stand-in
+    for the process's own, the program's path left out; so is
+    $global:ChatShellArgsSeam, for a test's child process, itself started
+    with -Command, to load its profile as a shell a person opened does.
+    #>
+    param([string[]]$Arguments)
+    Set-StrictMode -Off
+    if (-not $PSBoundParameters.ContainsKey('Arguments')) {
+        $seam = $ExecutionContext.SessionState.PSVariable.GetValue('global:ChatShellArgsSeam')
+        $all = [Environment]::GetCommandLineArgs()
+        $Arguments = if ($null -ne $seam) { @($seam) } elseif ($all.Count -gt 1) { $all[1..($all.Count - 1)] } else { @() }
+        # the PowerShell extension's console: started with -Command and no
+        # -NoExit, Editor Services keeping it open for a person to type in
+        if ($Host.Name -eq 'Visual Studio Code Host') { return $false }
+    }
+    foreach ($a in $Arguments) {
+        if ($a -notmatch '^(?:--|-|/)([A-Za-z]+)$') { continue }
+        $k = $Matches[1].ToLowerInvariant()
+        if ($k.Length -ge 3 -and 'noexit'.StartsWith($k)) { return $false }
+        if ($k -in 'c', 'f', 'e', 'ec', 'cwa') { return $true }
+        # two letters on: -fi, -en; not -co, which pwsh's -ConfigurationName shares
+        if ($k.Length -ge 2 -and $k -ne 'co') {
+            foreach ($w in 'command', 'file', 'encodedcommand', 'commandwithargs') { if ($w.StartsWith($k)) { return $true } }
+        }
+    }
+    return $false
 }
 
 function Test-ChatShellDuty {
@@ -386,11 +428,12 @@ function Test-ChatShellDuty {
     # -AutoStart off, not running, and not closed by hand since this sign-in
     # (Start-ChatOverlayAuto). On by default on Windows, so a close by hand
     # left to the tool would load it in every shell until the next sign-in.
+    # -AutoStart vscode is off to a shell (Test-ChatOverlayVsCodeOnly).
     $win = [System.Environment]::OSVersion.Platform -eq 'Win32NT'
     if ($win -or $ExecutionContext.SessionState.PSVariable.GetValue('IsMacOS')) {
         $o = & $prop $cfg 'overlay'
         $a = & $prop $o 'autoStart'
-        $auto = if ($null -ne $a) { [bool]$a } else { $win }
+        $auto = if ("$a" -eq 'vscode') { $false } elseif ($null -ne $a) { [bool]$a } else { $win }
         if ($auto -and -not (Test-ChatqLockHeld $p.OverlayLock)) {
             # Test-ChatOverlayClosedByHand's test, a state that will not read
             # being no close, as it is there
@@ -576,8 +619,9 @@ function global:$n {
 
     if (-not $again) { Register-ChatKeyHandlers }
     if ([System.IO.File]::Exists($script:ChatTombPath)) { Start-ChatGhostWatch }
-    # loaded at once only when a duty has something to start
-    if ((Test-ChatShellDuty) -and (Import-ChatTool)) { Start-ChatShellDuties }
+    # loaded at once only when a duty has something to start, and never in a
+    # shell started to run a command (Test-ChatShellScripted)
+    if (-not (Test-ChatShellScripted) -and (Test-ChatShellDuty) -and (Import-ChatTool)) { Start-ChatShellDuties }
     return $true
 }
 

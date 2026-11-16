@@ -52,8 +52,9 @@ those commands and keeps them up to date.
 4. On Windows it starts the overlay as soon as step 1 is done, without
    waiting on step 2's question, and does so with every window after that
    unless it is running already. **Chat Manager: Overlay: start by
-   itself...** in the command palette turns that On or Off - Off also
-   closes a running overlay - with no terminal needed.
+   itself...** in the command palette turns that On, VS Code only (with
+   a VS Code window, never with a shell) or Off - Off also closes a
+   running overlay - with no terminal needed.
    `chatoverlay -AutoStart off` in a terminal sets the same switch,
    `overlay.autoStart` in `data/config.json`, and leaves a running one
    up.
