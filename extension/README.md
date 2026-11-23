@@ -28,6 +28,7 @@ those commands and keeps them up to date.
 - **Continues what the usage limit cut off:** once the limit is over the overlay asks, and continues the chats it cut off on a click - the default - or, chosen, a chat the limit stopped gets "Continue from where you left off." by itself a minute after the reset. **Auto-continue cut-off chats...** in the command palette picks Continue, Ask or Leave, the same switch as `chatq -AutoContinue on|ask|off` and the overlay's settings box, kept in `data/config.json` rather than a VS Code setting. After an automatic run the window offers to show the chat in words of its own.
 - **Skin pack: import a .zip...** in the command palette (Windows only) adds a character's skin pack from a .zip to the overlay's `data/skins/` folder and has the running overlay wear it. A pack with the id of one you have asks before it replaces it, and keeps the old one in `data/skins/.replaced/`; a refusal says what to fix.
 - **Skin pack: export as a .zip...** (Windows only) saves a pack you have as a .zip to share or keep, or the built-in skin as a starter of your own to import and edit.
+- **Uninstall everything...** in the command palette runs `chatuninstall -All` and then uninstalls this extension, asking first. It stops, and keeps the extension, if the tool folder is still there afterwards.
 
 ![chatrm after Tab: the whole title filled in, quoted, with its age and match count, beside the chat panel](https://raw.githubusercontent.com/phal40lax78/Chat-Session-Agent-Mk5/main/docs/demo-2-tab.png)
 
@@ -103,9 +104,14 @@ are still read where the new ones are unset.
 
 ## Uninstalling
 
-Uninstalling the extension leaves the PowerShell commands working. To remove
-them as well, run `chatuninstall` in a terminal (`-All` also deletes the tool
-folder and its `data/`).
+**Chat Manager: Uninstall everything...** in the command palette removes the
+terminal half and the extension in one step: the profile line, the watcher, the
+overlay, and the tool folder with its `data/`. Uninstalling the extension in
+the Extensions view alone drops the profile line and stops the watcher and the
+overlay at VS Code's next start, and keeps the tool folder; `chatinstall` puts
+the line back. `chatuninstall` in a terminal does the same by hand (`-All` also
+deletes the tool folder and its `data/`), and warns while the extension is
+still installed.
 
 ## More
 

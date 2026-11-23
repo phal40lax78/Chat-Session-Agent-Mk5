@@ -1,5 +1,56 @@
 # Changelog
 
+## 1.3.6 — Uninstall is one step
+
+- **Chat Manager: Uninstall everything...** After `chatuninstall -All` in a
+  terminal, the next VS Code window's setup put the scripts back in the
+  tool folder and started the overlay again, since the extension was
+  still installed. The command is the one step
+  ([uninstallAll](extension/extension.js)): a modal question naming the
+  tool folder and what goes - the profile line, the watcher, the overlay,
+  the question hook where it is on, and the folder with its `data/` - then
+  `chatuninstall -All` through the folder's loader. Its refusals are asked
+  first (the hidden `-Preflight`), so a refused uninstall leaves every
+  PowerShell's profile line as it was; only then each other PowerShell's
+  profile line is taken out, and `-All` runs. Meanwhile this window
+  neither sets up nor starts the overlay, waits (up to 20 s) for a setup
+  already running, and closes its folder watches on `data/`. A folder
+  still there afterwards - archived chats, a hand-added
+  question hook, a hook that could not be removed, a file held open -
+  stops it: chatuninstall's own words are shown and the extension stays.
+  With the folder gone, or never there, the extension uninstalls itself
+  and offers a reload. Never in a git checkout, which `-All` would delete
+  the work in.
+- **Uninstalling the extension takes the terminal half out too.**
+  package.json's `vscode:uninstall` runs [uninstall.js](extension/uninstall.js)
+  at VS Code's first start after the extension is removed - not on an
+  update: a plain `chatuninstall`, which drops the profile line and stops
+  the watcher and the overlay in every PowerShell, and keeps the folder
+  and its `data/`. VS Code gives the hook no settings, so the folder comes
+  from `data/uninstall.json` in the extension's own folder, written at
+  activation and at each setup ([noteForUninstall](extension/extension.js)), so a
+  folder set later is the one cleaned, and gone with
+  it; nothing is written elsewhere. A later install of the same version
+  asks about the profile line again. `chatinstall` puts it back.
+- **`chatuninstall` says when the extension is still installed.** Its next
+  window puts the scripts back (with `-All`) and starts the overlay, so
+  yellow lines say so and name the fix: Chat Manager: Uninstall
+  everything... in VS Code, or uninstall the extension first
+  ([Get-ChatExtensionInstalled](src/discoverability.ps1)). It looks for
+  the extension's folders - this ID's and the old one's - in the
+  extensions folder of VS Code, VS Code Insiders, Cursor and Windsurf. A
+  folder named in `.obsolete`, which VS Code has uninstalled and not yet
+  removed, and one ending `.vsctmp` do not count. It warns and still goes
+  on. The extension's own runs pass the hidden `-ByExtension`, so they
+  do not warn.
+
+## 1.3.5 — The phone board's Recent and Older headings in the light look
+
+- **The phone board's Recent and Older headings read in the light look.**
+  Their colour was the faint line grey there; it is the muted grey of a
+  Recent row's title now ([docs/reply.html](docs/reply.html)). The dark
+  look's headings stay the HUD's yellow.
+
 ## 1.3.4 — A program's PowerShell at sign-in no longer starts the overlay
 
 - **A shell started to run a command runs none of a shell's start.** A

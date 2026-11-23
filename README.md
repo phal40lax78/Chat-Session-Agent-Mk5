@@ -3585,8 +3585,13 @@ chatuninstall        # drop the profile line, stop the watcher and the overlay, 
 chatuninstall -All   # and delete the folder - not while the archive holds a chat
 ```
 
-Uninstalling the VS Code extension leaves the terminal commands and the tool
-folder as they are; these two remove them.
+In VS Code, **Chat Manager: Uninstall everything...** is `chatuninstall -All`
+plus the extension in one step, with the same refusals: a folder that is still
+there afterwards stops it and the extension stays. Uninstalling the extension
+in the Extensions view runs a plain `chatuninstall` at VS Code's next start and
+keeps the folder. `chatuninstall` from a terminal warns while the extension is
+still installed, since its next window would put the scripts back (`-All`) and
+start the overlay.
 
 With [`-Ask on`](#answer-claudes-questions-from-the-phone), `chatuninstall
 -All` removes the Claude Code plugin `chatq-ask` first - it runs a file in

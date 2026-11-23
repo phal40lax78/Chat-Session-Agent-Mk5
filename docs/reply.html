@@ -274,6 +274,11 @@ button:disabled { opacity: .45; cursor: default; }
 .row[data-sec="recent"] .rt { font-weight: 500; color: var(--muted); }
 [data-sec="older"] { --c: var(--line); }
 .row[data-sec="older"] { background: transparent; }
+/* --line is faint as a heading's text in the light look; the dark look's
+   yellow heads (last block) must keep winning, so this is light alone */
+@media not all and (prefers-color-scheme: dark) {
+    .shead[data-sec="recent"], .shead[data-sec="older"] { color: var(--muted); }
+}
 .rm { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .rt {
     font-size: 16px; font-weight: 620; line-height: 1.3; word-break: keep-all; overflow-wrap: anywhere;

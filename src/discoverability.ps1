@@ -251,6 +251,30 @@ function Test-ChatProfileLine {
                 $_.IndexOf($was, [StringComparison]::OrdinalIgnoreCase) -ge 0) })
 }
 
+function Get-ChatExtensionInstalled {
+    # The VS Code extension's folders still installed, as full paths: this
+    # ID's and the one before 0.11.20 (extension/setup.js RENAMED_FROM),
+    # each <id>-<version>[-<platform>], in every editor's extensions folder
+    # Find-ChatqBundledExe looks in. Either one's next window puts the
+    # scripts back in the tool folder and starts the overlay. A folder VS
+    # Code has uninstalled stays until its next start, named in .obsolete
+    # meanwhile, and one it is deleting ends .vsctmp: neither counts.
+    $homeDir = if ($script:ChatqExtHomeSeam) { $script:ChatqExtHomeSeam } else { $HOME }
+    foreach ($root in '.vscode', '.vscode-insiders', '.cursor', '.windsurf') {
+        $ext = Join-Path (Join-Path $homeDir $root) 'extensions'
+        if (-not (Test-Path -LiteralPath $ext)) { continue }
+        $gone = @{}
+        try {
+            $o = [System.IO.File]::ReadAllText((Join-Path $ext '.obsolete')) | ConvertFrom-Json
+            foreach ($p in $o.PSObject.Properties) { if ($p.Value -eq $true) { $gone[$p.Name] = $true } }
+        }
+        catch {}
+        foreach ($d in @(Get-ChildItem -LiteralPath $ext -Directory -EA SilentlyContinue)) {
+            if ($d.Name -match '^redaechan\.(chat-session-agent-mk5|charlie-and-the-chat-factory)-\d' -and $d.Name -notlike '*.vsctmp' -and -not $gone[$d.Name]) { $d.FullName }
+        }
+    }
+}
+
 function chatuninstall {
     <#
     .SYNOPSIS
@@ -265,6 +289,13 @@ function chatuninstall {
 
     The folder is left on disk by default, data/ and all, since it holds the
     index, the tombstones and any queued prompts. -All deletes it too.
+
+    While the VS Code extension is installed, its next window puts the
+    scripts back and starts the overlay again, and this says so: uninstall
+    the extension first, or run Chat Manager: Uninstall everything... in
+    VS Code, which runs chatuninstall -All and then uninstalls the
+    extension. Uninstalling the extension runs a plain chatuninstall by
+    itself at VS Code's next start.
     .PARAMETER All
     Also delete the script's own folder, including data/ and every queued
     prompt in it. Refused while data/archive/ holds archived chats, since
@@ -277,7 +308,12 @@ function chatuninstall {
     chatuninstall -All
     #>
     [CmdletBinding()]
-    param([switch]$All, [switch]$Force)
+    # -ByExtension: run by the VS Code extension itself (Chat Manager:
+    # Uninstall everything..., and its uninstall hook, extension/uninstall.js),
+    # which needs no word that it is still installed. Hidden: not for typing.
+    # -Preflight: only the refusals below, then 'preflight ok' - the extension
+    # asks before it takes any other PowerShell's profile line out.
+    param([switch]$All, [switch]$Force, [Parameter(DontShow)][switch]$ByExtension, [Parameter(DontShow)][switch]$Preflight)
     Set-StrictMode -Off
     $kept = @(Get-ChatArchive | Where-Object { $_.Dir })
     if ($All -and $kept -and -not $Force) {
@@ -305,6 +341,7 @@ function chatuninstall {
         Write-Host '  removed the question hook (the Claude Code plugin chatq-ask)' -ForegroundColor DarkGray
     }
     elseif ($ask.On) { Write-Host '  the question hook stays - chatnotify -Ask off removes it' -ForegroundColor DarkGray }
+    if ($Preflight) { Write-Output 'preflight ok'; return }
 
     # a live watcher outlasts the file it was started for, so stop it first -
     # the ghost watch in this shell, and chatq's background one
@@ -356,6 +393,17 @@ function chatuninstall {
     elseif ($here) {
         Write-Host "  the folder is still there - delete it when you want to:" -ForegroundColor DarkGray
         Write-Host "      Remove-Item -LiteralPath `"$here`" -Recurse -Force" -ForegroundColor Cyan
+    }
+
+    # the extension's next window would undo this (Get-ChatExtensionInstalled)
+    if (-not $ByExtension) {
+        $vs = @(Get-ChatExtensionInstalled)
+        if ($vs) {
+            $what = if ($All) { 'puts the scripts back and starts the overlay again' } else { 'starts the overlay again' }
+            Write-Host "  the VS Code extension is still installed - its next window $what" -ForegroundColor Yellow
+            Write-Host '  in VS Code, run Chat Manager: Uninstall everything... instead, or uninstall the extension first' -ForegroundColor Yellow
+            foreach ($d in $vs) { Write-Host "    $d" -ForegroundColor DarkGray }
+        }
     }
 
     Write-Host '  these commands stay in this shell until you close it' -ForegroundColor DarkGray
