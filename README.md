@@ -11,7 +11,7 @@ PowerShell.
 [![release](https://img.shields.io/github/v/release/phal40lax78/Chat-Session-Agent-Mk5)](https://github.com/phal40lax78/Chat-Session-Agent-Mk5/releases)
 [![licence](https://img.shields.io/github/license/phal40lax78/Chat-Session-Agent-Mk5)](LICENSE)
 [![PowerShell 5.1 | 7](https://img.shields.io/badge/PowerShell-5.1%20%7C%207-5391FE?logo=powershell&logoColor=white)](#requirements)
-[![sponsor: coming soon](https://img.shields.io/badge/sponsor-coming%20soon-lightgrey?logo=githubsponsors)](DEFERRED.md#sponsorship)
+![sponsor: coming soon](https://img.shields.io/badge/sponsor-coming%20soon-lightgrey?logo=githubsponsors)
 <a href="https://slint.dev"><img src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png" alt="Made with Slint" height="20"></a>
 
 ![chatq queueing a prompt for a chat picked by its title, to be sent a minute after the five-hour limit resets](docs/demo-queue.svg)
@@ -889,7 +889,7 @@ While a job is due within 6 hours it keeps the machine from sleeping (the
 display still turns off, and a closed lid still sleeps a laptop).
 `chatqrun -Foreground` runs it in the console to watch.
 
-A native watcher, chatqd, is on its way ([native/SPEC.md](native/SPEC.md)),
+A native watcher, chatqd, is on its way (native/SPEC.md),
 and no build of it ships yet. A developer's build in
 `bin/<version>/<target>/` beside `data/`, or one `CHATQ_CHATQD` names, is
 started in the PowerShell watcher's place, and runs the queue itself: it
@@ -2638,7 +2638,7 @@ from that line, as `-Opacity` does; one out of range in the file is held
 to the range.
 
 **The panel and host in Rust.** On Windows the overlay is
-`chatq-overlay.exe` ([native/SPEC.md](native/SPEC.md) 3.10 and 8): one
+`chatq-overlay.exe` (native/SPEC.md 3.10 and 8): one
 process that collects the chats, carries out what you click and draws the
 panel in Rust and Slint, with the character's art in Character view
 (7.5 MiB for the built-in skin, up to 64 MiB for a pack, held only while
@@ -2704,7 +2704,7 @@ panel loads neither yet. A skin pack - the mascot's faces, lines and
 voice - will go in `data/skins/<id>/` and come out by deleting that
 folder; its format is [docs/skin-pack.md](docs/skin-pack.md), and
 `skins/default/` is the plain one built in. The Brain,
-`chatq-brain.exe` in `data/brain/` ([native/brain/README.md](native/brain/README.md)),
+`chatq-brain.exe` in `data/brain/` (native/brain/README.md),
 asks Google's Gemini a few questions about a chat's last turns - did the
 assistant do more than asked, is a reply unread, is a prompt too thin -
 with your Gemini API key in `data/brain/gemini-key`, at about $0.17 per
@@ -3613,7 +3613,7 @@ Claude settings first; it stops until you have.
 ## Sponsorship
 
 Not set up yet — the badge above is a placeholder. The options being weighed
-are in [DEFERRED.md](DEFERRED.md#sponsorship).
+are in DEFERRED.md.
 
 ## Licence
 

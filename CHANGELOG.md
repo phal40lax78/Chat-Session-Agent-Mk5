@@ -6,7 +6,7 @@
   terminal, the next VS Code window's setup put the scripts back in the
   tool folder and started the overlay again, since the extension was
   still installed. The command is the one step
-  ([uninstallAll](extension/extension.js)): a modal question naming the
+  (uninstallAll): a modal question naming the
   tool folder and what goes - the profile line, the watcher, the overlay,
   the question hook where it is on, and the folder with its `data/` - then
   `chatuninstall -All` through the folder's loader. Its refusals are asked
@@ -22,13 +22,13 @@
   and offers a reload. Never in a git checkout, which `-All` would delete
   the work in.
 - **Uninstalling the extension takes the terminal half out too.**
-  package.json's `vscode:uninstall` runs [uninstall.js](extension/uninstall.js)
+  package.json's `vscode:uninstall` runs uninstall.js
   at VS Code's first start after the extension is removed - not on an
   update: a plain `chatuninstall`, which drops the profile line and stops
   the watcher and the overlay in every PowerShell, and keeps the folder
   and its `data/`. VS Code gives the hook no settings, so the folder comes
   from `data/uninstall.json` in the extension's own folder, written at
-  activation and at each setup ([noteForUninstall](extension/extension.js)), so a
+  activation and at each setup (noteForUninstall), so a
   folder set later is the one cleaned, and gone with
   it; nothing is written elsewhere. A later install of the same version
   asks about the profile line again. `chatinstall` puts it back.
@@ -86,7 +86,7 @@
   list, sent after its `fire`) and a one-shot takes `--drive LINE`
   (repeatable); `--check` wants each non-empty, and `--from` replays none
   of them. The faked pointer wins over the real mouse until `hover -` or
-  the scene's end ([App.cursor](native/overlay/src/app/pointer.rs)), which
+  the scene's end (App.cursor), which
   gives the mouse back.
 - **A made-up row (a `demo:` key) stays off the host.** While a scene is on,
   a delete, archive or any other verb naming one is logged and not written
@@ -100,7 +100,7 @@
   model is the row's own `card` field (`Todos`, `Turns`), set by the
   scene, since the host has no transcript to read for it; a later patch
   with a new `card` moves the tracker
-  ([App.card_tick](native/overlay/src/app.rs)).
+  (App.card_tick).
 
 ## 1.3.2 — chatManager.folder is not synced to other PCs
 
@@ -121,7 +121,7 @@
   (`D:\`), setup failed at the `data/` folder's `mkdir` before the profile
   step, so `chatoverlay` and `chatq` never reached the PowerShell profile,
   and the one toast did not name the setting. Setup now tries the folder
-  first ([usable](extension/setup.js)); a folder from the setting that
+  first (usable); a folder from the setting that
   fails, or a copy that fails in it, asks whether to use the default
   instead, naming the setting, the reason and the default's own copy where
   there is one, with **Use default** (clears `chatManager.folder` where it
@@ -132,7 +132,7 @@
   runs on that copy, so the line loads it until the setting can be
   written. A warning item in the status bar stays until setup works and
   runs Install terminal commands when clicked
-  ([updateSetupItem](extension/extension.js)); `copyFailed` names
+  (updateSetupItem); `copyFailed` names
   `chatManager.folder` where the folder came from it.
 
 ## 1.3.0 — Demo mode driven headless, the game's dialogs and level-up
@@ -145,10 +145,10 @@
   ids it waits for, and `--trigger <key>` plays one of the console's
   triggers (`--triggers` lists them). The director takes them from
   `data/scene-ctl` and writes where it is to `data/scene-status.json`
-  ([Director.control](tools/overlay_scene.py),
-  [Director.write_status](tools/overlay_scene.py)). A scene started
+  (Director.control,
+  Director.write_status). A scene started
   from a script now keeps its log on that script's output
-  ([own_console](tools/overlay_scene.py)); before, it went to a console
+  (own_console); before, it went to a console
   nobody saw. The manual's description of the tray's Demo mode, which
   still said it played the promo at once, now says it opens the trigger
   list ([docs/overlay-demo.md](docs/overlay-demo.md) "Drive it
@@ -157,10 +157,10 @@
 - **Demo mode's small talk and day-capped lines are said.** The menu's
   `u` (`--fire talk`) said nothing: small talk has no entry in a skin's
   events, and the picker dropped any id without one
-  ([Engine::emit](native/overlay/src/pick.rs)). A forced `talk` is now a
+  (Engine::emit). A forced `talk` is now a
   P4 from the talk list. A demo's fire (`t` all chats idle, `s` welcome
   back) also skips the event's day cap and leaves the count alone
-  ([Ev.demo](native/overlay/src/events.rs)); before, a day whose real
+  (Ev.demo); before, a day whose real
   lines had used the cap made the key silent, and each take spent a real
   line ([docs/overlay-demo.md](docs/overlay-demo.md) "Day limits").
 
@@ -171,7 +171,7 @@
   theirs and 16 px above the first, a 1 px outline (`hudTimerEdge`
   `#D24E54`), a 1 px dim ring (`hudTimerRing` `#A51E23`) and a 6 px fill
   (`hudTimer` `#F0505E`) draining to the left, with no count
-  ([timer_bar](native/overlay/src/hud.rs), design/cp-ui/hud-spec.md
+  (timer_bar, design/cp-ui/hud-spec.md
   3.7). A chat's countdown on its Character view card takes the same
   shape in its state colour. Status boxes keep their dim gold edge as a
   token of their own, `hudBoxTrack`. Goldens `hud-say-choice-timer`,
@@ -185,7 +185,7 @@
   picture box beside the words, the words
   in one red and sentence case, the timer inside the frame's foot, and
   under it two answers, `1 CONTINUE 2` and `2 LEAVE THEM`, edged in dull
-  cyan with their keys in cyan discs ([dialog_frame](native/overlay/src/card.rs),
+  cyan with their keys in cyan discs (dialog_frame,
   design/cp-ui/hud-spec.md 3.8). The answers only show the keys: the
   speech box's replies answer, as before. Golden `card-hud-ask`
   redrawn.
@@ -201,20 +201,20 @@
   ("Lv up-lv19.mp4"): a punch, a white chevron rising in three times in
   place of the letters, then a cyan flood with the letters dark, a
   second punch and a dark chevron; it holds, glowing, and fades back
-  after 7.6 s ([bars::level_at](native/overlay/src/bars.rs)). Only a
+  after 7.6 s (bars::level_at). Only a
   reset seen within 2 minutes plays it: one passed while the gauge was
-  gone or the PC slept does not ([bars::levels](native/overlay/src/bars.rs)).
+  gone or the PC slept does not (bars::levels).
   New goldens `hud-gauges-levelup-chevron` and `-flood`.
 
 - **All chats idle can be said 6 times a day, 45 minutes apart.** It
   was 3 a day with no gap, so a few short breaks used the day up, often
-  while you were away ([pace](native/overlay/src/pick.rs)).
+  while you were away (pace).
 
 - **A finished quest row blinks at the game's pace.** Its bar and badge
   blink on 270 ms of each 400 ms for 1.95 s, the box goes out over 4
   frames and the green holds about 0.9 s with its dips, 2.9 s in all
   (design/cp-ui/ref/quest/tracker-spec.md phases B-D). It was 2.5 times
-  faster, 1.25 s in all ([blink](native/overlay/src/card.rs)). Golden
+  faster, 1.25 s in all (blink). Golden
   `card-hud-tasks-done` redrawn.
 
 ## 1.2.8 — Character view's bar after a skin pick, console checks
@@ -224,12 +224,12 @@
   than 150 (a Skin pick from Panel view enters it too) moved the stage's
   remembered corner for the new scale, and a stage that would hang off the
   screen was moved back onto it, both without moving its window
-  ([App::rescale](native/overlay/src/app.rs),
-  [App::stage_onto_screen](native/overlay/src/app/stage.rs)). The bar, the
+  (App::rescale,
+  App::stage_onto_screen). The bar, the
   box and the bar's hover area were placed from the remembered corner,
   away from the character drawn (198 px at size 100, 96 dpi), until a
   drag moved the window. Both now move the window with the corner
-  ([App::stage_to_pos](native/overlay/src/app/stage.rs)). The v1.1.6
+  (App::stage_to_pos). The v1.1.6
   re-placement on a new art rect never reached this: the bar was always
   placed from fresh marks, as App::redrawn lays out after every redraw.
   That re-placement (`bar_marks`) is removed.
@@ -260,16 +260,16 @@
   on demo (fork)" reads "Notification items on de…" like its original, so
   a delete named no window and left the tab open without a word. Each
   window's `data/open-tabs/<pid>.json` gains `labels`, every Claude tab
-  label in it ([writeTabs](extension/extension.js)). Where no window's
+  label in it (writeTabs). Where no window's
   file lists the chat and a window's `labels` holds its label, the script
   writes `data/close-request` and waits up to 4 s for
   `data/close-ack/<pid>.json` from each such window
-  ([remove::ask_close](native/overlay/collect/src/remove/mod.rs),
+  (remove::ask_close,
   [Request-ChatTabClose](src/chatrm.ps1)). The window reveals the chat's
   own panel by id while the transcript is there, closes it if it came
   forward (`closed`), closes a tab the reveal had to open (`unsure` if the
   label still shows, else `none`), and touches nothing of a working chat
-  (`working`) ([closeByReveal](extension/extension.js)). The delete goes
+  (`working`) (closeByReveal). The delete goes
   ahead whatever the answers; if a window did not close it, the overlay's
   done line turns warn: "Deleted "X" - its tab in <window> may still be
   open (its label is shared with another chat). Close it there."
@@ -295,16 +295,16 @@
   folders (`folders`), and the file is written while the window has a
   folder or a tab, so a window with no Claude tab keeps one with `tabs:[]`;
   it goes as the window closes and when it has neither
-  ([writeTabs](extension/extension.js), and a change of folders is looked
+  (writeTabs, and a change of folders is looked
   at like a change of tabs). The overlay snapshot gains `ui.windows`, one
   `{window, cwd}` per folder of each live file, a folder that shows twice
   kept once by its key (slashes alike, no trailing one, lower case)
-  ([windows_of](native/overlay/collect/src/tabs.rs),
+  (windows_of,
   [Read-ChatOpenWindows](src/overlay-data.ps1)). In Character view the
   quest list draws a yellow caps header for each such project after the
   chat groups, with no row under it, and the window opens for it alone; a
   list cut to `+N more` draws none
-  ([quest_list](native/overlay/src/card.rs)). The phone board is regrouped
+  (quest_list). The phone board is regrouped
   by project too: a header per project with its chats under it, the one
   with the most urgent chat first, then a header alone for a window with
   no chat, and Queue, Recent and Older chats as before; search keeps the
@@ -318,23 +318,23 @@
   as the status effects beside the game's health bar are, the lit share
   sweeping clockwise round the tile's edge and filling it, on a near
   opaque ground so a bright window behind does not drown them
-  ([status_box](native/overlay/src/hud.rs)). Every box now brings a hover
+  (status_box). Every box now brings a hover
   card of a few words, as a tile is only an icon: memory's the percent
   used, then what leaks; the reload's the window; `!`'s the note. Before,
   a memory box with no leak and the reload's box had none, and the leak's and
   `!`'s cards carried a chat's four keys, all dim, and said their word
   twice. A status box's card now has no keys, says its word once and is
-  as wide as its words ([App::card_keys](native/overlay/src/app/pointer.rs),
-  [notice_width](native/overlay/src/card.rs)). Two boxes had been cut
+  as wide as its words (App::card_keys,
+  notice_width). Two boxes had been cut
   off unseen: the gauge window's region left out a box with no card, and
   the region clips drawing too.
 
 - **The demo shows the status boxes.** The promo scene has three more
   steps, memory, leak and error, before its end: memory at 92% with a
   reload ask counting down, then a leak, then a stopped watcher
-  ([promo.json](design/skippy/demo/promo.json)). A reload in a scene step
+  (promo.json). A reload in a scene step
   with no `seenAt` gets the time the step plays
-  ([stamped](tools/overlay_scene.py)).
+  (stamped).
 
 - **A phone alert's page heads with the chat's whole title.** The link
   carried only its first 20 characters, so "Pushface command hrm
@@ -354,7 +354,7 @@
   install or update the hook as it starts, but only the PowerShell watcher
   did: under chatqd the 1.2.3 hook stayed in place through 1.2.4 and 1.2.5.
   chatqd's start now runs its repair step while `data/ask/hook.json` marks
-  another version ([gates::ask_hook_due](native/crates/chatq-core/src/gates.rs)),
+  another version (gates::ask_hook_due),
   and that step runs [Sync-ChatqAskHook](src/ask.ps1).
 
 - **Send again takes two taps.** Right after a prompt went, the page's
@@ -388,8 +388,8 @@
   runs it. That build always shows Panel view: the view
   items, their hotkey, the Skin menu, Demo mode and the HUD size,
   Character size and Animations settings are left out, and its menu, tray
-  tip and balloons say "Chat Manager" ([app::PANEL_ONLY](native/overlay/src/app.rs),
-  [trayicon::menu_spec](native/overlay/src/trayicon.rs)). The packer also
+  tip and balloons say "Chat Manager" (app::PANEL_ONLY,
+  trayicon::menu_spec). The packer also
   renames the scripts' and extension's texts and makes
   `~/Tools/Chat-Manager` the tool folder. Not published; the normal
   build and extension are unchanged.
@@ -402,7 +402,7 @@
   The line is still picked by the 24-character title, so the same lines
   are said, but it is said with the title whole, a box past `maxChars`
   wrapped onto more boxes, as the dialog's names already were
-  ([pick.said](native/overlay/src/pick.rs)). `{project}` is still cut at
+  (pick.said). `{project}` is still cut at
   24.
 
 - **Character view from a panel at the screen's edge stays on the
@@ -411,7 +411,7 @@
   character wholly under the screen's foot, only the bar's strip left to
   find it by. The switch now moves the stage just inside its monitor's
   work area and keeps that place, so Panel view comes back there too
-  ([App.stage_onto_screen](native/overlay/src/app/stage.rs)). A drag may
+  (App.stage_onto_screen). A drag may
   still leave it past an edge (FUTURE_WORK.md, "Character view: what
   0.11.11 left out").
 
@@ -468,24 +468,24 @@
   blink, so OPEN's blink was over before it was drawn and only the quest
   row's longer blink showed. A key's blink now runs from its first frame
   and at most a step a frame
-  ([App::key_catch_up](native/overlay/src/app/pointer.rs)); the quest
+  (App::key_catch_up); the quest
   row's blink on an open is gone, and a click on the card blinks OPEN as
-  the key does ([App::card_hit](native/overlay/src/app/pointer.rs)).
+  the key does (App::card_hit).
 - **ARCHIVE and DELETE blink after their ring.** Held to the end, the
   row is sent away at once as before, but the card stays for the key's
   blink, taking no more clicks, and goes after it
-  ([App::key_click](native/overlay/src/app/pointer.rs)).
+  (App::key_click).
 - **Character view shows no alert toasts either.** A chat's done or
   needs-input alert popped a Windows toast even with the HUD up, past
   1.2.0's balloon drop. While Character view shows (overlay-ui.json's new
   `hud`, written in the last 10 s) the toast is skipped, the phone and
   your command still go; panel view keeps it
-  ([Test-ChatqCharacterView](src/alerts.ps1), [App::write_ui](native/overlay/src/app.rs)).
+  ([Test-ChatqCharacterView](src/alerts.ps1), App::write_ui).
 - **The RAM's drop plays four times slower, each pip emptying top
   down.** The health and stamina keep their 1.1 s; the RAM's fill holds
   1.2 s and sinks over 3.2 s, and the pip it is leaving loses its cyan
   from the top, so the pips can be seen going one by one
-  ([bars::RAM_SLOW](native/overlay/src/bars.rs)).
+  (bars::RAM_SLOW).
 
 ## 1.2.0 — Status boxes, smoother HUD, bars fill on a drop
 
@@ -495,7 +495,7 @@
   onto the edge (0.8 s): the health bar, each stamina line and the
   RAM's used pips alike. It replaces the 10 % pale block, white sliver
   and red pip ripple; a bar that rises (a reset) snaps without it
-  ([bars::drop](native/overlay/src/bars.rs)).
+  (bars::drop).
 - **Alerts are status boxes, the stage has no tags.** In Character view
   the tags down the character's left (AUTO, ASK, USAGE, MUTE, NEXT, NOTE,
   MEMORY, LEAK, `RLD n`, WATCHER, ERROR) are gone, all still in the
@@ -516,28 +516,28 @@
   active; read even when `memoryWarn` is 0, which still means no note,
   no balloon and no top-programs listing) and each `reload` item `seenAt` (epoch
   ms), in both collectors
-  ([hud.status_boxes](native/overlay/src/hud.rs),
+  (hud.status_boxes,
   [Update-ChatOverlayMemory](src/overlay-data.ps1),
-  [memory.update_memory](native/overlay/collect/src/memory.rs),
-  [reloads.reload_json_seen](native/overlay/collect/src/reloads.rs)).
+  memory.update_memory,
+  reloads.reload_json_seen).
 - **A delete says so on the panel only.** Deleting a chat no longer
   pops a Windows tray balloon; its row's said marker tells the result,
   a warning when kept. Archive keeps its balloon
-  ([remove.answer](native/overlay/collect/src/remove/mod.rs),
+  (remove.answer,
   [Invoke-ChatOverlayPanelVerb](src/overlay-host.ps1),
   [Invoke-ChatOverlayDeleteChip](src/overlay-windows.ps1)).
 - **Character view shows no tray balloons.** While the HUD is up,
   every Windows tray balloon - the host's and the panel's own - is
   dropped (logged as `ui: balloon <kind> (character view, dropped)`);
   panel view still shows them
-  ([App::show_balloon](native/overlay/src/app.rs)).
+  (App::show_balloon).
 - **Korean titles bend with the visor.** A line with a letter the HUD
   face lacks (Hangul, kana, Chinese, an arrow) fell back to text lifted
   in whole-pixel steps instead of following the visor's curve. Such a
   letter now takes its outline from the first of Malgun Gothic, Yu Gothic,
   Microsoft YaHei and Segoe UI Symbol that has it; invisible marks
   (variation selectors, joiners) draw nothing. Emoji still step
-  ([glyphs.letters](native/overlay/src/glyphs.rs)).
+  (glyphs.letters).
 
 ## 1.1.10 — The phone's chat view in Character view's look
 
@@ -566,9 +566,9 @@
   stayed and the skin stayed quiet until `--end`. While a scene is on,
   the tray's Demo mode item reads End demo and ends it, the console's
   director stopping with it
-  ([Director.keys_tick](tools/overlay_scene.py),
-  [end_on_close](tools/overlay_scene.py),
-  [App::demo_end](native/overlay/src/app.rs)).
+  (Director.keys_tick,
+  end_on_close,
+  App::demo_end).
 
 ## 1.1.8 — Smoother animations
 
@@ -577,20 +577,20 @@
   whole again, and every bent text was cut into its letters' outlines
   anew. Slint's image never compares equal, not even two empty ones, so
   a prim never equalled itself; prims now compare field by field
-  ([scene.same](native/overlay/src/scene.rs)), and each window keeps its
+  (scene.same), and each window keeps its
   last bend and bends again only what changed
-  ([visor.WarpCache](native/overlay/src/visor.rs)). A redraw now takes
+  (visor.WarpCache). A redraw now takes
   about 2 ms.
 - **The view switch fades on Slint's own frame clock.** The cross-fade
   between Panel and Character view no longer redraws the window from a
   16 ms timer: both looks are drawn once and the scene fades them
-  ([fade.tagged](native/overlay/src/fade.rs),
-  [App::fx_start](native/overlay/src/app/stage.rs)).
+  (fade.tagged,
+  App::fx_start).
 - **The panel's log times the UI thread.** A call into the panel that
   takes 50 ms or more is a `ui slow:` line, with where it was made; once
   a minute a `ui` line gives the time taken, the slow calls and the five
   callers that took the most, each with its longest wait between ticks
-  ([uitime](native/overlay/src/uitime.rs)), in
+  (uitime), in
   `logs/overlay-panel.log` in the data folder.
 
 ## 1.1.7 — The card's keys blink when clicked
@@ -599,8 +599,8 @@
   take blinked; a taken one, as F ASK on a gauge's card, did its work
   with no sign. Every click or key press now blinks the key three times,
   50 ms out and 50 back; a taken key is lit again after, a refused one
-  stays dim ([App::key_click](native/overlay/src/app/pointer.rs),
-  [App::key_lit](native/overlay/src/app/pointer.rs)).
+  stays dim (App::key_click,
+  App::key_lit).
 
 ## 1.1.6 — Claude chats in tabs, asked
 
@@ -608,19 +608,19 @@
   the character was always up; it now shows only while the pointer is
   on the character, on the bar or between them, or while the menu is
   open. Panel view's bar is unchanged
-  ([App::hud_bar_check](native/overlay/src/app/pointer.rs),
-  [App::bar_on](native/overlay/src/app/stage.rs)).
+  (App::hud_bar_check,
+  App::bar_on).
 - **Folded Character view's buttons always show.** Folded, Character
   view takes Panel view's stack, the bar over the card and the chip; a
   card or chip already up at the fold stayed over the bar until the next
   restack seconds later. The fold now restacks at once
-  ([App::switch_look](native/overlay/src/app/stage.rs)).
+  (App::switch_look).
 - **The bar's buttons stay after a move to a monitor at another scale.**
   Unfolding just after a drag to such a monitor moved the window to its
   new corner at the old look's width first, where it stood mostly on the
   other monitor: Windows flipped its scale there and back, and the bar,
   drawn in between, lost its icons on hover. The switch now moves and
-  sizes the window in one go ([App::switch_look](native/overlay/src/app/stage.rs)).
+  sizes the window in one go (App::switch_look).
 - **Asks to open Claude chats in tabs.** With
   `claudeCode.preferredLocation` unset in every settings scope (a new
   install), the extension asks at startup to set it to `panel` in your
@@ -632,8 +632,8 @@
   up (quest titles, the heads, the speech box) is drawn as its letters'
   outlines through the visor's map, so it shears smoothly as the game's
   HUD does instead of stepping a pixel at a time; smaller text, as the
-  usage gauges' words, is turned whole to the visor's slope ([glyphs](native/overlay/src/glyphs.rs),
-  [visor::bend_text](native/overlay/src/visor.rs)).
+  usage gauges' words, is turned whole to the visor's slope (glyphs,
+  visor::bend_text).
 - **A BREACHING... loading screen while Character view starts.** At the
   overlay's start, the stage holds out and the bottom centre of the screen
   the overlay is on (its work area, a window of its own, clear of the
@@ -645,18 +645,18 @@
   then faded, and the stage boots in as it does on show. Its clock starts
   at the overlay's first show, not the process's start, so a start from
   PowerShell after a Quit shows it too, however late the host shows the
-  window ([App::stamp_loading](native/overlay/src/app.rs)). Not on a
+  window (App::stamp_loading). Not on a
   later show, not on unfold, not in Panel view; with Windows' animations off nothing turns
   or fades, and the two phases still follow each other
-  ([hud::loading](native/overlay/src/hud.rs),
-  [hud::loading_screen](native/overlay/src/hud.rs),
-  [App.loading_at](native/overlay/src/app.rs)).
+  (hud::loading,
+  hud::loading_screen,
+  App.loading_at).
 
 ## 1.1.5 — The reset ask, startup and the watcher wait in Rust
 
 - **A "leave" on the reset ask, a stale answer, the wait for the watcher
   and a start with no reply standing run in Rust**
-  ([actions](native/overlay/collect/src/actions.rs): `ask_leave`,
+  (actions: `ask_leave`,
   `ask_watch`, `startup`). No PowerShell starts for them: the chats you
   leave are marked answered in `data/auto` as before, the log lines, the
   balloon and what the host does after are the step's.
@@ -668,7 +668,7 @@
   (native `chatqd` if it is there, passed its check and the fuse is not
   blown; else the PowerShell watcher), and the launch is the step's -
   the same exe, arguments, hidden window and start in your home folder
-  ([respawn](native/overlay/collect/src/respawn.rs)). Its 10 seconds to
+  (respawn). Its 10 seconds to
   come up begin at that start, and `failed` is said in the same balloon.
 - **A phone reply that changes something is taken for an hour, not half
   an hour** ([ChatqReplyActAgeDefault](src/phone.ps1), the board's
@@ -683,7 +683,7 @@
   heads-ups, their `usage-alerts.json` and the phone sends) stay the
   step's. The host decides as the job starts, so one that turns out to
   need the step goes to it
-  ([act::needs_step](native/overlay/collect/src/host/act.rs)).
+  (act::needs_step).
 - **Where it differs, on purpose.** The ask's carry file is not cleared by
   a native answer (nothing reads it any more), and the markers are written
   as the other native files are, not as ConvertTo-Json words them; read
@@ -693,7 +693,7 @@
   the child runs, as chatqd's own restart writes it; and the fuse alert a
   third failed start would send waits for the next launch from PowerShell,
   as it does after chatqd's own restart
-  ([DEFERRED](DEFERRED.md): "A watcher's culture read by the host, not the
+  (DEFERRED: "A watcher's culture read by the host, not the
   step").
 
 ## 1.1.4 — Demo mode, and triggers for what comes by itself
@@ -709,14 +709,14 @@
   `--usage claude 5h 91`, `--limit claude`, `--chat billing done`,
   `--fire morning`. The promo now shows only its own chats. The manual is
   [docs/overlay-demo.md](docs/overlay-demo.md)
-  ([app/demo.rs](native/overlay/src/app/demo.rs), [cue](native/overlay/src/app/cue.rs),
+  (app/demo.rs, cue,
   `tools/overlay_scene.py`).
 - **Nothing else changes.** With no scene, the overlay runs as before.
 
 ## 1.1.3 — Settings, the chip and the switches in Rust
 
 - **The panel's settings, the chip's reload answer and the switches run
-  in Rust** ([actions](native/overlay/collect/src/actions.rs)): `config`
+  in Rust** (actions): `config`
   (the clamps and rounding of opacity, rows and sizes), `reload-answer`,
   the crash continue's on and off, auto-continue's on, ask and off with
   its one-time notice, and closing the jobs you answered in the chat. No
@@ -730,7 +730,7 @@
   to have failed, where the step wrote `{}` over it. An opacity of `NaN`
   is refused. Closing an answered job no longer writes back a job file
   removed meanwhile.
-- The shared job writer ([jobs::finish_job](native/crates/chatq-core/src/jobs.rs))
+- The shared job writer (jobs::finish_job)
   now serves the failed pick and the answered close alike.
 
 ## 1.1.2 — Queue numbers start again at #1
@@ -756,20 +756,20 @@
   the reset ask itself; the `act-look` step is gone, and so is the
   "look keeps failing" fuse. A scan that runs past 30 s or dies shows
   `cut off: ...` in the header and the host runs on
-  ([host::lookscan](native/overlay/collect/src/host/lookscan.rs)).
+  (host::lookscan).
 - **The look's own writes are Rust's.** Answered marks over 8 days old
   and the restart notes' pruning, the `.shown` marks and the one `ask: N
   cut-off chat(s) can continue after ...` line with its balloon
-  ([marks](native/overlay/collect/src/marks.rs),
-  [restarts::cutoffs](native/overlay/collect/src/restarts.rs)).
+  (marks,
+  restarts::cutoffs).
 - **PowerShell starts only to queue.** The crash continue and
   auto-continue's scan are sent to a `look-queue` step, and only where
   Rust finds a candidate, never the same set within 5 minutes
-  ([lookqueue](native/overlay/collect/src/lookqueue.rs)). The
+  (lookqueue). The
   `auto-continue: ... not queued - ...` lines are logged once a host.
   The ask's answers (`ask-answer`, `ask-phone`) carry the ask with them.
 - **Delete and archive of a chat run in Rust**
-  ([remove](native/overlay/collect/src/remove/mod.rs)): the files, the
+  (remove): the files, the
   index, the tombstone, the open tabs and the reload ask, as the step
   did. A chat with a prompt queued or running still goes to the step; a
   delete that errors, panics or runs past its time is listed as
@@ -791,7 +791,7 @@
   end itself, in a thread of its own, instead of starting PowerShell for
   it: some 3 s a card before, up to 30 s on pwsh 7.4. The last card
   asked for wins, and no act waits for it
-  ([card::answer](native/overlay/collect/src/card/mod.rs)).
+  (card::answer).
 - **ASK on a gauge needs no PowerShell.** The usage fetch that ASK
   and the timed asks start - Claude's endpoint, `gh api` and
   `codex app-server` - now runs in the Rust host, each provider on a
@@ -799,25 +799,25 @@
   PowerShell started for every ask: the gauge spins and updates with no
   step process between. A provider that fails, runs late or panics fails
   alone, and the host's end stops the fetches that are out
-  ([usage_fetch::ask](native/overlay/collect/src/usage_fetch/mod.rs),
-  [usage::Net](native/overlay/collect/src/host/usage.rs)). The login's
+  (usage_fetch::ask,
+  usage::Net). The login's
   token is read in the fetch alone, and Claude's endpoint is asked
   through Windows' own curl.exe with the request on its stdin: a
   firewall that blocks outbound by default lets curl out, not
-  chatq-overlay.exe ([sys::http](native/overlay/collect/src/sys/http.rs)).
+  chatq-overlay.exe (sys::http).
   The `usage` step and its
   `ostep-usage` role are gone; the PowerShell host's own fetches are
   untouched.
 - **Resting on a gauge brings only its keys.** Since 1.0.2 it brought a
   copy of the gauge itself; the gauge already says it, so now only the
   keys row stands beside it, ASK and the rest
-  ([App.card_target](native/overlay/src/app.rs)).
+  (App.card_target).
 - **F works where the card was brought up.** The card's letters were the
   keyboard's only with the pointer on the card itself, so F on a gauge
   card - where the pointer is when its hover card comes - did nothing.
   They now are with the pointer on the card, on a gauge card or on a
   quest row while its card is up; anywhere else typing keeps them
-  ([App::card_letters_at](native/overlay/src/app/pointer.rs)).
+  (App::card_letters_at).
 
 ## 1.0.2 — Chats by their titles, and "now tracking"
 
@@ -828,29 +828,29 @@ it already shows, and an open ends on the quest tracker's word.
   its first prompt when it reached the list before Claude named it. A
   Claude row carries `titled` (false while its title is the first
   prompt; Get-ChatOverlayRows in [overlay-data.ps1](src/overlay-data.ps1),
-  [rows.rs](native/overlay/collect/src/rows.rs)), and the banner waits for
-  it, up to 10 s ([card::titled](native/overlay/src/card.rs),
+  rows.rs), and the banner waits for
+  it, up to 10 s (card::titled,
   `card::TITLE_WAIT`), then shows the first prompt as before.
 - **An open says "now tracking".** The line once an open is done reads
   `now tracking '<title>'`, and the character says `Now tracking: {chat}.`,
   where both said "opened" (Get-ChatOverlayOpenSay in
   [overlay-host.ps1](src/overlay-host.ps1),
-  [says::open_say](native/overlay/collect/src/host/says.rs), `status.opened`
-  in [lines.json](skins/default/lines.json)).
+  says::open_say, `status.opened`
+  in lines.json).
 - **No line while it opens.** The panel's `opening '<title>'` line is
   gone: the character already says `Opening {chat}.`
-  ([App.open_row](native/overlay/src/app/opening.rs),
+  (App.open_row,
   Invoke-ChatOverlayOpen in [overlay-windows.ps1](src/overlay-windows.ps1)).
 - **The character names the chat, not the project.** The default skin's
   twelve lines that said `{project}` - started, its minutes, waiting,
   permission, a question, finished, a queued prompt sent, resumed, stopped -
   say `{chat}`, the chat's title, so two chats of one folder are told apart
-  ([lines.json](skins/default/lines.json),
-  [make_default.py](skins/tools/make_default.py)). A pack's own `{project}`
+  (lines.json,
+  make_default.py). A pack's own `{project}`
   still fills as before.
 - **The quest card says its state once.** Character view's hover card
   dropped the words line under its head; the badge and the NOW line say
-  the same ([card::chat](native/overlay/src/card.rs)). Panel view's card
+  the same (card::chat). Panel view's card
   keeps it.
 - **A bar a window, its words at its right.** The grey line on top counts
   to the next reset: lit by the share of the 5 h window gone, with
@@ -859,20 +859,20 @@ it already shows, and an open ends on the quest tracker's word.
   pips of RAM the week (`WEEK 19%`), and a gold stamina line under them
   each model's own week (`FABLE 60%`), one line per model week, none
   when there is none. The reset row under each bar and the status line
-  are gone ([card::ram](native/overlay/src/card.rs),
-  [card::next_reset](native/overlay/src/card.rs)).
+  are gone (card::ram,
+  card::next_reset).
 - **A change drops each bar from 10 % above.** When a window's share
   moves, its bar shows the game's hit: a pale block over the last 10 %
   lost (from the new share plus 10 %, at most full) holds, closes to a
   white sliver at the new edge and fades, about 0.36 s. The RAM pips the
   change took go red from the top down, one after another, the filling
-  run backwards ([bars::after](native/overlay/src/bars.rs),
-  [bars::drop](native/overlay/src/bars.rs),
-  [bars::pip_at](native/overlay/src/bars.rs)).
+  run backwards (bars::after,
+  bars::drop,
+  bars::pip_at).
 - **An empty 5 h window flatlines.** At 0 % the health bar becomes the
   game's FLATLINED: a glitch, a red `CRITICAL SYSTEM FAILURE` tag, then a
   skull and `FLATLINED` typed out in a cut box, about 1.1 s, held after
-  ([bars::flatline](native/overlay/src/bars.rs)).
+  (bars::flatline).
 - **And the screen flatlines with it, as in the game.** In Character
   view, when a 5 h window runs out (it had some left, now none; never at
   start), the whole screen of the HUD's monitor plays the game's death:
@@ -883,18 +883,18 @@ it already shows, and an open ends on the quest tracker's word.
   CHAT** (auto-continue asks per chat) or **JACK OUT** (just close); the
   setting in force wears the bracket. A click off the menu is JACK OUT,
   and after 60 s, counted down at the bottom right, it closes and the
-  setting stays ([flatlined](native/overlay/src/flatlined.rs),
-  [App::flat_start](native/overlay/src/app/stage.rs),
-  [App::flat_hit](native/overlay/src/app/pointer.rs)).
+  setting stays (flatlined,
+  App::flat_start,
+  App::flat_hit).
 - **A usage ask makes the cards vanish and come back, no blink.** While
   usage is asked the cards no longer pulse; they go and come back in with
-  the dialog options' entrance ([hud::gauges](native/overlay/src/hud.rs)).
+  the dialog options' entrance (hud::gauges).
 - **The red drawings round the bars.** Left of each card, as in the
   game: a `HEALTH INDICATOR` caption over the bars, a column of small red
   readouts, a crosshair and a gold bolt at the stamina line's left, the
   line itself starting under the badge, as the game's does; the gauge
   window only, not the hover card
-  ([bars::decor](native/overlay/src/bars.rs)). New look tokens `exp`,
+  (bars::decor). New look tokens `exp`,
   `stamina`, `drop`, `drop-edge` (`hudExp`, `hudStamina`, `hudDrop`,
   `hudDropEdge`).
 - **The gauges let clicks through too; their card has an ASK key.** A
@@ -903,9 +903,9 @@ it already shows, and an open ends on the quest tracker's word.
   hover card back (gone since the gauge window came in 0.12.8), standing
   off the gauge window, with one key under it in the card's look: ASK,
   which asks for usage now, as the click did. A click on that card opens
-  nothing ([App::entries](native/overlay/src/app/pointer.rs),
-  [App::card_keys](native/overlay/src/app/pointer.rs),
-  [App::start](native/overlay/src/app.rs)). The drive's `gauge-click`
+  nothing (App::entries,
+  App::card_keys,
+  App::start). The drive's `gauge-click`
   now clicks that ASK key.
 - **A rest on a gauge or a quest is seen sooner, for less.** The pointer
   was looked at every 120 ms, and each look copied every row's data to
@@ -914,9 +914,9 @@ it already shows, and an open ends on the quest tracker's word.
   has moved; the rest of the poll (scenes, the drive, screens, tips, the
   menu, talks) stays at 120 ms, and away from them so does the pointer's.
   A look now copies only the row under the pointer
-  ([App::hover](native/overlay/src/app/pointer.rs),
-  [App::near_lists](native/overlay/src/app/pointer.rs),
-  [App::entries_at](native/overlay/src/app/pointer.rs)).
+  (App::hover,
+  App::near_lists,
+  App::entries_at).
 - **A chat's card holds ten turns, and scrolls.** The open card showed
   your newest prompt and Claude's reply alone. It now shows up to ten:
   each turn's prompt and its reply (a turn's last text; what Claude said
@@ -929,14 +929,14 @@ it already shows, and an open ends on the quest tracker's word.
   red line with a red thumb - and the wheel over the card scrolls it
   back and forth. Both views
   ([Read-ChatOverlayCardTail](src/overlay-data.ps1)'s Talk,
-  [card::Talk](native/overlay/src/card.rs),
-  [App::card_wheel](native/overlay/src/app/pointer.rs)). The WPF card
+  card::Talk,
+  App::card_wheel). The WPF card
   keeps its two.
 - **READ or UNREAD on a quest's card no longer brings its titles.** The
   key re-sorts the quest list, moving the row; the card took the moved
   row for a stage tag and grew the project and title over it, standing
   by the character. A quest is now known by its key, and its card stands
-  off where the row is now ([App::quest_now](native/overlay/src/app.rs)).
+  off where the row is now (App::quest_now).
 - **The card's keys are the keyboard's; ARCHIVE and DELETE are held.**
   The keys under Character view's card take the game's letters - F
   OPEN (F ASK on a gauge's card), R READ or UNREAD, Z ARCHIVE, X DELETE -
@@ -944,16 +944,16 @@ it already shows, and an open ends on the quest tracker's word.
   the pointer rests on the card: elsewhere they type as ever. ARCHIVE and
   DELETE, by the mouse or the key, are held 0.8 s, a cyan ring filling
   round the disc; let go before, nothing is done
-  ([App::card_shortcut](native/overlay/src/app/pointer.rs),
-  [App::card_shortcuts](native/overlay/src/app/pointer.rs),
-  [App::hold_tick](native/overlay/src/app/pointer.rs),
-  [card::keys](native/overlay/src/card.rs)).
+  (App::card_shortcut,
+  App::card_shortcuts,
+  App::hold_tick,
+  card::keys).
 - **UNREAD on a chat only a tab holds.** Mark unread, on the card or
   Panel view's row menu, was greyed for a chat open in a VS Code tab with
   no Claude process - most quests. Its dot is now kept while the tab is
   open, cleared by READ or by the tab coming to the front
-  ([update_unread](native/overlay/collect/src/unread.rs),
-  [trayicon::row_menu](native/overlay/src/trayicon.rs)).
+  (update_unread,
+  trayicon::row_menu).
 
 ## 1.0.1 — A quicker open, keys under the card, QUEST COMPLETE at the left
 
@@ -968,7 +968,7 @@ screen's left in the game's look, and the character has its own size.
   average, two at worst, before VS Code did anything. It now has Windows
   tell it of the write (a watch on the data folder), which costs nothing
   while idle; the 2 s look stays behind it, for a watch that fails
-  ([activate](extension/extension.js)).
+  (activate).
 - **The tab is looked for, not slept on.** After the open the extension
   slept 400 ms, looked for a new tab, and where none had come slept
   1.5 s more before bringing the chat's group forward and unlocking it -
@@ -976,12 +976,12 @@ screen's left in the game's look, and the character has its own size.
   every 50 ms and stops at a new tab, or at the chat's own tab come to
   the front; the limits are as they were. A tab already in front before
   the click still gets the whole look, since a new one may yet come
-  ([openCore](extension/extension.js), [waitFor](extension/extension.js),
-  [frontChatTab](extension/extension.js)).
+  (openCore, waitFor,
+  frontChatTab).
 - **The overlay sees the open's end at once.** It looked at the open's
   PowerShell, and then for the chat's VS Code window, once a second on
   its tick. It now looks every 100 ms while an open is under way, and
-  not at all otherwise ([App::open_poll](native/overlay/src/app/opening.rs)).
+  not at all otherwise (App::open_poll).
 - **A delete from the overlay closes the chat's tab again.** Before a
   chat goes, its leftovers are listed, and a plan file is kept when
   another chat of the folder shares its slug. That check read every
@@ -1000,20 +1000,20 @@ screen's left in the game's look, and the character has its own size.
   may not be deleted - the delete did not finish (<why>)`, the recent
   list is read again, and the row comes back at once - as it now does
   too on a refusal the host gives, which hid it for 45 s
-  ([act::unfinished_delete](native/overlay/collect/src/host/act.rs),
-  [App::keep_dropped](native/overlay/src/app/pointer.rs)). Panel view's
+  (act::unfinished_delete,
+  App::keep_dropped). Panel view's
   bin and Character view's DELETE key are one call
-  ([App::delete_row](native/overlay/src/app/pointer.rs)).
+  (App::delete_row).
 - **Panel view's buttons always show.** A row's card, held on the screen,
   could stand over the panel's top strip and cover its buttons; the bar
   is now stacked over the card and the chip in Panel view
-  ([stack_order](native/overlay/src/app.rs)).
+  (stack_order).
 - **The quests make way for the stage.** In Character view the stage,
   left at its first place (the screen's top right), stood over the quest
   window. Where the stage's character or tags meet the quest window, the
   quests now start below them, or, with more room above, end over them;
   the quests move again when the stage is dragged and let go
-  ([hud::quests_clear](native/overlay/src/hud.rs)).
+  (hud::quests_clear).
 - **QUEST COMPLETE moves to the screen's left, and takes the game's
   look.** 1.0.0's banner sat under the quest list, a flat plate that
   popped in. Compared again with the capture at 30 fps, it is now a
@@ -1046,10 +1046,10 @@ screen's left in the game's look, and the character has its own size.
   JOB prompt is left out, as the window takes no clicks. The chats a
   snapshot brings on start or on the way back to Character view bring
   none; either banner takes the other's place
-  ([banner::frame_new](native/overlay/src/banner.rs),
-  [banner::prims](native/overlay/src/banner.rs),
-  [card::arrived](native/overlay/src/card.rs),
-  [App::begun_start](native/overlay/src/app/stage.rs)).
+  (banner::frame_new,
+  banner::prims,
+  card::arrived,
+  App::begun_start).
 - **QUEST COMPLETE takes NEW QUEST's look.** Set beside the user's two
   "job complete" captures, the game's done banner turned out to be the
   new job's own choreography: the same red header and box, the same gold
@@ -1064,8 +1064,8 @@ screen's left in the game's look, and the character has its own size.
   to ghosts, the label is cut, a green block takes its start, a red bar
   eats the header and the shard and the red box go last; about 7.9 s,
   held still with Animations off. Both banners are one module now
-  ([banner::frame_done](native/overlay/src/banner.rs),
-  [banner::draw](native/overlay/src/banner.rs)).
+  (banner::frame_done,
+  banner::draw).
 - **QUEST FAILED, as a quest is archived.** The ARCHIVE key under a
   quest's card in Character view now leaves a banner too, from the user's
   capture of the game's "job failed": NEW QUEST's choreography, frame for
@@ -1075,27 +1075,27 @@ screen's left in the game's look, and the character has its own size.
   red; about 5.7 s, held still with Animations off. A delete still brings
   QUEST COMPLETE; an archive from Panel view's row menu brings none, as
   its bin's delete brings none
-  ([banner::frame_failed](native/overlay/src/banner.rs),
-  [App::failed_start](native/overlay/src/app/stage.rs)).
+  (banner::frame_failed,
+  App::failed_start).
 - **Settings → Character size, apart from HUD size.** HUD size scaled
   the whole of Character view as one. The character now has its own
   size, 50, 100, 150 or 200 % (150 the default, `characterSize` in
   config.json): it scales the stage (the character and its tags) and
   the bar over it. HUD size keeps the speech box, the card, the gauges,
   the quests and the QUEST COMPLETE banner. The speech box still finds
-  the character's mouth at either size ([App::want_scale](native/overlay/src/app.rs),
-  [App::say_layout](native/overlay/src/app/stage.rs)).
+  the character's mouth at either size (App::want_scale,
+  App::say_layout).
 
 ### The quests let clicks through; the card opens the chat and has keys
 
 - **The quest list takes no click.** Character view's quest window is
   large, and a click on it no longer stops there: it lands on what is
   under it. A quest row has no chip and no open hit; resting on it still
-  brings its card ([App::start](native/overlay/src/app.rs),
-  [chip::Chip::place](native/overlay/src/chip.rs)).
+  brings its card (App::start,
+  chip::Chip::place).
 - **A click on the card opens the chat.** The hover card took no pointer;
   a click on it now opens its chat as the chip's open did, and a quest
-  row blinks again as it opens ([App::card_hit](native/overlay/src/app/pointer.rs)).
+  row blinks again as it opens (App::card_hit).
 - **Keys under the card.** In Character view a row of keys hangs under
   the card, as the game's phone puts CALL and CLOSE under a message
   (the "Message received & opened" capture): a cyan disc with a
@@ -1103,16 +1103,16 @@ screen's left in the game's look, and the character has its own size.
   DELETE: Panel view's row menu without Snooze, and the bin's delete.
   A quest deleted here leaves the QUEST COMPLETE banner. A key the chat
   cannot take sends nothing; it blinks three times, 50 ms out and 50 back,
-  and stays dim while the card is up ([card::keys](native/overlay/src/card.rs),
-  [App::card_keys](native/overlay/src/app/pointer.rs),
-  [App::key_click](native/overlay/src/app/pointer.rs),
-  [App::key_lit](native/overlay/src/app/pointer.rs)).
+  and stays dim while the card is up (card::keys,
+  App::card_keys,
+  App::key_click,
+  App::key_lit).
 - **The hover card is 25 % larger.** Text, padding and width grow
   together, in both views, at every HUD size; the card still stands
   where it did beside the row and the character. The keys under it keep
   their size, already large beside it
-  ([App::want_scale](native/overlay/src/app.rs), `CARD_ZOOM`,
-  [card::keys](native/overlay/src/card.rs)).
+  (App::want_scale, `CARD_ZOOM`,
+  card::keys).
 - **No quest swipe.** With the list click-through a quest row cannot be
   pressed: swipe-to-delete on it is gone, DELETE taking its place. Panel
   view's tiles swipe as before.
@@ -1123,9 +1123,9 @@ screen's left in the game's look, and the character has its own size.
   canned laugh ("It looks like you're trying to be funny..."); either
   way he then says the week's percent. Not while muted, over another
   talk or a scene, or outside Character view; the step the panel starts
-  at is not news ([Watch.diff](native/overlay/src/events.rs),
-  [App.talk_weekly](native/overlay/src/app/dialog.rs),
-  [Talk.at](native/overlay/src/talk.rs); skin-pack.md "dialog").
+  at is not news (Watch.diff,
+  App.talk_weekly,
+  Talk.at; skin-pack.md "dialog").
 - **"Still got eddies to burn?" goes straight to the report.** The
   usage row's opener and its "Anything." joke moved to the weekly talk;
   the row now says "Processing request." and the windows.
@@ -1140,8 +1140,8 @@ screen's left in the game's look, and the character has its own size.
   wait in between. One line at a time:
   `py tools/overlay_scene.py --say "text" --mood smug`, then `--end`.
   A pick now goes back in `data/scene-out`, not `overlay-cmd`
-  ([App.cue_poll](native/overlay/src/app/cue.rs),
-  [App.record](native/overlay/src/app.rs), `tools/overlay_scene.py`).
+  (App.cue_poll,
+  App.record, `tools/overlay_scene.py`).
 - **The unread dot goes by the chat's tab, not by VS Code.** A chat that
   finished while VS Code was in front got no dot, even with another tab
   in front of it: the overlay could only tell which program was in
@@ -1152,8 +1152,8 @@ screen's left in the game's look, and the character has its own size.
   clears it, as VS Code's own tab dot clears. A Mark unread on the tab
   in front holds until you leave it and come back. Tabs that share a
   label, and terminal chats, go by the program as before
-  ([lookFront](extension/extension.js),
-  [update_unread](native/overlay/collect/src/unread.rs),
+  (lookFront,
+  update_unread,
   [Update-ChatOverlayUnread](src/overlay-data.ps1)).
 
 ## 1.0.0 — Character view at the game's size
@@ -1168,12 +1168,12 @@ has its own switch.
 - **The open's line has no countdown.** The panel's marker while a chat
   opens reads `opening '<title>' in VS Code`, and the chip's hint
   `opening`, for as long as the open runs; the seconds that ticked after
-  them are gone ([model::open_busy_text](native/overlay/src/model.rs),
-  [App::open_tick](native/overlay/src/app/opening.rs),
+  them are gone (model::open_busy_text,
+  App::open_tick,
   Get-ChatOverlayOpenSay in src/overlay-host.ps1, the overlay-panel
   vectors).
 - **Skippy's voice, narrowed.** The bible
-  ([design/skippy/voice/bible.md](design/skippy/voice/bible.md), Decisions
+  (design/skippy/voice/bible.md, Decisions
   on record 5, section 4 "Jabs by form only", checks 8 to 11) withdraws
   the roast bank's verdict tails ("Priorities.", "Unlike some.", "Bold."):
   a jab is a readout, a lookup, a note to self or a fun-fact tag. "Automated
@@ -1195,8 +1195,8 @@ has its own switch.
   glitches, the boot-in or the quest banner play. On plays them whatever
   Windows says, Off holds them still, As Windows is the old behaviour. A
   pick takes effect at once, no restart
-  ([win32::animations_on](native/overlay/src/win32.rs),
-  [App::animations](native/overlay/src/app.rs)).
+  (win32::animations_on,
+  App::animations).
 - **Kept in config.json** as `overlay.animations` (`on`, `off` or
   `windows`; anything else is on), read by Get-ChatOverlayConfig and its
   Rust port alike. The hosts take `config animations <word>` from the
@@ -1214,20 +1214,20 @@ has its own switch.
   comes under them in green capitals, two lines at most. It holds, then
   goes broken - the title flickers out, the label comes back scrambled
   and cut over a red bar, the badge pops and goes, the plate fades last -
-  7.7 s in all ([card::done_frame](native/overlay/src/card.rs),
-  [card::done_banner](native/overlay/src/card.rs)). The plate and its mark
+  7.7 s in all (card::done_frame,
+  card::done_banner). The plate and its mark
   are drawn in code; nothing of the game's art or sound is used.
 - **When it plays.** It starts at the swipe's release
-  ([App::done_start](native/overlay/src/app/stage.rs)), a later delete's
+  (App::done_start), a later delete's
   replacing it, and a fold to Panel view ends it
-  ([App::switch_look](native/overlay/src/app/stage.rs)), so it never comes
+  (App::switch_look), so it never comes
   back mid-way. Panel view's deletes, a refused swipe and `chatrm` from a
   shell bring none. With Windows' animations off the banner shows held,
   still, for the same 7.7 s. The list keeps room for it under its cap, and
   with the last quest gone the banner is the window alone.
 - **A chat's state in the quest list.** Each chat row's badge and ink
-  now say six things ([card::Sign](native/overlay/src/card.rs), chosen by
-  [hud::row_sign](native/overlay/src/hud.rs)): at work, a yellow empty box,
+  now say six things (card::Sign, chosen by
+  hud::row_sign): at work, a yellow empty box,
   lit; needs you (waiting, or Claude or a chatq job asks), a yellow filled
   badge with a `!`, lit; finished and unread, a red badge with a `!`;
   finished and read, a red empty box; cut off, a green badge with a
@@ -1245,20 +1245,20 @@ has its own switch.
   Teal on every row, whatever its sign. It runs 110 ms on, 50 off (a 160 ms
   period) for six cycles to 0.96 s, a no-badge state's box fading out to
   1 s, then flickering to rest at 1.25 s
-  ([card::signs_after](native/overlay/src/card.rs),
-  [card::sign_pose](native/overlay/src/card.rs),
-  [card::completion_bar](native/overlay/src/card.rs),
-  [card::badge_bloom](native/overlay/src/card.rs),
-  [card::lit_toward_bar](native/overlay/src/card.rs)). Rows there at the
+  (card::signs_after,
+  card::sign_pose,
+  card::completion_bar,
+  card::badge_bloom,
+  card::lit_toward_bar). Rows there at the
   start never blink, and with Windows' animations off the new look shows at
   once.
 - **It blinks when clicked.** The click that opens a quest row blinks it
   again, the same blink from the click, its state kept
-  ([card::restamp](native/overlay/src/card.rs), from
-  [App::clicked](native/overlay/src/app/pointer.rs)); a swipe is no click,
+  (card::restamp, from
+  App::clicked); a swipe is no click,
   and with Windows' animations off nothing blinks. The cyan rectangle that
   stood round a quest row under the pointer is gone
-  ([chip::Entry.quest](native/overlay/src/chip.rs)): the row opens on a click
+  (chip::Entry.quest): the row opens on a click
   as before, and the "click again" and "opening" words stay. Panel view's
   tiles and the stage's tags keep their ring.
 
@@ -1266,30 +1266,30 @@ has its own switch.
 
 - **The character stays over the HUD.** The panel's window, the
   character on it, is now stacked over the speech box, the quest list and
-  the gauges ([App::stack](native/overlay/src/app.rs)); dragged under one
+  the gauges (App::stack); dragged under one
   of them, it could not be grabbed again without the keyboard. The card,
   the chip, the bar, the edges and the menus are still over it.
 - **The Character view HUD curves like the game's.** The game draws its
   HUD on a curved visor: a point's height is stretched about the monitor's
   middle row by `1 + A u^2`, `u` the point's distance from the monitor's
   centre in halves of its 16:9 width, `A` = 0.093
-  ([visor::A](native/overlay/src/visor.rs),
-  [Visor::map](native/overlay/src/visor.rs)). x is not changed, so the
+  (visor::A,
+  Visor::map). x is not changed, so the
   centre column is flat and the edges lean toward the middle row: 1.0 at the
   centre, 1.023 a quarter in, 1.093 at the monitor's edge. The constant and
   the quadratic are a fit to the game's own frames, 0.37 px rms. On a
   monitor wider than 16:9 the visor is taken as 16:9 about the centre
-  (`half` in [Visor::new](native/overlay/src/visor.rs)); the game's HUD
+  (`half` in Visor::new); the game's HUD
   there is unmeasured, so that is a choice, not a fit.
 - **What bends, and what does not.** The gauges, the quest list, the speech
   box and the bar of buttons are bent; the character's art (the stage's
   image prim and its `character` hit) is only moved, never bent, and Panel
   view, the menus, the popups and the chip ring are flat. Nothing bends
   when the monitor is not known
-  ([App::visor_at](native/overlay/src/app/bend.rs)).
+  (App::visor_at).
 - **The character stands at the game's size.** The game's hologram of
   Skippy is about 300 px tall at 1080p; on the stage he stood about 125.
-  The character's box ([hud::character_rect](native/overlay/src/hud.rs))
+  The character's box (hud::character_rect)
   grows 2.4 times, 200 x 160 to 480 x 384, so a 160 x 128 frame is drawn
   3 up and Skippy's figure, 78 % of his frame's height, stands about 300.
   Every skin grows with it. The stage keeps its margins round the box and
@@ -1300,25 +1300,25 @@ has its own switch.
   Character view: the stage and its character, the bar, the card, the
   speech box, the gauges and the quests. 150 % is the look above and the
   default; 100 % is two thirds of it. Each window's Slint scale factor is
-  the monitor's times size / 150 ([App::want_scale](native/overlay/src/app.rs)),
+  the monitor's times size / 150 (App::want_scale),
   so mouse hits scale with the picture; the stage keeps its top right.
   Panel view, the menus and the chips stay at the monitor's scale. It is
   `hudSize` in config.json (50–200).
 - **A mood sheet may hold 64 MiB decoded** (was 24), the whole 4096 x
   4096 sheet, so a 6 s loop of 480 x 384 frames fits whole
-  ([skin::MAX_DECODED_BYTES](native/overlay/src/skin.rs)). One sheet is
+  (skin::MAX_DECODED_BYTES). One sheet is
   held at a time, so the overlay grows by at most 64 MiB while such a face
   shows. The on-disk cap stays 8 MiB. The private Skippy pack (4.16.0) is
   rebuilt at 480 x 384 from its 640 x 512 keyed loops.
-- **A rect or a path becomes a bent path.** [visor::warp](native/overlay/src/visor.rs)
+- **A rect or a path becomes a bent path.** visor::warp
   takes a window's prims as the layout drew them and gives prims that draw
   the bent picture, as the Slint scene has no transforms. A rect whose
   bend differs by under a quarter of a device pixel across it is only
   moved, so its edges stay crisp; a wider one becomes a fill path (and a
   ring path for a visible stroke), corners in 8 segments, lines cut to 4
   units. A path is flattened, cut, mapped and rebuilt
-  ([Shape::figures](native/overlay/src/art.rs),
-  [Shape::from_figures](native/overlay/src/art.rs)). A cut keeps to the
+  (Shape::figures,
+  Shape::from_figures). A cut keeps to the
   bent box of the old one.
 - **Text is moved in whole-pixel runs, and is not stretched.** A one-line
   text that the bend lifts differently across its width is split into runs
@@ -1328,9 +1328,9 @@ has its own switch.
   lost. A wrapped, elided or multi-line text is moved whole.
 - **The windows stay on the screen, and the items follow.** A bent window
   grows up and down by the bend's reach in whole device pixels
-  ([App::bend](native/overlay/src/app/bend.rs), `Bent`), the gauges and the
+  (App::bend, `Bent`), the gauges and the
   quests are moved back inside the work area's rows after it
-  ([App::redraw_hud](native/overlay/src/app/stage.rs)), and the window's
+  (App::redraw_hud), and the window's
   region, the hit rects of the rows and the speech box's reply rows are
   bent with the picture, so a click lands on what is drawn. A row's hit
   rect is its extent at its middle column, so neighbouring rows meet edge
@@ -1356,7 +1356,7 @@ has its own switch.
   wider than the game's. The clock is 17 (the objective 21), on the
   objective's baseline, with no stopwatch before it; its column is 52 (was
   84), and the window 426 wide (was 458), the objective's column still the
-  game's 293 ([card::clock_font](native/overlay/src/card.rs),
+  game's 293 (card::clock_font,
   `TIMER_W`, `QUEST_W`). The face is not the cause: at the game's cap
   height our Bahnschrift is 6.5 % wider than the game's text (Slint draws
   its wdth 100; the game's is about 94), and Rajdhani would be 5 % wider.
@@ -1369,18 +1369,18 @@ has its own switch.
 - **A quest row's card has no titles.** The quest window shows the row's
   project and objective already, so its hover card is the box under them
   alone, from the top, and comes only once it has a box (`In::bare`,
-  [card::build](native/overlay/src/card.rs)). It is open from the start
-  ([App::card_tick](native/overlay/src/app.rs)): shut, it would draw
+  card::build). It is open from the start
+  (App::card_tick): shut, it would draw
   nothing for the pointer to come onto, and never open. A chat's card
   from the stage keeps its titles.
 - **Character view has no tooltips.** The game's HUD shows none: a
   tooltip asked for there is dropped, and one asked in Panel view goes
-  when Character view comes ([App::want_tip](native/overlay/src/app/pointer.rs)).
+  when Character view comes (App::want_tip).
 - **An unused window no longer says `reset`.** A window nobody has used
   reads its reset as now plus its length at every ask - Codex's free
   `month` at 0% moves 30 days on each time - so the overlay took each ask
   for a rollover and said the Codex reset line. A window says `reset` now
-  only once the reset it had is past ([Watch::diff](native/overlay/src/events.rs)).
+  only once the reset it had is past (Watch::diff).
 - **Tests.** Cargo: `usage_says_75_90_and_the_reset` also checks a reset
   that rolls on before it comes says nothing. The visor `the_centre_column_and_a_flat_visor_change_nothing`,
   `the_stretch_has_the_measured_numbers`,
@@ -1453,10 +1453,10 @@ has its own switch.
 
 - **Character only is gone; its look is Character view's.** The menu's
   **Character only** item, the `character-only` verb, the drive's `bare` and
-  `Place.bare` ([app::read_place](native/overlay/src/app.rs),
-  [app::place_json](native/overlay/src/app.rs)) are removed, with
+  `Place.bare` (app::read_place,
+  app::place_json) are removed, with
   `hud::stage_bare` and the `bare` argument of
-  [hud::draw_stage](native/overlay/src/hud.rs). The HUD bar and the alert
+  hud::draw_stage. The HUD bar and the alert
   tags stay in Character view. An old `bare` key in
   `data/overlay-state.json` is read past and dropped at the next save, as
   the lock keys were.
@@ -1467,35 +1467,35 @@ has its own switch.
   look) and the drag-a-dial-to-flatline (`Drag::Flatline`, the ghost, the
   death card, the `dial-*` drive words) are removed with their tests and
   goldens. A dial's colours per state live on as
-  [hud::row_tone](native/overlay/src/hud.rs), which the card's head uses.
+  hud::row_tone, which the card's head uses.
 - **A gauge window sits at the top left of the screen.** One card per
   provider with a usage window open, Claude first, stacked edge to edge, in
   a window of its own at a margin in from the work area's top left, on the
-  monitor the stage is on ([hud::gauges](native/overlay/src/hud.rs),
-  [hud::gauge_corner](native/overlay/src/hud.rs), `GAUGE` in
-  [app.rs](native/overlay/src/app.rs)). It follows the panel's opacity, is
+  monitor the stage is on (hud::gauges,
+  hud::gauge_corner, `GAUGE` in
+  app.rs). It follows the panel's opacity, is
   hidden whenever Character view is not shown, takes the pointer only on its
   cards, and a click on a card still asks for usage
-  ([App.gauge_hit](native/overlay/src/app/pointer.rs)).
+  (App.gauge_hit).
 - **A card's three gauges read the share left.** Stamina is the `5h` window,
   a thin line across the card in the new look token `stamina`; health is the
   `week` window, the red bar with the cut corner; RAM is the model's week
   (`Fable week`), the 15 teal pips, with no row when there is none (Codex's
   month is not shown). Each is lit by what is left, 100 minus the percent,
   where health was the reset time's share before
-  ([card::ram](native/overlay/src/card.rs),
-  [card::health_bar](native/overlay/src/card.rs),
-  [look.HUD_CARD](native/overlay/src/look.rs)).
+  (card::ram,
+  card::health_bar,
+  look.HUD_CARD).
 - **A gauge's text no longer runs past the card or over other text.**
   The reset time, which ran off the right edge, and the status, which was
   drawn over the `WEEK` share, now sit in a row per gauge, in the bars'
   order: `5H`, `WEEK`, then the model's name (`FABLE`), each share left in
   one column and each reset right-aligned at the card's edge, elided to the
   room left. The status has a line of its own under them, and a label past
-  80 units is elided ([card::ram](native/overlay/src/card.rs)). The pips
+  80 units is elided (card::ram). The pips
   carry no text of their own. The Character view head of a usage card has
   no reset bar any more: the gauges say it.
-- **A cut moves with its layer.** [fade::layer](native/overlay/src/fade.rs)
+- **A cut moves with its layer.** fade::layer
   moved a prim but not the box a cut keeps it to, so a swiped row drawn at
   an offset lost the part of it the box had slid off (seen in a golden; the
   look switch's slide had the same flaw).
@@ -1506,27 +1506,27 @@ has its own switch.
   group first, and under each a row per chat, its sign badge and title in
   up to two lines, tinted by tier as the hover card's head is. Recent lines
   are not quests. Past the height the list stops with `+N more`
-  ([card::quest_list](native/overlay/src/card.rs),
-  [hud::quests_corner](native/overlay/src/hud.rs),
-  [hud::row_sign](native/overlay/src/hud.rs)).
+  (card::quest_list,
+  hud::quests_corner,
+  hud::row_sign).
 - **Every quest row has a timer.** At its right, a red stopwatch and the
-  time Panel view's tile shows ([model::format_row_clock](native/overlay/src/model.rs)),
-  always, not on hover ([card::stopwatch](native/overlay/src/card.rs)). A
+  time Panel view's tile shows (model::format_row_clock),
+  always, not on hover (card::stopwatch). A
   title wraps short of it.
 - **Swipe a quest right to delete it.** The panel's swipe, only to the right:
   the row slides over the red block, and a release past the kill distance
   deletes the chat as the panel's does (`delete <key>`). A chat in use says
   IN USE at the foot and stays. A move up or down moves nothing, where it
-  used to move the stage ([App.quest_hit](native/overlay/src/app/pointer.rs),
-  [App.swipe_let_go](native/overlay/src/app/pointer.rs),
-  [App.in_use_said](native/overlay/src/app/pointer.rs)). Resting on a row still
+  used to move the stage (App.quest_hit,
+  App.swipe_let_go,
+  App.in_use_said). Resting on a row still
   puts up the chip and card, now beside the quest list
-  ([App.entry_frame](native/overlay/src/app.rs)).
+  (App.entry_frame).
 - **The say box and the hover card hang from the character.** With the
   dials gone, the box is placed by the character's own rect and the card's
   pull is measured from the character's right edge plus 5, as Character only
-  did ([hud::Stage](native/overlay/src/hud.rs) `say_at` and `marks_right`,
-  [Card.hud_pull](native/overlay/src/card.rs)).
+  did (hud::Stage `say_at` and `marks_right`,
+  Card.hud_pull).
 - **Tests.** Cargo: `an_old_bare_key_is_read_past_and_written_away`;
   the gauges `gauges_stack_claude_first_one_card_each`,
   `a_provider_with_no_open_row_has_no_gauge`,
@@ -1564,10 +1564,10 @@ has its own switch.
   distance, nor whole only once the row is let go open: the grey block
   with the three dots uncovers first, beside the row, and the red block
   with the bin grows outside it once the grey is full, each glyph riding
-  with its block ([hud::swipe_ground](native/overlay/src/hud.rs),
+  with its block (hud::swipe_ground,
   `Ground::split`). Only
   a row on its way out slides over one block - red for a delete, grey for
-  a snooze or an archive ([panel::Swipe](native/overlay/src/panel.rs)
+  a snooze or an archive (panel::Swipe
   `out`, which replaces `springing`).
 - **A chat in use shows its bin locked while dragged, too.** The dimmed
   red block and bin replace the IN USE that stood on the bare ground; a
@@ -1575,8 +1575,8 @@ has its own switch.
 - **Panel opacity reaches Character view.** The dials, tags, usage marks,
   data noise, flatline and the bar of buttons now fade with it, as the
   panel does; the character stays at full strength
-  ([hud::StageIn](native/overlay/src/hud.rs) `opacity`,
-  [controls::hud_bar](native/overlay/src/controls.rs)). The speech box
+  (hud::StageIn `opacity`,
+  controls::hud_bar). The speech box
   and the hover card are as they were.
 - **Tests.** Cargo: the panel's swipe tests now pull to a split and send
   rows out with `going_out`; `a_swiped_tile_slides_and_its_two_blocks_show_from_the_first_move`,
@@ -1593,20 +1593,20 @@ has its own switch.
   game's health bar across the card - a grey line of the whole, the red
   under it - and each window is a row of 15 teal pips of what is left, its
   label, its share and, on the one that resets first, the reset time
-  ([card::ram](native/overlay/src/card.rs), the look's `ram`, `health`
+  (card::ram, the look's `ram`, `health`
   and `health-max`). Golden `card-hud-usage` redrawn.
 - **The box under the floating titles is the game's window.** Cut at the
   top left only, the other corners square, its top edge twice the
   sides' (the inbox's own: two units of `trim` along the top, one on the
   sides), where the first cut was a shape of ours, chamfered at two corners
-  ([card::face_hud](native/overlay/src/card.rs)). The 'frame' fill and
+  (card::face_hud). The 'frame' fill and
   'trim' edge are the look's, so skins still colour it.
 - **A message is the phone's bubble.** A nick at each top corner, a bevel
   at the foot corner away from the speaker, and at the near one a tail:
   the side runs on four units below the foot and slants back to it. Claude's
   is at the left with the tail at its bottom-left; yours mirrors it at the
   right. The tail's height is part of the turn's, so the next one never
-  touches it ([card::msg_bubble](native/overlay/src/card.rs)).
+  touches it (card::msg_bubble).
 - **The titles are cleaner.** The old dark outline was eight copies of
   the text, shifted by fractions of a unit, which landed on different
   pixels and left an uneven rim that fattened the letters. In its place
@@ -1621,32 +1621,32 @@ has its own switch.
   wrapped line's 17, where they were 19.25 and 16.5), so the objective is
   as sharp as the caps line. The face is Bahnschrift at 13 units and
   weight 350, not 12.5 at 400, whose strokes were two pixels thick
-  ([card::quest_text](native/overlay/src/card.rs),
-  [hud::haze_text](native/overlay/src/hud.rs)).
+  (card::quest_text,
+  hud::haze_text).
 - **The speech box's replies are crisp and alike.** The choices are set
   in Bahnschrift as the card's titles get it, Regular at 15 units, on the
   plate and off it, not the dialogue's Rajdhani. The rows sit on whole
   units: a 21-unit pitch, each row's top and its text rounded
-  ([hud::row_top](native/overlay/src/hud.rs),
-  [hud::row_text_top](native/overlay/src/hud.rs)). The spec's 20.52 pitch
+  (hud::row_top,
+  hud::row_text_top). The spec's 20.52 pitch
   put each row on its own pixel phase, so one row's shadow came out clear
   and the next one's did not. An unlit reply is its ink in its own colour
   over a halo of eight black copies 1 unit out at 0.35, no colour haze and
   no drop shadow, the same for yellow and cyan rows; the lit plate's text
-  is plain ([hud::reply_text](native/overlay/src/hud.rs),
-  [hud::row_font](native/overlay/src/hud.rs)). The quest tracker's
+  is plain (hud::reply_text,
+  hud::row_font). The quest tracker's
   look is unchanged. At a screen scale above 100 % a whole unit is not a
   whole pixel (125 %: 1.25), so the rows' tops and text tops, and the
   card titles' line tops (the badge and the objective rows with them),
   are rounded to whole device pixels instead
-  ([hud::dev](native/overlay/src/hud.rs), `round(v * scale) / scale`,
+  (hud::dev, `round(v * scale) / scale`,
   with the window's scale factor in `hud::SayIn` and `card::In`): the
   steps between rows are then 26 or 27 pixels at 125 %, in a fixed
   pattern, and every row meets the pixel grid alike. The windows' own
   places are whole physical pixels and the drawing's corner in them is
   rounded up to one, so the rounding holds on screen. The picker's slide
   in from the left moves a whole device pixel a step above 100 %
-  ([hud::fine](native/overlay/src/hud.rs)), so the text stays on the
+  (hud::fine), so the text stays on the
   grid every frame; the fade is only opacity. At 100 % the output is
   what it was.
 - **The card is narrower.** 280 units, not 330, in both views
@@ -1655,8 +1655,8 @@ has its own switch.
   does not fit on the right; where it fits on neither, on the roomier side
   as before. The chip's words still go on the roomier side, and the card
   goes past them only if it is on theirs
-  ([model::card_left](native/overlay/src/model.rs),
-  [model::card_placement](native/overlay/src/model.rs)).
+  (model::card_left,
+  model::card_placement).
 - **The card on the right sits close to the dials.** Three offsets
   stacked there: the stage's window is 16 units wider than its top dial's
   brackets, the card's gap is 5, and a chat's card had a 30-unit icon
@@ -1673,8 +1673,8 @@ has its own switch.
   a lower dial with no hour ticks shows a few units more. A card on the
   left is not moved by this reach (see the next entry), nor is a gauge's,
   nor one past the chip's words
-  ([card::Card::hud_pull](native/overlay/src/card.rs),
-  [model::card_placement_pulled](native/overlay/src/model.rs)).
+  (card::Card::hud_pull,
+  model::card_placement_pulled).
 - **The card on the left stands off the character, not the stage.** The
   character is fit in a 200 x 160 box and a narrow picture leaves most of
   its box empty, so the card, put a gap off the stage's edge, floated 100
@@ -1689,10 +1689,10 @@ has its own switch.
   gets no reach. As on the right, the fit on the left is asked with the
   reach taken, the titles stand in the same place short or expanded, and
   the window takes no pointer over the room it reaches into
-  ([anim::art_left](native/overlay/src/anim.rs),
-  [hud::art_edge](native/overlay/src/hud.rs),
-  [card::Card::hud_pull_left](native/overlay/src/card.rs),
-  [model::card_placement_pulled](native/overlay/src/model.rs)). The room
+  (anim::art_left,
+  hud::art_edge,
+  card::Card::hud_pull_left,
+  model::card_placement_pulled). The room
   the alert tags and the stage's other marks keep at the left of the
   stage is not asked about: a card on the left can cover a tag.
 - **The card waits half a second before it goes.** The pointer that leaves
@@ -1701,9 +1701,9 @@ has its own switch.
   card within that, it is the same card - not shut and asked for again, so
   nothing flickers. A press, the panel hiding, a theme or view switch, or
   another row under the pointer still take it down at once
-  ([model::CARD_GRACE_MS](native/overlay/src/model.rs),
-  [model::chip_target](native/overlay/src/model.rs),
-  [Chip::update](native/overlay/src/chip.rs)). The chip's ring, which goes
+  (model::CARD_GRACE_MS,
+  model::chip_target,
+  Chip::update). The chip's ring, which goes
   with the card, waits as long; the shared vectors keep the WPF overlay's
   300.
 - **An idle chat's objective is the game's red.** A chat that is queued
@@ -1711,11 +1711,11 @@ has its own switch.
   which read as a pink rim. It is now `QUEST_RED`, the ink of the todo rows
   and the alert's, unlit, with the hollow badge it had: the game's
   objective that is not active
-  ([card::quest](native/overlay/src/card.rs)).
+  (card::quest).
 - **The cards appear as the speech box's dialog does.** A chat's card
   (short: its titles) and a gauge's card play the dialog line's appear in
-  30ths of a second ([hud::step](native/overlay/src/hud.rs),
-  [hud::line_at](native/overlay/src/hud.rs)): the project in capitals,
+  30ths of a second (hud::step,
+  hud::line_at): the project in capitals,
   with its crosshair, is the name - it slides in from the left over 9
   steps, with the dialog's strength and its bloom - and the objective with
   its badge is the text, which dips at steps 3 and 4 as the dialog's does;
@@ -1723,16 +1723,16 @@ has its own switch.
   step, where the dialog keeps a faint one: the caps keep their haze alone,
   so a card at rest is the drawing it was. Expanding a chat's card, by the
   pointer coming onto it, plays the reply picker's entrance on its body
-  alone ([hud::hub_at](native/overlay/src/hud.rs)): the box wiped in from
+  alone (hud::hub_at): the box wiped in from
   the left in 4 steps, and everything in it faded in and slid in from the
   left over 7; the titles stay put. A gauge's body (its bars and rows)
   takes the same entrance with its titles, in one step: its letters
   (`CL`) and the rest come in together.
   Every offset is on a whole device pixel at the window's scale
-  ([hud::dev](native/overlay/src/hud.rs)). Like the box, the cards play
+  (hud::dev). Like the box, the cards play
   whatever Windows' animations say, and the card asks for a frame only
-  while a step is due ([card::appear](native/overlay/src/card.rs),
-  [card::appear_wake](native/overlay/src/card.rs)). The old 500 ms fade
+  while a step is due (card::appear,
+  card::appear_wake). The old 500 ms fade
   and pale tint of the tracker, and the 150 ms slide of the whole card, are
   gone for these cards (a marker's card still slides in); a row's own
   arrival and a completed row's blink are as they were. Tests: the
@@ -1741,7 +1741,7 @@ has its own switch.
 - **A gauge has no tooltip.** Resting on a usage gauge, in the panel or
   on the HUD's arcs, no longer brings up "Click to ask Claude, Codex and
   Copilot for usage now" over its card; a click still asks
-  ([App.panel_hit](native/overlay/src/app/pointer.rs)).
+  (App.panel_hit).
 
 ## 0.12.6 — A row swiped open has a menu
 
@@ -1750,8 +1750,8 @@ has its own switch.
   with three dots beside the row (mirrored for a swipe to the right). While
   the row is dragged the look is as before (bare, then full red past the
   kill); the split shows only once it is let go
-  ([hud::swipe_ground](native/overlay/src/hud.rs),
-  [panel::bin_rect and more_rect](native/overlay/src/panel.rs)). Its hits
+  (hud::swipe_ground,
+  panel::bin_rect and more_rect). Its hits
   are `bin:<key>` and `more:<key>`, over the row's own. A row springing
   back from open keeps the split for its first frame instead of flashing
   full red, or IN USE.
@@ -1760,12 +1760,12 @@ has its own switch.
   USE past the kill while dragged, and let go it stays open with its red
   block and bin dimmed to 0.4. A click on that bin sends nothing and puts
   a dim IN USE at the panel's foot for 5 s
-  ([App::bin_click](native/overlay/src/app/pointer.rs)).
+  (App::bin_click).
 - **The dots open the row's menu**, under the grey block, the row staying
   open: Mark read or Mark unread, Snooze (1 hour, 4 hours, Until tomorrow,
   08:00), Open and Archive
-  ([trayicon::row_menu](native/overlay/src/trayicon.rs),
-  [App::open_row_menu](native/overlay/src/app/popup.rs)). What the row
+  (trayicon::row_menu,
+  App::open_row_menu). What the row
   cannot take is greyed with a tip that names the cause: Mark read for a
   chat at work, a tab-only one or a Recent line; Snooze and Archive for a
   job or a line with no session; Archive for a chat in use or not
@@ -1777,7 +1777,7 @@ has its own switch.
   or 08:00 on the next calendar day), when it starts waiting on you, or
   when it goes from busy or waiting to idle. Recent fills its place. The
   list is `data/overlay-snooze.json`, kept across a restart
-  ([snooze](native/overlay/collect/src/snooze.rs)); live alerts and
+  (snooze); live alerts and
   pushes still fire. A snooze says `snoozed '<title>' until HH:mm` at the
   foot. The tray's **Snoozed (n)** submenu lists them, a pick wakes one
   (`unsnooze s:<sid>`); it is absent with none snoozed.
@@ -1793,12 +1793,12 @@ has its own switch.
   an act step too ([Invoke-ChatOverlayActStep](src/overlay-host.ps1)).
 - **New words.** The foot and the log say ARCHIVED or NOT ARCHIVED for an
   archive and SNOOZED for a snooze
-  ([model::say_word](native/overlay/src/model.rs),
+  (model::say_word,
   [Get-ChatOverlaySayWord](src/overlay-windows.ps1)); the extension says
   "archived" in place of "deleted" for a tab it closes or leaves open for
   an archived chat.
 - **`menu <name|verb>`, `bin-click` and `more-click` on the drive**
-  ([App::drive_line](native/overlay/src/app/pointer.rs)); a greyed item
+  (App::drive_line); a greyed item
   is passed over, as a click on it is.
 - **Tests.** Cargo: the panel's blocks, hits and centring, the row menu's
   open, shut, pick and greyed cases, the gear's one-click rule, the exit
@@ -1871,8 +1871,8 @@ has its own switch.
   is ready by the time it opens) and again every `CARD_AGAIN`, 2 s, only
   while expanded. Usage, notice, ask and reload cards are unchanged. The
   card window is still click-through
-  ([card::build](native/overlay/src/card.rs), [card::chat_head](native/overlay/src/card.rs),
-  [App::card_open](native/overlay/src/app.rs), [App::card_tick](native/overlay/src/app.rs),
+  (card::build, card::chat_head,
+  App::card_open, App::card_tick,
   `chip::Check.on_card`).
 - **The Character card follows the quest canon.** The project is the
   quest title: capitals, yellow, outlined and glowing, no badge, one line.
@@ -1880,10 +1880,10 @@ has its own switch.
   on its first line, wrapped to two lines. Ink per state: working yellow,
   needs you or cut off red, done green, queued or idle dim. The crosshair
   is at the top right, and the todo rows follow the objective
-  directly ([card::quest](native/overlay/src/card.rs)). The titles float
+  directly (card::quest). The titles float
   with no box behind them, as the game's tracker does; what an open card
   adds sits in a box of its own under them, so the short card has no box
-  at all (`Card.boxed`, [card::face_hud](native/overlay/src/card.rs)).
+  at all (`Card.boxed`, card::face_hud).
   Your prompt and Claude's reply are the phone's messages
   (design/cp-ui/ref/message): Claude's a received one at the left, dark
   with a teal-grey edge, yours a sent one at the right in green, each cut
@@ -1901,12 +1901,12 @@ has its own switch.
   (`ASK_WAIT_MS`), and the hub, a scene and the reset ask, whose rows
   came with their line. A click on the box brings them at once; keys
   reach no row before they show. The wait is pacing, not motion, so it
-  holds with Windows' animations off too. [hud::rows_wait_ms](native/overlay/src/hud.rs),
-  [App::rows_at](native/overlay/src/app/stage.rs).
+  holds with Windows' animations off too. hud::rows_wait_ms,
+  App::rows_at.
 - **A scene's replies wait for its last turn.** A `say` of several turns
   showed its replies under the first; they now come under the last.
 - **An `ask` stays up 5 s from when its row comes**, not from its line
-  ([Talk::due](native/overlay/src/talk.rs)), so the wait takes nothing
+  (Talk::due), so the wait takes nothing
   from the time to answer.
 - **The Overlay task no longer writes into `bin/`.** It built the
   working tree and copied it over `bin/<version>/`, so a dev build sat
@@ -1924,7 +1924,7 @@ has its own switch.
   off its footage (a one-frame blank at every pose switch, the stretch
   and squash at many); it has no colour split or slices. Not over a
   boot-in, nor with Windows' animations off
-  ([hud::SWAP](native/overlay/src/hud.rs), [App::swap_start](native/overlay/src/app/stage.rs)).
+  (hud::SWAP, App::swap_start).
 - **The picker builds in as the game's.** The rows' entrance is the clip's,
   measured at its 30 fps: the lit row's bar is a solid stub 2/9, 4/9, 6/9
   and 8/9 wide over four steps with its text dark along the whole row,
@@ -1932,28 +1932,28 @@ has its own switch.
   pointer, not the speaker's tag) fades in at 0.55, 0.72, 0.90 and slides
   in from 12 px left over seven steps, about 233 ms, no vertical motion.
   It replaces the see-through plate and the dim flicker
-  ([hud::HUB_WIPE](native/overlay/src/hud.rs), [hud::HUB_REST](native/overlay/src/hud.rs)).
+  (hud::HUB_WIPE, hud::HUB_REST).
 - **The box moves with Windows' animations off too.** The line's flicker,
   the picker's entrance, a hover's wipe and the ask timer's smooth drain
   all play whatever Windows' "animations" setting says: the box is the
   game's look, and that is the user's call. The rest of the overlay (the
   stage's boot-in and glitch, the pointer, the cards) still follows
   Windows. The rows' wait is unchanged
-  ([App::motion_now](native/overlay/src/app/stage.rs), [App::say_wake](native/overlay/src/app/stage.rs)).
+  (App::motion_now, App::say_wake).
 - **A pick is the clip's: no glitch.** The chosen bar is held 60 ms, the
   box is cut, it stays empty 100 ms, then the next line comes
   (`PICK_HELD_MS`, `PICK_BEAT_MS`; it was 0.7 s, a 0.7 s glitch and 1 s).
-  The pick's glitch is gone ([Talk](native/overlay/src/talk.rs)).
+  The pick's glitch is gone (Talk).
 - **The bar goes with the mouse.** When the mouse leaves the lit row its
   bar goes, and no row is lit until it enters a row again (the plate
   wipes in) or a key is pressed - a key only lights a row, Enter too, and
-  never picks ([App::say_hit](native/overlay/src/app/stage.rs), `SayUp::away`).
+  never picks (App::say_hit, `SayUp::away`).
 
 ## 0.12.2 — alerts.log rolls, and the arrows keep their binding
 
 - **alerts.log rolls** to `alerts.log.1` past 1 MB, as watcher.log and
   the other logs do: [Send-ChatqAlert](src/alerts.ps1) and chatqd's
-  [log::add_alert_line](native/crates/chatq-core/src/log.rs), through the
+  log::add_alert_line, through the
   one `roll` it now shares with `add_log_line_in`. The tool never reads
   the file back, so a roll loses nothing it uses.
 - **The arrows keep their binding on a second `. $PROFILE`.** Run again
@@ -1975,7 +1975,7 @@ has its own switch.
   an error.
 - **Tests.** Two self-test runs at once, 5.1 and pwsh, both pass, each in
   its own sandbox. The `overlay-hostwork` vector no longer flakes under
-  5.1: [Invoke-NvOverlayHostWork](tests/vectors/overlay-hostwork.ps1)
+  5.1: Invoke-NvOverlayHostWork
   gives a rewrite a write time past the old one, as the Rust harness
   does. A queued Codex job the suite cannot find fails one check naming
   the sandbox's job files instead of ending the run.
@@ -1986,31 +1986,31 @@ has its own switch.
 - **No more STATUS lines.** A host's said (a chat done, busy, late, a
   delete) and the reset ask were headed `STATUS` in a dim label; the
   character says them in the skin's voice, as its own lines
-  ([App::say_content](native/overlay/src/app/stage.rs)).
+  (App::say_content).
 - **A beat before the answer.** A dialog node's `ask` row ("Why not?"
   under "No.") comes 600 ms after its line, `ASK_WAIT_MS` in
-  [hud](native/overlay/src/hud.rs), so the line lands before the answer is
+  hud, so the line lands before the answer is
   offered; with motion off it comes at once. The hub's rows, a scene's
   and the reset ask's come with their line as before.
 - **Every clock turns to days at a day.** A panel tile's clock read
   hours up to 99 (`91h12`) and only then days; it now reads `1d01` from
   24 hours, as a chat's age does
-  ([model::format_row_clock](native/overlay/src/model.rs), and the
+  (model::format_row_clock, and the
   console's [Format-ChatOverlayRowClock](src/overlay-data.ps1)). A HUD
   dial at work, which counted hours with no end, and a countdown, which
   turned at two days, both turn at one
-  ([hud](native/overlay/src/hud.rs)). Seven `panel-*` goldens redrawn.
+  (hud). Seven `panel-*` goldens redrawn.
 - **The rows sit closer under the line:** 4 units below the box's plate,
   not 10 (`ROWS_GAP`), and the plate ends 17 units under the last
   baseline, not 27 (`PAD`), so every box is shorter and its text sits
   even in it. Twelve `hud-*` goldens redrawn.
 - **The box sits closer under the character:** placed under the stage,
   it is 10 units below it, not 40 (`SAY_BELOW` in
-  [hud::place_say](native/overlay/src/hud.rs)); the stage's foot already
+  hud::place_say); the stage's foot already
   stands clear of the arcs.
 - **No version line on the stage.** The `SYS.OVR v…` line under the
   usage arcs' right end is gone from the data noise
-  ([hud::noise](native/overlay/src/hud.rs)): at a character's size it was
+  (hud::noise): at a character's size it was
   too small to read and showed as a stray chip. The tray menu still
   names the version. Nine `hud-*` goldens redrawn.
 - **Skippy pack** (private): "It looks like you're trying to be funny" is
@@ -2092,8 +2092,8 @@ has its own switch.
   animations off it is simply there. Panel view's card keeps its
   `TASKS` line. The card model gains `Todos`
   ([Get-ChatOverlayCardModel](src/overlay-data.ps1)), drawn by
-  [card.quest](native/overlay/src/card.rs) and driven by
-  [card.Quest](native/overlay/src/card.rs).
+  card.quest and driven by
+  card.Quest.
 
 ## 0.12.0 — The Windows overlay is the Rust host alone
 
@@ -4015,7 +4015,7 @@ Nothing you run changes: the overlay loads neither yet.
 - **chatqd on macOS knows a binary named with `..` as the same one.**
   Off Windows Rust's `std::path::absolute` keeps `..`, where PowerShell's
   FullName drops it, so the preflight record could hold one binary twice;
-  [Identity.of](native/crates/chatq-core/src/launch.rs) now drops it by
+  Identity.of now drops it by
   text there, symlinks left alone. Windows names nothing differently.
   0.10.17's tag never published: this check failed on macOS.
 
@@ -6054,7 +6054,7 @@ version of the extension waits for the window's chats before it reloads.
   terminal session by itself, but not a chat whose tab was closed, a
   process chatq ended, or a PC that slept - and never says so on the phone.
   The spec, with how the two modes were fitted together, is
-  [docs/auto-continue-spec.md](docs/auto-continue-spec.md).
+  docs/auto-continue-spec.md.
 
 ### An update, and the chats a reload would stop
 
