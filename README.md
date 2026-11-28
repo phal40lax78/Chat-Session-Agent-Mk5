@@ -11,7 +11,7 @@ PowerShell.
 [![release](https://img.shields.io/github/v/release/phal40lax78/Chat-Session-Agent-Mk5)](https://github.com/phal40lax78/Chat-Session-Agent-Mk5/releases)
 [![licence](https://img.shields.io/github/license/phal40lax78/Chat-Session-Agent-Mk5)](LICENSE)
 [![PowerShell 5.1 | 7](https://img.shields.io/badge/PowerShell-5.1%20%7C%207-5391FE?logo=powershell&logoColor=white)](#requirements)
-![sponsor: coming soon](https://img.shields.io/badge/sponsor-coming%20soon-lightgrey?logo=githubsponsors)
+[![sponsor: coming soon](https://img.shields.io/badge/sponsor-coming%20soon-lightgrey?logo=githubsponsors)](#sponsorship)
 <a href="https://slint.dev"><img src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png" alt="Made with Slint" height="20"></a>
 
 ![chatq queueing a prompt for a chat picked by its title, to be sent a minute after the five-hour limit resets](docs/demo-queue.svg)
@@ -136,7 +136,7 @@ scripts there are another version than itself.
 | `chatfind "text"` | find chats by title or message; emits objects |
 | `chatrm <id>` / `chatrm "title"` | delete a chat, permanently |
 | `chatarchive <id>` / `chatarchive "title"` / `chatrestore [<title>]` | put a chat away / list the archive, bring one back |
-| `chatclean` | delete ghost chats left behind by the VS Code list; list again chats Claude Code hid |
+| `chatclean [-Provider claude\|copilot\|codex] [-Force]` | delete ghost chats left behind by the VS Code list (`-Force`: no checkbox list, delete every ghost found); list again chats Claude Code hid |
 | `chatq <title\|id> [-Prompt s]` | queue a prompt for that chat; without `-Prompt` an editor tab opens |
 | `chatq <title> -Continue` | queue *"Continue from where you left off."* for a chat the limit cut off |
 | `chatq -New <folder> [<name>] [-Prompt s]` | queue a prompt for a [new chat](#a-new-chat) in that folder |
@@ -145,20 +145,28 @@ scripts there are another version than itself.
 | `chatq <title> -Attach a.png, b.pdf` / `-Paste` | send files, a screenshot or the clipboard with the prompt |
 | `chatq <n>` | open queued prompt *n* in the editor — edits count until it is sent |
 | `chatqlist [-Board] [-All]` | what is queued, when it sends, what ran, the usage |
-| `chatqrm <n> [-Force]` | drop a job; `-Force` cancels a running one |
-| `chatqrun [<n>] [-Now] [-First] [-Stop]` | requeue *n*, move it up, stop waiting and try now, stop the watcher (a run under way ends cancelled, with no alert) |
+| `chatqrm <n> [-Force]` / `chatqrm -Finished` | drop a job; `-Force` cancels a running one / drop every job that is done, skipped, failed or needs input |
+| `chatqrun [<n>] [-Now] [-First] [-Foreground] [-Stop] [-Mode <m>] [-Sandbox <s>]` | requeue *n* (in a mode, or in a sandbox for a Codex job), move it up, stop waiting and try now, run the watcher in this console to watch, stop the watcher (a run under way ends cancelled, with no alert) |
 | `chatqlog <n> [-Raw]` | what a run did |
 | `chatnotify [-Setup] [-Pair] [-Test]` | desktop, phone and command alerts, and replies from the phone; `-Setup` has all of it in a window (Windows) |
-| `chatoverlay [-Stop] [-Collapse] [-Refresh] [-Console] [-Theme dark\|light\|system] [-Print]` | every open chat, the queue and live usage in a panel that stays on top; `-Console` opens the console; `charlie`, its name from 0.10.11 to 0.11.10, still works |
+| `chatoverlay [-Stop] [-Collapse] [-Refresh] [-Console] [-Theme dark\|light\|system] [-Print]` | every open chat, the queue and live usage in a panel that stays on top; `-Console` opens the console; every other flag (`-Unlock`/`-Lock`, `-Reset`, `-AutoStart`, `-Opacity`, `-Rows`, `-Recent` ...) is in [The overlay](#the-overlay); `charlie`, its name from 0.10.11 to 0.11.10, still works |
 | `chatconsole` | all of the above in the panel, grown into a console: write, send next or queue, continue, new chats; Esc for the panel again (Windows) |
-| `chatproviders` / `chatindex` | which tools were found, and the `claude` / `codex` each runs with: its path, version, and whether it came off PATH or is the VS Code extension's copy / rebuild the index |
-| `chatinstall` / `chatuninstall [-All]` | add to, or drop from, your profile |
+| `chatproviders` / `chatindex [-Provider claude\|copilot\|codex] [-Force]` | which tools were found, and the `claude` / `codex` each runs with: its path, version, and whether it came off PATH or is the VS Code extension's copy / rebuild the index; `-Force` discards the cache and re-reads every transcript |
+| `chatinstall [-Force] [-NoRestart]` / `chatuninstall [-All [-Force]]` | add to, or drop from, your profile; `-Force` rewrites the line anyway / with `-All`, deletes the archive too; `-NoRestart` leaves a running watcher and overlay alone |
 | `chat` | cheat sheet |
 
 `chatrm` and `chatarchive` flags: `-Force` `-AllProjects` `-NoWait`
 `-DropJobs` `-Provider claude|copilot|codex`. `chatrm` has no `-Archive`
-any more: it stops and points at `chatarchive`. `chatfind` adds `-Deep`
-and `-All`.
+any more: it stops and points at `chatarchive`. `chatrm` and `chatarchive`
+wait by default until the project's chats are quiet; `-NoWait` returns at
+once, and `-WaitForIdle` is still accepted, doing nothing more, for old
+scripts. `chatfind` takes `-Provider`, `-AllProjects`, `-Deep` (match
+anywhere in the transcript) and `-All` (include subagent transcripts).
+
+Verb-noun names work too, for `Get-Command` and Tab: `Find-Chat` =
+`chatfind`, `Remove-Chat` = `chatrm`, `Get-ChatProvider` =
+`chatproviders`, `Update-ChatIndex` = `chatindex`.
+
 `chatq` flags: `-WhatIf` (show the pick only), `-Mode auto|acceptEdits|…`
 (a Claude chat), `-Sandbox read-only|workspace-write|danger-full-access`
 (a Codex chat), `-Model <name>`, `-First`, `-At 13:00` / `-In 2h`, `-AllProjects`,
@@ -268,7 +276,8 @@ shells that were not open at the time, for 7 days. Either only removes a file
 still a stub, so resuming that chat for real keeps it. Archived chats are
 filtered out of that list and never tracked, so they stay deleted first time.
 `chatclean` sweeps whatever slips past, in a checkbox list (space toggles, `a`
-selects all) so the ghosts go in one pass.
+selects all) so the ghosts go in one pass; `-Force` skips the list and
+deletes every ghost found.
 
 ### A deleted chat's tab
 
@@ -286,10 +295,19 @@ is sure, right before the close: one Claude tab there has that label, no
 other chat of the folder would carry it, and the chat is not working or
 waiting on you - `chatrm` does not ask that itself. Anything less sure
 leaves the tab, and one notice names the chats whose tabs were left:
-close them yourself. Left without a word:
+close them yourself.
 
-- a tab the window's file never listed - an untitled one, two of one
-  label, a label two chats share, a chat older than its folder's newest
+**A label two chats share** is asked. When no window's file lists the chat
+but a window's file lists its label, the delete asks that window to reveal
+the chat's own panel and close the tab that comes forward. It waits up to
+4 s, and only in this case. A chat that is working is never closed. If the
+window cannot be sure, the delete still goes ahead and says so: its tab in
+that window may still be open, close it there.
+
+Left without a word:
+
+- a tab the window's file never listed and whose label it does not list
+  either - an untitled one, or a chat older than its folder's newest
   200 ([Tabs with no process](#chats-open-in-vs-code-and-the-extension));
 - every tab, when the window only sees the request as it starts, or over
   2 minutes after it was written;
@@ -858,6 +876,10 @@ one again.
   caches only refresh when the tool itself runs, so a reading over an hour old
   is marked `stale`, and the window that is blocked reads `limited`
   (`5h limited`) rather than a percentage from before the limit.
+- **Job numbers** start again at #1 once no open job holds one. A failed job
+  holds its number for 12 hours after it ended; after that a new job may
+  take it. A finished job keeps its old number, so `chatq <n>` opens the
+  open job when two share one.
 - **`chatq <n>`** opens the whole prompt; edit it until it is sent.
 - **`data/logs/jobs.log`** keeps a line per job event — queued, every state it
   moves through, and removals — so a job that left the queue can still be
@@ -885,8 +907,10 @@ one again.
 
 One per machine, a hidden PowerShell that runs one job at a time, exits when
 the queue is empty, and is started again by the next shell after a reboot.
-While a job is due within 6 hours it keeps the machine from sleeping (the
-display still turns off, and a closed lid still sleeps a laptop).
+While a job is due within 6 hours, or waits for its own `-At`/`-In` however
+far off, it keeps the machine from sleeping (the display still turns off,
+and a closed lid still sleeps a laptop). A longer wait - a weekly limit days
+out - lets it sleep, and the job runs when the machine wakes.
 `chatqrun -Foreground` runs it in the console to watch.
 
 A native watcher, chatqd, is on its way (native/SPEC.md),
@@ -960,7 +984,7 @@ still works and does the same.
 
 | channel | |
 |---|---|
-| desktop toast | on by default (`-Toast off`); nothing leaves the PC |
+| desktop toast | on by default (`-Toast off`); nothing leaves the PC; skipped while Character view is up (the overlay is the alert there) - the phone, your command and `alerts.log` still get it |
 | Join | keys at <https://joinjoaomgcd.appspot.com>, the **Join API** button; DPAPI-protected on Windows. The alerts about one chat are one notification on the phone, and carry chatq's icon |
 | ntfy | published as JSON, so Hangul survives; the topic works as a password — pick a long random one, or your own server with `-NtfyServer` / `-NtfyToken` |
 | your command | runs with `$env:CHATQ_EVENT`, `CHATQ_TITLE`, `CHATQ_TEXT`, `CHATQ_PRIORITY`, `CHATQ_JOB`, `CHATQ_PRESENT`; the text never goes on a command line; 30 s at most. With `-CommandLinks on` it is a phone channel as well: an alert that reaches the phone hands it the reply page's link as `$env:CHATQ_LINK` - one at the PC still runs it, with none - and it can carry a pairing, for a phone with neither Join nor ntfy over https |
@@ -1077,16 +1101,21 @@ title, the job's number and the event. Type the chat's next prompt and press
 - **Send** queues the text as the chat's next prompt, as `chatq` would. A
   `needs input` job answered this way is skipped, "answered from the phone
   with #13". Links in the text are written so that none resolves: nothing in
-  `data/queue` comes along with it.
+  `data/queue` comes along with it. The same words for the same chat, while a
+  job of that text is still queued or running, are queued once: the push says
+  `the same reply is already queued as #22`. The same words after the first
+  finished queue as before. After a Send the button reads **Send again**
+  while the box holds those words; its first tap asks (`Tap again to send it
+  twice`), so a double tap's second half does not send it.
 - **Continue** and **Retry** queue the job again - as "continue" when its
   prompt already reached the chat, else with its prompt.
 - **Allow edits & continue** queues a `needs input` Claude job again in
   `acceptEdits`, when its mode was below that.
 - **Skip** skips a job queued, failed or waiting on input; **Stop** stops
-  a running one. Both take a second tap, at least half a second after the
-  first, so a double tap does neither. **Don't continue** is a skip too:
-  the continue auto-continue queued goes, and that cut-off is not queued
-  again.
+  a running one. These, and Send again, take a second tap, at least half
+  a second after the first, so a double tap does neither. **Don't
+  continue** is a skip too: the continue auto-continue queued goes, and
+  that cut-off is not queued again.
 - **Status** answers with the status line, each open job and the usage.
 - **Send a test reply** answers with `reply reached <PC> after 3 s`: the
   whole way back, checked. `chatnotify -Test`, then a tap on the test
@@ -2324,9 +2353,11 @@ character go on moving while it is open. From the top:
   character say anything and trigger what normally comes by itself - a
   gauge moving, usage running out, a chat finishing - without waiting
   for it: `py tools/overlay_scene.py --lines on --usage claude 5h 91`,
-  then `--end`. Every key has a command too (`--trigger 3`, `--pause`,
-  `--pick yes`, `--status`), so a script or an agent can run a whole
-  take with no console. The manual is [docs/overlay-demo.md](docs/overlay-demo.md);
+  then `--end`. Every key has a command too (`--trigger 3`, `--triggers`,
+  `--pause`, `--resume`, `--restart`, `--stop`, `--pick yes`, `--status`),
+  and `--drive LINE` sends a pointer line such as `hover demo:house` or
+  `key key:delete`, so a script or an agent can run a whole take with no
+  console and no mouse. The manual is [docs/overlay-demo.md](docs/overlay-demo.md);
 - **Settings**: Theme, Recent chats and Cut-off chats, **Continue chats a VS Code crash cut off**, and the
   panel's opacity (100 to 50 %) and rows (3 to 20) in steps, and
   **HUD size** (50, 100, 150 or 200 %, default 150), which scales
@@ -2385,8 +2416,10 @@ the 30 seconds it is up (the lit share the time gone, the text the
 seconds left; the box goes when it is whole); and **`!`**, a red tile for
 a stopped watcher or an error. Resting on a box brings its hover card, a
 few words: memory's the percent used, then what leaks; the reload's the
-window; `!`'s the note. Two windows of their own sit at the screen's
-edges, on the monitor the HUD is on, over whatever is there, and let
+window; `!`'s the note. While Character view shows, the overlay's own
+tray balloons are dropped as well, logged as
+`ui: balloon <kind> (character view, dropped)`; Panel view shows them.
+Two windows of their own sit at the screen's edges, on the monitor the HUD is on, over whatever is there, and let
 clicks through to what is under them; resting on a gauge card or a quest
 brings its hover card, with keys under it; the keys' letters work on the
 keyboard while the pointer is on the card or on what brought it up. A
@@ -2531,7 +2564,9 @@ click the box once and then press **1** or **2** (or the up and down
 arrows) and **Enter**. The HUD never takes the keyboard by itself - it
 has the keys only after that click, and only while the box waits on a
 choice; click any other window and the keys are that window's again.
-Right-click the
+The ask's hover card is the game's confirm dialog: the question, a timer
+in its foot, and two answers, `1 CONTINUE 3` and `2 LEAVE THEM`, that only
+show the keys - answer in the speech box. Right-click the
 character for the menu (Panel view, Settings and the rest). The
 panel's bar of buttons stands along the HUD's top, always, in the HUD's
 style: collapse, the gear (it opens the menu, which has
@@ -2545,6 +2580,9 @@ Settings → **Animations** Off - or As Windows, and Windows' **Animation
 effects** off (Settings, Accessibility, Visual effects) - the box comes
 and goes at once and the HUD holds still. On, the default, ignores
 Windows' setting. "Windows' animations off" below means either.
+
+The line for **all chats idle** (nothing at work or waiting for 5 minutes)
+is said at most 6 times a day, 45 minutes apart.
 
 Click the character - press and let go without moving - and it talks with
 you: its box shows up to five questions, gold ones about your work and blue
@@ -2687,7 +2725,7 @@ the host, so they stop with it.
 times in 10 minutes under one version logs the time it may start again and
 starts nothing; a native panel that will not start, or exits 3 times in 10
 minutes, stops the host with a line saying so (an antivirus or AppLocker
-blocking the exe, which is unsigned (DEFERRED.md), looks like that). A
+blocking the exe, which is unsigned, looks like that). A
 new shell or VS Code window tries again once the 10 minutes have passed,
 the next version starts with a clean count, and `chatoverlay` by name
 always tries. A start that dies before it takes the lock is one line in
@@ -3583,6 +3621,7 @@ As of September 2026 — corrections welcome.
 ```powershell
 chatuninstall        # drop the profile line, stop the watcher and the overlay, keep the folder
 chatuninstall -All   # and delete the folder - not while the archive holds a chat
+chatuninstall -All -Force   # also deletes data/archive/
 ```
 
 In VS Code, **Chat Manager: Uninstall everything...** is `chatuninstall -All`
@@ -3612,8 +3651,8 @@ Claude settings first; it stops until you have.
 
 ## Sponsorship
 
-Not set up yet — the badge above is a placeholder. The options being weighed
-are in DEFERRED.md.
+Not set up yet — the badge above is a placeholder. No sponsor account has
+been picked yet.
 
 ## Licence
 

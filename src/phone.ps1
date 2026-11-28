@@ -1140,11 +1140,13 @@ function Get-ChatqReplyState {
         foreach ($p in $j.alerts.PSObject.Properties) {
             $a = $p.Value
             if (-not $a) { continue }
+            # a seq or a use count that is no number reads as one not
+            # there ($null, 0): an [int] that threw would stop every reply
             $e = @{
                 at = & $iso $a.at; expires = & $iso $a.expires; event = [string]$a.event
-                jobId = $(if ($a.jobId) { [string]$a.jobId } else { $null }); seq = $(if ($a.seq) { [int]$a.seq } else { $null })
+                jobId = $(if ($a.jobId) { [string]$a.jobId } else { $null }); seq = $(if ($a.seq) { $a.seq -as [int] } else { $null })
                 sessionId = $(if ($a.sessionId) { [string]$a.sessionId } else { $null }); provider = $(if ($a.provider) { [string]$a.provider } else { $null })
-                title = $(if ($a.title) { [string]$a.title } else { $null }); uses = [int]$a.uses
+                title = $(if ($a.title) { [string]$a.title } else { $null }); uses = [int]($a.uses -as [int])
                 path = $(if ($a.path) { [string]$a.path } else { $null }); cwd = $(if ($a.cwd) { [string]$a.cwd } else { $null })
             }
             # home only when the entry says: $null there is the default

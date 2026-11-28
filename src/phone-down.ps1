@@ -773,7 +773,8 @@ function Read-ChatqBoardState {
             $e = @{ kind = [string]$v.kind; at = & $iso $v.at; expires = & $iso $v.expires }
             # mark: a job as the board showed it (Get-ChatqJobMark)
             foreach ($k in 'sessionId', 'provider', 'path', 'cwd', 'title', 'jobId', 'mark') { if ($v.PSObject.Properties[$k] -and $v.$k) { $e[$k] = [string]$v.$k } }
-            if ($v.PSObject.Properties['seq'] -and $v.seq) { $e['seq'] = [int]$v.seq }
+            # no number: as if not there, as Get-ChatqReplyState reads an alert's
+            if ($v.PSObject.Properties['seq'] -and $v.seq -and $null -ne ($v.seq -as [int])) { $e['seq'] = $v.seq -as [int] }
             # the transcript's length when the phone was shown it (Get-ChatqMovedOn)
             if ($v.PSObject.Properties['len'] -and $null -ne ($v.len -as [int64])) { $e['len'] = [int64]$v.len }
             # home only when it says: $null there is the default config dir
@@ -785,7 +786,8 @@ function Read-ChatqBoardState {
         $S.compose = @(foreach ($c in @($J.compose)) { if ($c -and $c.at) { @{ at = & $iso $c.at; act = [string]$c.act } } })
     }
     if ($J.PSObject.Properties['down'] -and $J.down -and $J.down.day) {
-        $S.down = @{ day = [string]$J.down.day; full = [int]$J.down.full; other = [int]$J.down.other }
+        # a count that is no number as 0, as one not there
+        $S.down = @{ day = [string]$J.down.day; full = [int]($J.down.full -as [int]); other = [int]($J.down.other -as [int]) }
     }
     if ($J.PSObject.Properties['downSent'] -and $J.downSent) {
         foreach ($p in $J.downSent.PSObject.Properties) { if ($p.Value) { $S.downSent[$p.Name] = @{ at = & $iso $p.Value.at; attached = [bool]$p.Value.attached } } }

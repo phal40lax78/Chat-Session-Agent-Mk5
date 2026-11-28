@@ -123,7 +123,9 @@ function Restore-ChatqWatchState {
             $next = ConvertTo-ChatqDate $v.next
             $last = ConvertTo-ChatqDate $v.lastProbe
             $W.outage[$p.Name] = @{
-                Since = $since; Attempts = [int]$v.attempts; Status = $v.status
+                # no number: 0, as chatqd reads it - an [int] that threw
+                # would end the watcher taking over
+                Since = $since; Attempts = [int]($v.attempts -as [int]); Status = $v.status
                 Alerted = [bool]$v.alerted; Reminded = [bool]$v.reminded
                 LastProbe = if ($last) { $last } else { $since }; NextCheck = if ($next) { $next } else { Get-Date }
                 AutoJob = [string](Get-ChatField $v 'autoJob')
@@ -1475,6 +1477,11 @@ function Invoke-ChatqWatchLoop {
             $now = Get-Date
             $pick = $null
             $nextAt = $now.AddMinutes(15)
+            # what the wait is for, apart from the 15 minutes that cap it:
+            # the keep-awake below is decided on this, not on $nextAt; and
+            # whether a job waits for its own -At, the time the user chose
+            $dueAt = $null
+            $atHeld = $false
             foreach ($j in $queued) {
                 # A job its own id does not find is passed over, as a job
                 # file that does not read is: left queued and unwritten - a
@@ -1488,7 +1495,15 @@ function Invoke-ChatqWatchLoop {
                 }
                 Update-ChatqBlock $W $j
                 $due = Get-ChatqDueTime $W $j $now
-                if ($due) { if ($due -lt $nextAt) { $nextAt = $due }; continue }
+                if ($due) {
+                    if ($due -lt $nextAt) { $nextAt = $due }
+                    if (-not $dueAt -or $due -lt $dueAt) { $dueAt = $due }
+                    # its -At/-In is the latest of its times: no limit or
+                    # deferral holds it past that (Get-ChatqDueTime)
+                    $nb = ConvertTo-ChatqDate $j.notBefore
+                    if ($nb -and $due -eq $nb) { $atHeld = $true }
+                    continue
+                }
                 $pick = $j
                 break
             }
@@ -1505,9 +1520,13 @@ function Invoke-ChatqWatchLoop {
             # and the wait ends in time to say it
             $soonAt = Send-ChatqUsageSoon $W $queued
             if ($soonAt -and $soonAt -lt $nextAt) { $nextAt = $soonAt }
+            if ($soonAt -and (-not $dueAt -or $soonAt -lt $dueAt)) { $dueAt = $soonAt }
             # hold the machine awake only for a wait worth holding it for: a
-            # weekly limit days out should not keep a laptop from sleeping
-            Set-ChatqKeepAwake (($nextAt - $now).TotalHours -le 6)
+            # weekly limit days out should not keep a laptop from sleeping,
+            # but a job the user set for 03:00 should run at 03:00, however
+            # far off. On $dueAt, not $nextAt, which is never more than 15
+            # minutes out; none at all (every job passed over) holds nothing.
+            Set-ChatqKeepAwake ($atHeld -or ($dueAt -and ($dueAt - $now).TotalHours -le 6))
             $W.next = $nextAt.ToUniversalTime().ToString('o')
             # listening shortens the wait to 15 s, which must not make the
             # board be rewritten twice as often as it was

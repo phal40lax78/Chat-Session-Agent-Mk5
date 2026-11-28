@@ -565,7 +565,8 @@ function Remove-ChatqJob {
     if (Test-Path -LiteralPath $file) { return $false }
     foreach ($p in @((Get-ChatqPromptPath $Job), (Join-Path $script:ChatqLogDir "$($Job.id).jsonl"),
             (Join-Path $script:ChatqRunSettingsDir "$($Job.id).json"))) {
-        if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -EA SilentlyContinue }
+        # files only: a job with no promptFile names the queue folder
+        if (Test-Path -LiteralPath $p -PathType Leaf) { Remove-Item -LiteralPath $p -Force -EA SilentlyContinue }
     }
     $ad = Get-ChatqAttachDir $Job
     if (Test-Path -LiteralPath $ad) { Remove-Item -LiteralPath $ad -Recurse -Force -EA SilentlyContinue }
@@ -973,7 +974,7 @@ function chatq {
             elseif ($job.kind -eq 'continue') { Write-Host '  a -Continue job always sends "continue" - the file is only for show' -ForegroundColor DarkGray }
             $af = @(Get-ChatqAttachments $job)
             if ($af) { Write-Host "  $(Format-ChatqAttachSummary $af) $($script:ChatqDot) $(Get-ChatqAttachDir $job)" -ForegroundColor DarkGray }
-            if (Test-Path -LiteralPath $p) { Invoke-ChatqEditor $p -NoWait }
+            if (Test-Path -LiteralPath $p -PathType Leaf) { Invoke-ChatqEditor $p -NoWait }
             return
         }
     }

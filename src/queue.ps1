@@ -1292,7 +1292,9 @@ function Read-ChatqPrompt {
     # the file as it is now - edits made after queueing count
     param($Job)
     $p = Get-ChatqPromptPath $Job
-    if (-not (Test-Path -LiteralPath $p)) { return $null }
+    # a file, not there or not one: a job naming no promptFile names the
+    # queue folder itself, and reading that threw - no board for any job
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return $null }
     $t = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8)
     return (Remove-ChatqPromptHeader $t)
 }
@@ -1422,7 +1424,7 @@ function Sync-ChatqAttachments {
     # bring in.
     param($Job)
     $pp = Get-ChatqPromptPath $Job
-    if (-not (Test-Path -LiteralPath $pp)) { return @() }
+    if (-not (Test-Path -LiteralPath $pp -PathType Leaf)) { return @() }
     $text = [System.IO.File]::ReadAllText($pp, [System.Text.Encoding]::UTF8)
     $dir = [System.IO.Path]::GetFullPath((Get-ChatqAttachDir $Job))
     $queue = [System.IO.Path]::GetFullPath($script:ChatqQueueDir).TrimEnd('\', '/')

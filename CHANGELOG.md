@@ -1,5 +1,80 @@
 # Changelog
 
+## 1.3.8 — One bad value no longer stops a whole file's reader
+
+- **A number that is not one reads as one not there.** chatq writes
+  good values, but a hand-edited or damaged file stopped far more than
+  that value's own work:
+  - data/replies.json: an alert's `uses` or `seq`, a pick's `seq`, or
+    the down channel's counts that were not a number (or past Int32)
+    threw in [Get-ChatqReplyState](src/phone.ps1) and
+    [Read-ChatqBoardState](src/phone-down.ps1), so replies, pairing and
+    the phone board stopped until the file was mended by hand. A count
+    now reads as 0, a `seq` as none.
+  - A job with no `promptFile` named the queue folder, whose read threw:
+    no queue.md board was written for any job, and the panel kept its old
+    rows. It reads as an empty prompt now
+    ([Read-ChatqPrompt](src/queue.ps1)), and removing such a job no
+    longer tries to remove the queue folder.
+  - An outage's `attempts` in state.json after a handoff that was no
+    number ended the watcher taking over
+    ([Restore-ChatqWatchState](src/watcher.ps1)); it starts again at 0,
+    as chatqd already did.
+
+  chatqd and the panel read them the same way
+  (replystate.rs,
+  board::read_prompt).
+
+## 1.3.7 — A wait days out lets the PC sleep
+
+- **The watcher holds the PC awake only for a wait worth it.** It meant
+  to keep the machine from sleeping only for a job due within 6 hours,
+  but tested the loop's own wait, which is never more than 15 minutes:
+  so while any job waited - a weekly limit days out included - Windows
+  was told to stay awake, and a Mac or Linux box ran `caffeinate` or
+  `systemd-inhibit`. It now tests the time the wait is for: the soonest
+  waiting job's due time or soon alert
+  ([Invoke-ChatqWatchLoop](src/watcher.ps1),
+  timers::keep_awake). A job
+  waiting for its own `-At`/`-In` still holds it awake however far off,
+  so a prompt set for 03:00 runs at 03:00
+  (gates::due_is_at); an `-At`
+  that a later limit reset overrides falls under the 6 hour rule. A
+  longer wait lets the PC sleep, and the job runs when it wakes. chatqd's
+  loop decides it the same way.
+- **The public repo gets its releases again.** Its latest release was
+  v0.11.15, the old ID's VSIX: since 0.11.23 no publish.yml job has
+  started (GitHub Actions is held on the account's billing), every
+  version went to the Marketplace by hand, and a hand upload makes no
+  GitHub release; publish.yml's own would be the private repo's anyway.
+  The "Sync public" task now runs
+  tools/sync-public.ps1 `-Release`: after the
+  files it makes the version's release on the public repo with this PC's
+  `gh` login - the private repo's copied where publish.yml made one,
+  else the Package task's VSIX and the panel in `bin/<v>/` packed as
+  publish.yml packs them, with the version's changelog section - and
+  sets the description to the Marketplace one and the website to the
+  listing. `-Version` makes an older one; v1.3.4, the Marketplace's
+  latest, was made so.
+  It also does again what docs/sync-public.ps1 did before 1.1.6 replaced
+  it: a link in a public .md file to a private one becomes plain text,
+  and a file that looks like it holds a key stops the sync. The two
+  scripts are one now; the `public split` test runs this one.
+- **The skin-pack format and the demo manual are public.** The skin
+  picker's and `--skin-import`'s "format" link opened
+  `docs/skin-pack.md` on the public repo, which never had it (a 404);
+  `docs/skin-pack.md` and `docs/overlay-demo.md` are synced now.
+- **The docs catch up.** README.md: the commands table names every
+  parameter (`chatqrm -Finished`, `chatclean -Force`,
+  `chatinstall -NoRestart`, `chatqrun -Foreground`, ...) and the
+  verb-noun names; job
+  numbering, the duplicate phone reply and Send again, a deleted chat's
+  shared-label tab, Character view's skipped toasts and balloons, the ASK
+  dialog and the demo director's flags are described. The Marketplace
+  page gains Install, Commands, Privacy (what reaches the network) and
+  links to the changelog and issues, and lists the VS Code version and
+  Remote behaviour. The listing's categories are AI and Chat, not Other.
+
 ## 1.3.6 — Uninstall is one step
 
 - **Chat Manager: Uninstall everything...** After `chatuninstall -All` in a

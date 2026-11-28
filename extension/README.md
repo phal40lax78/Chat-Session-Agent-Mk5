@@ -36,6 +36,12 @@ those commands and keeps them up to date.
 
 ![chatqlist showing two queued prompts, the usage and when the limit resets](https://raw.githubusercontent.com/phal40lax78/Chat-Session-Agent-Mk5/main/docs/demo-list.png)
 
+## Install
+
+Install from the Extensions view (search "Chat Session Agent Mk.5") or run
+`code --install-extension redaechan.chat-session-agent-mk5`. Phone alerts
+are optional and need Join or ntfy.
+
 ## What it does on first start
 
 1. It puts the PowerShell scripts in `~/Tools/Chat-Session-Agent-Mk5`
@@ -74,23 +80,22 @@ If you installed the extension from a `.vsix` file, it is pinned and never
 updates by itself: right-click it in the Extensions view and turn on
 **Auto Update**.
 
-Until 0.11.20 this extension's ID was
-`redaechan.charlie-and-the-chat-factory`, which gets no more updates. While
-that one is still installed, this one does nothing and offers to uninstall
-it; your settings, the tool folder and `data/` carry over.
-
 Then open a new terminal and type `chat` for the list of commands.
 
 ## Requirements
 
+- VS Code 1.75 or later.
 - Windows, with Windows PowerShell 5.1 (every Windows has it) or PowerShell 7.
-  macOS and Linux need PowerShell 7 and are untested.
+  macOS and Linux need PowerShell 7 and are untested. The native overlay
+  panel is Windows x64 only.
+- In a Remote, WSL or SSH window the extension still runs on your local PC:
+  the tool folder and the overlay are the local PC's.
 - Claude Code 2.1.259 or later for the queue; the Claude Code extension for
   showing a chat fresh.
 
 ## Settings
 
-| setting | |
+| setting | what it does |
 |---|---|
 | `chatManager.folder` | where the scripts and `data/` live; empty means `~/Tools/Chat-Session-Agent-Mk5`. A folder that cannot be written (a drive root, say) is said, with the default offered - **Use default** clears the setting - and the profile line meanwhile loads the default's copy; a status bar item stays until setup works |
 | `chatManager.showFresh` | after a queued run, show the chat in a fresh tab of its own instead of reloading the window (on) |
@@ -101,6 +106,52 @@ Then open a new terminal and type `chat` for the list of commands.
 
 Settings under `chatManagerReload.*`, from the extension this one replaces,
 are still read where the new ones are unset.
+
+## Commands
+
+All are in the command palette, under **Chat Manager**.
+
+| command | |
+|---|---|
+| Install terminal commands | adds the profile line again, or for the first time |
+| Show log | opens this extension's log, the first place to look when setup or the overlay fails |
+| Open chat... | lists this window's Claude chats and opens the one you pick |
+| Overlay: start by itself... | On, VS Code only or Off |
+| Phone alerts... | sets up alerts, and answers from the phone (Windows) |
+| Auto-continue cut-off chats... | Continue, Ask or Leave |
+| Watch the running queued prompt | opens the live view of the run |
+| Show the queue | opens the board, as a click on the status bar item does |
+| Skin pack: import a .zip... | adds a skin pack to the overlay (Windows) |
+| Skin pack: export as a .zip... | saves a skin pack, or the built-in skin as a starter (Windows) |
+| Uninstall everything... | the terminal half and the extension in one step |
+
+No keyboard shortcuts are set; bind any command in Keyboard Shortcuts.
+
+## Privacy
+
+Everything the tool writes stays in `data/` in the tool folder. There is no
+telemetry and no update check of its own: updates come through VS Code.
+The scripts reach the network in these places only:
+
+- **Phone alerts, if you set them up.** Join gets the alert's title and
+  text - the chat's title, an excerpt of the reply - with your Join API
+  key, and ntfy (ntfy.sh, or the server you set) gets the same and the
+  reply link. Answering from the phone goes back sealed through ntfy.sh,
+  and the reply page is served from GitHub Pages. Listening for an answer
+  asks ntfy.sh every 20 s while a phone is paired.
+- **A command of your own** gets the alert as `CHATQ_*` environment
+  variables and sends it wherever your command does.
+- **The usage gauge** asks Claude's usage endpoint at api.anthropic.com
+  with the sign-in token Claude Code keeps in `.credentials.json`.
+- **The Copilot gauge**, where the GitHub CLI is installed and signed in,
+  asks GitHub for your Copilot quota through it
+  (`gh api copilot_internal/user`); gh keeps its own token.
+- **A queued run** reads the "Claude Code" status from status.claude.com
+  before it retries a run that stopped on an overload error.
+- **Queued prompts** run through your own `claude`, so they go where Claude
+  Code sends them.
+
+The desktop toast stays on the PC.
 
 ## Uninstalling
 
@@ -113,8 +164,20 @@ the line back. `chatuninstall` in a terminal does the same by hand (`-All` also
 deletes the tool folder and its `data/`), and warns while the extension is
 still installed.
 
+## Coming from the old extension
+
+Until 0.11.20 this extension's ID was
+`redaechan.charlie-and-the-chat-factory`, which gets no more updates. While
+that one is still installed, this one does nothing and offers to uninstall
+it; your settings, the tool folder and `data/` carry over.
+
 ## More
 
 The full guide - every command, the overlay, the console, alerts, and how a
 queued prompt is sent - is in the
 [README on GitHub](https://github.com/phal40lax78/Chat-Session-Agent-Mk5#readme).
+Release notes: the Changelog tab, or
+[CHANGELOG.md](https://github.com/phal40lax78/Chat-Session-Agent-Mk5/blob/main/CHANGELOG.md).
+Bugs and ideas:
+[Issues](https://github.com/phal40lax78/Chat-Session-Agent-Mk5/issues).
+Licence: MIT.

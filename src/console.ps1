@@ -2050,7 +2050,7 @@ function Invoke-ChatConsoleJobAction {
         'save' {
             if ($j.state -ne 'queued') { $say = "#$($j.seq) is $($j.state) - an edit now changes nothing"; break }
             $p = Get-ChatqPromptPath $j
-            $old = if (Test-Path -LiteralPath $p) { [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8) } else { '' }
+            $old = if (Test-Path -LiteralPath $p -PathType Leaf) { [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8) } else { '' }
             $head = [regex]::Match($old, '^\s*<!--\s*chatq:.*?-->\s*', [System.Text.RegularExpressions.RegexOptions]::Singleline).Value
             Save-ChatqText $p ($head + $C.EditBox.Text)
             $say = "#$($j.seq) prompt saved"
