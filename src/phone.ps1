@@ -748,7 +748,7 @@ function Set-ChatqNotifyConfig {
     if ($reply -eq 'renew') {
         $pr = Start-ChatqReplyPairing
         if ($pr.Error) { & $say "pairing: $($pr.Error)" 'Yellow' }
-        else { & $say "pairing alert sent $d tap it on the phone by $($pr.Until.ToString('HH:mm')), then confirm its code here (chatnotify -Confirm <code>) $d the phone paired before stops working now" 'Green' }
+        else { & $say "pairing alert sent $d tap it on the phone by $($pr.Until.ToString('HH:mm')), then confirm its code here (chatnotify -Confirm <code>) $d the phone's pairing with this PC stops working now; its pairings with other PCs stay" 'Green' }
         $cfg = Get-ChatqConfig
     }
     return (& $out $null)
@@ -776,9 +776,10 @@ function Get-ChatqPairLink {
 function Start-ChatqReplyPairing {
     <#
     Pair a phone, afresh: a new RSA key pair, a new reply topic (so nothing
-    aimed at the old one is read again), and the phone's old key removed at
-    once, so a phone paired before - or whoever held its key - stops working
-    now. Then the pairing push goes out through the phone channels; a tap on
+    aimed at the old one is read again), and this PC's old key removed at
+    once, so the phone's pairing with this PC - or whoever held its key -
+    stops working now. A phone paired with other PCs keeps those pairings:
+    the page holds one per PC, and only this PC's is replaced. Then the pairing push goes out through the phone channels; a tap on
     it lets that phone pick its own key and send it back sealed to the public
     key. The watcher listens 15 minutes for the answer, and each answer
     waits as a candidate until one is confirmed by its code (see
@@ -1323,7 +1324,10 @@ function Close-ChatqReplyWindow {
 
 function Get-ChatqReplyLink {
     # The page, told which alert this is and what it is about - nothing
-    # secret: the key is on the phone, the topic too. x=1 marks an alert
+    # secret: the key is on the phone, the topic too. i= tells the page which
+    # of the pairings it holds sent this alert (Get-ChatqPickTag): trusted by
+    # nobody, it only chooses among keys already on the phone, and is left
+    # out when there is no key to make it from. x=1 marks an alert
     # about no chat, where the page offers no prompt box; j=live one about a
     # chat you run yourself, where it offers Send and Status. -TitleChars 0
     # leaves the chat's title out, for a Join URL that will not fit otherwise.
@@ -1343,8 +1347,11 @@ function Get-ChatqReplyLink {
         [string]$UsageKind, [string]$Card, [switch]$Full, [int64]$At = 0, [string]$Status)
     $t = if ($Job -and $Job.title) { [string]$Job.title } else { '' }
     $t = Limit-ChatqText $t $TitleChars -Ellipsis
-    $q = [ordered]@{
-        v = '2'; a = $Aid; e = $Event
+    $pick = Get-ChatqPickTag $Rc.Master $Aid
+    $q = [ordered]@{ v = '2'; a = $Aid }
+    if ($pick) { $q['i'] = $pick }
+    $q['e'] = $Event
+    $q += [ordered]@{
         n = $(if ($Job -and $Job.seq) { [string]$Job.seq } else { '' }); c = $t
         p = $(if ($Job -and $Job.provider) { [string]$Job.provider } else { '' })
         j = $(if ($Job -and $Job.state) { [string]$Job.state } else { '' })

@@ -34,7 +34,7 @@ $script:ChatqPhoneSetupOrphans = [System.Collections.Generic.List[object]]::new(
 # otherwise find theirs through the window they fire in
 $script:ChatqPhoneSetup = $null
 $script:ChatqPhoneSetupJoinSite = 'https://joinjoaomgcd.appspot.com'
-$script:ChatqPhoneSetupPairHint = 'Pair phone sends it an alert: tap that on the phone within 15 min, then confirm here the code it shows. A phone paired before stops working.'
+$script:ChatqPhoneSetupPairHint = 'Pair phone sends it an alert: tap that on the phone within 15 min, then confirm here the code it shows. The phone''s pairing with this PC is replaced; its pairings with other PCs stay.'
 $script:ChatqPhoneSetupCandHint = 'Answers to the pairing alert. Confirm the one whose code your phone shows - a code your phone does not show is someone else''s.'
 $script:ChatqPhoneSetupServerHint = 'Blank for ntfy.sh. https only. Your own server may want the token below.'
 
@@ -748,7 +748,7 @@ function New-ChatqPhoneSetupWindow {
     $U.CommandLinksBox.ToolTip = 'For a Pushover or Telegram command, with neither Join nor ntfy over https: it gets the link on an alert that reaches the phone, runs without one at the PC, and can carry the pairing. The link goes wherever your command sends it.'
     $U.PairNote.Text = $script:ChatqPhoneSetupPairHint
     $U.CandHint.Text = $script:ChatqPhoneSetupCandHint
-    $U.PairBtn.ToolTip = 'Saves, then sends the phone a pairing alert. A phone paired before stops working.'
+    $U.PairBtn.ToolTip = 'Saves, then sends the phone a pairing alert. The phone''s pairing with this PC is replaced; its pairings with other PCs stay.'
     $U.ReplyBox.ToolTip = 'Each alert carries a link to a reply page; what you type there comes back encrypted. Needs a paired phone.'
     $U.ToastBox.ToolTip = 'A Windows notification here for every alert'
     $U.LiveBox.ToolTip = 'A chat in VS Code that waits on you, or finishes, while you are away - not only the ones chatq runs'

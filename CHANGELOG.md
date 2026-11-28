@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.3.9 — One phone answers several PCs
+
+- **One phone answers several PCs.** Pairing a second PC overwrote the
+  first: the page kept one key, so an alert from the PC paired before
+  opened with the wrong key and read as expired. The page now keeps one
+  pairing per PC (`docs/reply.html`, the same IndexedDB store, one record
+  each). A pairing link from a PC the phone does not hold asks **Pair
+  this phone with chatq on `<PC>` too**, names the PCs that stay and
+  wants a second tap; one from a PC it holds (same machine name) replaces
+  only that PC's pairing, and the same link twice is still "already
+  used". Each alert's link carries `i=`, eight letters made from the
+  pairing's key and the alert's id ([Get-ChatqPickTag](src/phone-down.ps1),
+  [Get-ChatqReplyLink](src/phone.ps1)): the page opens the alert with the
+  key that matches, and says `not paired with the PC that sent this` for
+  one that matches none, sending nothing. The mark differs on every
+  alert, so nothing ties two alerts to each other or to a PC, and it
+  only picks among stored pairings. A link with no mark goes to the one
+  pairing, or to the PC whose key opens a permission card, else to a
+  **Which PC?** list with a **Forget** per row; the bare page shows the
+  list too, the board shows one PC at a time and **Other PC** goes back.
+  A browser with no IndexedDB still keeps one pairing and says so
+  (DEFERRED.md "One pairing on a browser without
+  IndexedDB"). The wire formats, the down topic and the pairing link are
+  unchanged; each alert's link and Join URL are 11 and 15 characters
+  longer.
+  - **After updating:** pair once more the PC that was overwritten (it
+    gets the `too` card); update every PC, since a link from one that is
+    not has no mark and goes through **Which PC?** while the phone holds
+    two. `-Pair` and the setup window's Pair phone now say that only this
+    PC's pairing ends.
+  - A pairing an older page left in `localStorage` is merged by the same
+    rule (same pairing: dropped; same PC: replaced in place; else added)
+    rather than pasted over another PC's pairing. The board's chats and
+    answers reset when the PC changes, and an Older chats ask left behind
+    by a switch no longer keeps the button off.
+  - A pairing link never takes a slot another pairing holds (the same
+    topic under another server gets its own), and a browser that keeps one
+    readable key replaces that one first. **Forget** in an alert's **Which
+    PC?** list leaves the PC that is left as a row to tap, not the one
+    the alert goes to. The `not paired with the PC that sent this` card
+    now says a PC paired again since the alert ended it.
+
 ## 1.3.8 — One bad value no longer stops a whole file's reader
 
 - **A number that is not one reads as one not there.** chatq writes

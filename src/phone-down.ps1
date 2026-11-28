@@ -77,6 +77,21 @@ function Get-ChatqDownTopic {
     return 'chatq-' + (-join @(for ($i = 0; $i -lt 24; $i++) { $abc[$h[$i] % 32] }))
 }
 
+function Get-ChatqPickTag {
+    # The i= of an alert link: 8 letters of HMAC(D, 'chatq-pick:' + aid), the
+    # down topic's mapping. The page makes the same tag from each pairing it
+    # holds, and the one that matches is the PC that sent the alert. The alert
+    # id is fresh each time, so two alerts' tags say nothing of each other or
+    # of the PC. $null with no key, or an id that is not New-ChatqRandomName's
+    # (10 letters of a-z2-7)
+    param([byte[]]$Master, [string]$Aid)
+    if ($null -eq $Master -or $Master.Length -ne 32) { return $null }
+    if ($Aid -cnotmatch '^[a-z2-7]{10}$') { return $null }
+    $h = Get-ChatqHmac $Master ((New-Object System.Text.UTF8Encoding $false).GetBytes('chatq-pick:' + $Aid))
+    $abc = 'abcdefghijklmnopqrstuvwxyz234567'
+    return (-join @(for ($i = 0; $i -lt 8; $i++) { $abc[$h[$i] % 32] }))
+}
+
 function Get-ChatqLabelKeys {
     # One message's keys under a label of its own: k from the phone's key D,
     # the label and the message's id, then enc and mac from k, as

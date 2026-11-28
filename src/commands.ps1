@@ -1512,8 +1512,9 @@ function chatnotify {
     and no alert after the pairing push carries anything secret. A job a
     reply queues or requeues runs in the chat's own mode, as at the PC;
     -ReplyMaxMode <mode> caps it (and a Codex one at workspace-write),
-    -ReplyMaxMode keep lifts the cap again. -Pair again - or -Reply renew - pairs afresh: the phone paired
-    before stops working at once. -ReplyPage <https URL> serves the page
+    -ReplyMaxMode keep lifts the cap again. -Pair again - or -Reply renew - pairs afresh: the phone's pairing
+    with this PC stops working at once; its pairings with other PCs stay -
+    one phone can answer several PCs. -ReplyPage <https URL> serves the page
     from a copy of your own: the page keeps the phone's key under its site,
     and every <user>.github.io project page shares one. -Setup opens all of
     this in a window (Windows); -Devices lists the devices on your Join
@@ -1662,7 +1663,7 @@ function chatnotify {
         foreach ($r in @($script:ChatqAlertReport)) { Write-Host "  $r" -ForegroundColor $(if ($r -match ': (sent|shown|ran)$') { 'Green' } else { 'Yellow' }) }
         if ($pr.Error) { Write-Host "  pairing: $($pr.Error)" -ForegroundColor Yellow; return }
         Write-Host "  pairing alert sent - tap it on the phone by $($pr.Until.ToString('HH:mm')), then Pair on the page that opens" -ForegroundColor Green
-        Write-Host '  a phone paired before no longer works' -ForegroundColor DarkGray
+        Write-Host '  the phone''s pairing with this PC no longer works; its pairings with other PCs stay' -ForegroundColor DarkGray
         if (Test-ChatqCanAsk) { Wait-ChatqPairCandidates $pr.Until }
         else { Write-Host '  the phone then shows a code: chatnotify -Confirm <that code> pairs it' -ForegroundColor DarkGray }
         if (-not $Test) { return }

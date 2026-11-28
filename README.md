@@ -1562,14 +1562,52 @@ is the one whose code you confirm. An answer whose code your phone does not
 show is someone else's. `-Confirm` refuses a code two answers share - pair
 again then.
 
-**Pairing again replaces the phone.** Each `-Pair` makes a new reply topic
-and drops the old phone's key at once, so the phone paired before - or
-whoever held its key - stops working, and so does every link already out
-there. A phone that is already paired says so before it pairs again: only
+**Pairing again replaces this PC's pairing.** Each `-Pair` makes a new reply
+topic and drops the old phone's key at once, so the pairing the phone had
+with this PC - or whoever held its key - stops working, and so does every
+link already out there. The phone's pairings with other PCs stay. A phone
+that is already paired with this PC says so before it pairs again: only
 continue if you just pressed Pair phone on your PC, and it shows where
 replies would go. The pairing needs a way to the phone that carries a link -
 Join, or ntfy on an https server - and is refused, with nothing changed,
 without one.
+
+**One phone, several PCs.** The page keeps one pairing per PC, so a phone
+can answer alerts from your desktop and your laptop. Pair each PC the
+same way. A phone already paired with another PC asks **Pair this phone
+with chatq on `<PC>` too**, names the PCs that stay, and wants a second tap
+to pair. A PC is told by the name its pairing link carries (the machine
+name): pairing a PC again replaces only that PC's pairing, and a PC with a
+new name is added beside the others. An alert's link carries a short
+mark, `i=`, that is made from the pairing's key and the alert's id, so the
+page opens the alert with the key of the PC that sent it; it differs on every alert
+and tells nobody which PC it was. It only picks among pairings the phone
+holds, and a link that names none the phone holds says
+`This phone is not paired with the PC that sent this` and sends nothing.
+That also reads on an alert from before its PC was paired again: pairing
+again ended it, and a newer alert from that PC works.
+
+A link with no mark - one from before this, or from a PC not yet updated -
+goes to the one pairing if the phone has only one, and to the PC whose key
+opens a permission request's card; otherwise the page asks **Which PC?**
+with a row per pairing: its name, when it was paired and its code, which
+tells two PCs of one name apart. Tap one, and the page remembers the
+choice for that alert. Each row has a **Forget** (two taps), which clears
+the phone's pairing with a PC you no longer use or have renamed; the PC
+side is untouched. After a Forget in an alert's list, the PC that is left
+stays a row to tap: the alert is not sent to it unasked. Opened bare, the page does the same, then opens the
+board of the PC you tap; on the board, **Other PC** goes back to the list.
+The board shows one PC at a time. A board opened from an alert is that
+alert's PC.
+
+A browser with no IndexedDB, the one that keeps the key in `localStorage`,
+keeps one pairing only: another PC's pairing replaces it, and its card
+says `This browser keeps only one pairing.`
+
+**After updating,** pair once more the PC that was overwritten before this
+(the phone held only the last PC's key): it gets the `too` card, and both
+PCs work. Update every PC: a link from one not updated has no mark, and
+with two pairings on the phone it goes through **Which PC?**.
 
 ### Chats you run yourself
 
@@ -1742,7 +1780,7 @@ never sees it.
 
 | | what it sees |
 |---|---|
-| Join | the alert's text, as before, and its link: the page's address, an alert id, the event, the job's number, the first 20 characters of the chat's title, which tool and the job's state. No key: without the phone's own, none of it answers an alert. Join's push is a GET, so its server logs have all of that. The pairing push carries more - the reply topic, a public key made for that pairing, and the PC's name - and still nothing that answers an alert |
+| Join | the alert's text, as before, and its link: the page's address, an alert id, a mark of eight letters that says which pairing sent it (new for every alert, made from the key and the id), the event, the job's number, the first 20 characters of the chat's title, which tool and the job's state. No key: without the phone's own, none of it answers an alert. Join's push is a GET, so its server logs have all of that. The pairing push carries more - the reply topic, a public key made for that pairing, and the PC's name - and still nothing that answers an alert |
 | Join, read aloud | for the events you chose (`-Say`), a spoken line as well: the chat's title and what happened - shorter than the alert's text, which Join sees anyway |
 | ntfy.sh | the reply topic, and what the phone posts to it: sealed, so ntfy.sh sees when a reply came and how long it is, never what it says. With ntfy as your alert channel too, its alert topic carries the alert text and the link, as Join does |
 | a permission request | Join, and an ntfy alert topic, get the chat's title, the kind of call (`asks to run a command`) and a card sealed for the phone: the command, Claude's description of it and the digest it must be answered with, AES-256 under an HMAC with keys from the phone's key and the alert's id - the other direction's own keys. Neither can read or change it. The answer goes back sealed through the reply topic, as every reply does |
@@ -1756,7 +1794,7 @@ account's pages, opened in the same browser, could use the key - not copy
 it, but post replies with it. `chatnotify -ReplyPage <https URL>` serves
 the page from a copy on a site of its own, a custom domain or a
 `<name>.github.io` of its own. A phone paired on the old site has no key on
-the new one, so pair it again there.
+the new one, so pair it again there - every PC.
 
 Since 0.9.0 the same goes for reading: such a script could use the key to
 ask for the board or an answer, and read what comes back, as the page
