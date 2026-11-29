@@ -20,7 +20,7 @@ Then type chat for the cheat sheet. Everything else is in README.md.
 # handing back what you already had. extension/package.json carries the same
 # version: the extension installs this copy by it, and extension/build.js
 # refuses to pack the two apart.
-$script:ChatVersion = '1.3.9'
+$script:ChatVersion = '1.3.10'
 
 # The tool's folder and this file, read here once and never inside a function:
 # data/ sits in that folder, and the profile line, the watcher and the overlay
@@ -92,7 +92,11 @@ if ($MyInvocation.InvocationName -eq '.' -and -not $env:CHATQ_WATCHER -and -not 
 # to load. All 27 are looked for above, so a broken copy still shows.
 # The Rust host's start (Watch-ChatOverlayRustStart) runs without
 # CHATQ_ALLPARTS: it draws nothing of its own. Its console is a process of
-# its own, which loads every part (Start-ChatConsoleHost, console.rs).
+# its own, which loads every part (Start-ChatConsoleHost, console.rs). No
+# role for it: by the self-test's reach (below) Start-ChatConsoleHost
+# reaches 26 of the 27 parts, and a load without the one left,
+# overlay-mac, was 14 ms and 0.4 MB lighter under 5.1 -STA (median of 7,
+# 2026-11-28): less than the run-to-run spread.
 # A process that runs one thing loads only the parts that thing reaches:
 # the permission bridge, alive as long as a queued run, and the question
 # hook, one for each question held. CHATQ_ROLE names it, ahead of

@@ -15,6 +15,45 @@ function Compare-ChatVersion {
     return $pa.CompareTo($pb)
 }
 
+function Get-ChatBuildStamp {
+    <#
+    Where this copy was built from, for chatinstall's version line and the
+    chat header: data/build.json, which tools/install-local.ps1 copies there
+    from the payload it deployed (extension/build.js writes it). Dirty:
+    "working tree <7-char sha> + <n> changed, <built, local 'd MMM HH:mm'>";
+    clean: "commit <7-char sha>". '' - never an error - for none, one
+    unreadable or not the shape, or one at another version than -Version
+    (this loader's): a Marketplace install has no stamp, and a stamp left by
+    the version before says nothing of these scripts. -Path and -Version
+    are for tests.
+    #>
+    param([string]$Path, [string]$Version = $script:ChatVersion)
+    try {
+        if (-not $Path) { $Path = Join-Path (Join-Path $script:ChatRoot 'data') 'build.json' }
+        if (-not [System.IO.File]::Exists($Path)) { return '' }
+        $b = [System.IO.File]::ReadAllText($Path) | ConvertFrom-Json
+        if ([string]$b.version -cne [string]$Version) { return '' }
+        $sha = [string]$b.commit
+        if ($sha -notmatch '^[0-9a-fA-F]{7,}$') { return '' }
+        $sha = $sha.Substring(0, 7)
+        if ($b.dirty -eq $false) { return "commit $sha" }
+        if ($b.dirty -ne $true) { return '' }
+        $out = "working tree $sha"
+        if ($b.changed -is [int] -or $b.changed -is [long]) { $out += " + $($b.changed) changed" }
+        # Windows PowerShell 5.1 leaves the ISO text a string, 7 makes it a
+        # DateTime already in local time
+        $at = $null
+        if ($b.built -is [datetime]) { $at = $b.built.ToLocalTime() }
+        else {
+            $o = [datetimeoffset]::MinValue
+            if ([datetimeoffset]::TryParse([string]$b.built, [cultureinfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$o)) { $at = $o.LocalDateTime }
+        }
+        if ($at) { $out += ", $($at.ToString('d MMM HH:mm', [cultureinfo]::InvariantCulture))" }
+        return $out
+    }
+    catch { return '' }
+}
+
 # Any profile line that loads this file under a name it has had, or loads one
 # of the two tools it replaced - chatrm and chatq define the same commands.
 $script:ChatProfilePattern = '(chatrm|deleteLocalChat|chatq|VS-code-chat-manager|claude-codex-chat-manager|Charlie-and-the-chat-factory|Chat-Session-Agent-Mk5)\.ps1'
@@ -120,18 +159,21 @@ function chatinstall {
     # Both branches print this. "installed" on its own cannot tell a real upgrade
     # from the CDN handing back the copy you already had, which it does for
     # minutes after a push - so say which of the two just happened.
+    # the build it came from, when data/build.json says (Get-ChatBuildStamp)
+    $stamp = Get-ChatBuildStamp
+    $tag = if ($stamp) { " ($stamp)" } else { '' }
     if (-not $was) {
-        Write-Host "    version $script:ChatVersion" -ForegroundColor DarkGray
+        Write-Host "    version $script:ChatVersion$tag" -ForegroundColor DarkGray
     }
     elseif ($was -eq $script:ChatVersion) {
-        Write-Host "    version $script:ChatVersion - unchanged" -ForegroundColor DarkGray
+        Write-Host "    version $script:ChatVersion - unchanged$tag" -ForegroundColor DarkGray
     }
     elseif ((Compare-ChatVersion $was $script:ChatVersion) -eq 1) {
-        Write-Host "    DOWNGRADED $was -> $script:ChatVersion" -ForegroundColor Yellow
+        Write-Host "    DOWNGRADED $was -> $script:ChatVersion$tag" -ForegroundColor Yellow
         Write-Host '    an older copy just overwrote a newer one' -ForegroundColor Yellow
     }
     else {
-        Write-Host "    updated $was -> $script:ChatVersion" -ForegroundColor Green
+        Write-Host "    updated $was -> $script:ChatVersion$tag" -ForegroundColor Green
     }
 
     # Either path, first install or reinstall. Tab reads the index and never
@@ -448,7 +490,8 @@ function chat {
     Write-Host '  -Provider claude|copilot|codex   -Deep   -All   -AllProjects   -Force'
     Write-Host '  Get-Help chatfind -Full           full help, examples and notes'
     Write-Host ''
-    Write-Host "  Chat Session Agent Mk.5 $script:ChatVersion" -ForegroundColor DarkGray
+    $stamp = Get-ChatBuildStamp
+    Write-Host "  Chat Session Agent Mk.5 $script:ChatVersion$(if ($stamp) { " ($stamp)" })" -ForegroundColor DarkGray
     Write-Host "  $script:ChatScriptPath" -ForegroundColor DarkGray
     Write-Host ''
 }
@@ -868,10 +911,29 @@ function Invoke-ChatUpArrowKey {
     Invoke-ChatPSReadLine $script:ChatArrowWas['UpArrow'] 'PreviousHistory'
 }
 
+function Get-ChatQuotedUrlLine {
+    # chatnotify with Join's push URL pasted bare: PowerShell reads its
+    # first & as "run in the background" before chatnotify is called, so
+    # no parameter can take it. Enter quotes such a URL first. Only a token
+    # standing alone - not one already in quotes - and only on chatnotify's
+    # own lines.
+    param([string]$Line)
+    if ($Line -notmatch '^\s*chatq?notify\s') { return $Line }
+    [regex]::Replace($Line, '(?<=\s)https?://[^\s''"]*&[^\s''"]*(?=\s|$)', { param($m) "'" + $m.Value + "'" })
+}
+
 function Invoke-ChatEnterKey {
     Set-StrictMode -Off
     $line = $null; $pos = 0
     [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$pos)
+    try {
+        $quoted = Get-ChatQuotedUrlLine $line
+        if ($quoted -ne $line) {
+            [Microsoft.PowerShell.PSConsoleReadLine]::Replace(0, $line.Length, $quoted)
+            $line = $quoted
+        }
+    }
+    catch {}
     # not only while cycling: the tail survives an edit, and left on the
     # line "(5d)" would be run as an expression rather than ignored
     if ($line -match '^\s*chat(rm|archive|find|q)\s') {

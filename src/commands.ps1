@@ -551,9 +551,15 @@ function Remove-ChatqJob {
     param($Job, [string]$By = 'chatqrm')
     # its state as the file has it now, not as the caller read it: the
     # watcher may have started it since
-    $file = Join-Path $script:ChatqQueueDir "$($Job.id).json"
-    $disk = Read-ChatqJson $file
-    if ($disk -and $disk.id -eq $Job.id) { $Job = $disk }
+    # found by its id, so the file removed is the job's own, whatever it is
+    # named; an id two files hold is no one job, and neither is touched
+    $same = @(Get-ChatqJobsById ([string]$Job.id))
+    if ($same.Count -gt 1) {
+        Write-ChatqJobLog "#$($Job.seq) not removed - its id is in $($same.Count) job files $($script:ChatqDot) $($Job.title)"
+        return $false
+    }
+    if ($same.Count) { $Job = $same[0] }
+    $file = Get-ChatqJobPath $Job
     if ($Job.state -eq 'running') { return $false }
     # its file first, and only on: a reader holding it open (the watcher,
     # a board write) is waited out, as Read-ChatqJson waits - and a file
@@ -610,8 +616,11 @@ function Set-ChatqJobRunAs {
     # its state as the file has it now, not as the caller read it: the
     # watcher may have started it since, and a copy saved over that would
     # put a running job back in the queue (Remove-ChatqJob reads it so too)
-    $disk = Read-ChatqJson (Join-Path $script:ChatqQueueDir "$($Job.id).json")
-    if ($disk -and $disk.id -eq $Job.id) { $Job = $disk }
+    # (found by its id, so the file saved is its own; an id two files hold
+    # is refused, as Remove-ChatqJob does)
+    $same = @(Get-ChatqJobsById ([string]$Job.id))
+    if ($same.Count -gt 1) { return "#$($Job.seq)'s id is in $($same.Count) job files - put that right first" }
+    if ($same.Count) { $Job = $same[0] }
     if ($Job.state -ne 'queued') { return "#$($Job.seq) is $($Job.state) - its $What is fixed now" }
     $v = ([string]$Value).Trim()
     if ($What -eq 'model') {
@@ -1417,6 +1426,12 @@ function Wait-ChatqPairCandidates {
             else { Write-Host '  the pairing is over - chatnotify -Pair starts another' -ForegroundColor Yellow }
             return
         }
+        # a trusted pairing (reply.trustJoin) is paired by the watcher: no y/n
+        # here - if it is demoted to the code flow, the question comes back
+        if ($rc.PairTrusted) {
+            if ($script:ChatqPairWaitSeam) { & $script:ChatqPairWaitSeam } else { Start-Sleep -Seconds 1 }   # tests
+            continue
+        }
         foreach ($pc in @(Get-ChatqPairCandidates $cfg)) {
             if ($asked.ContainsKey($pc.Id)) { continue }
             $asked[$pc.Id] = $true
@@ -1444,12 +1459,14 @@ function chatnotify {
     .DESCRIPTION
     Get the API key and device id from https://joinjoaomgcd.appspot.com (the
     "Join API" button). -Device takes a device id, a group (group.phone,
-    group.android, group.all) or a device name. The key is DPAPI-protected on
+    group.android, group.all) or a device name - or up to 5 ids and names,
+    -Device id1, id2. The key is DPAPI-protected on
     Windows. Alerts always go to data/logs/alerts.log as well.
 
-    Paste the key itself rather than the whole push URL that page shows. A URL
-    pasted bare never reaches chatq at all - PowerShell stops at its first & -
-    and one in quotes has its key and device read out of it.
+    The key itself or the whole push URL that page shows: the URL has its
+    key and device read out of it. Pasted bare, PowerShell stops at its
+    first & - chatq's Enter key quotes it first, but a shell without that
+    key ($ChatNoKeyBindings, no PSReadLine) needs the quotes typed.
 
     Tasker: a title is the chat's name after the event's mark, the text
     leading with the event - or "<mark> Mk.5 <dot> <event>" when the text
@@ -1507,7 +1524,12 @@ function chatnotify {
     page there makes a key that only that phone and this PC hold, and shows
     a six-digit code. The same code comes up here - -Pair waits for it and
     asks - and you confirm it (or later: -Confirm 123456); an answer whose
-    code you did not see on your phone is someone else's. Replies go
+    code you did not see on your phone is someone else's. -TrustJoin on skips
+    the code when the pairing alert goes through Join alone (no ntfy, no
+    command carrying it): the first answer pairs - you trust Join's servers
+    with control of this PC. -ApiKey, -Ntfy
+    and -CommandLinks on offer to pair the phone when none is paired (y/n
+    in a console; a line saying how otherwise). Replies go
     sealed with the key (AES and an HMAC) through a random ntfy.sh topic,
     and no alert after the pairing push carries anything secret. A job a
     reply queues or requeues runs in the chat's own mode, as at the PC;
@@ -1580,11 +1602,12 @@ function chatnotify {
     chatnotify -Ask on
     #>
     param(
-        [string]$ApiKey, [string]$Device, [switch]$Test, [switch]$Off,
+        [string]$ApiKey, [string[]]$Device, [switch]$Test, [switch]$Off,
         [string]$Ntfy, [string]$NtfyServer, [string]$NtfyToken,
         [string]$Command, [ValidateSet('on', 'off')][string]$CommandLinks, [ValidateSet('on', 'off')][string]$Toast, [int]$QuietMinutes = -1,
         [switch]$Setup, [ValidateSet('on', 'off', 'renew')][string]$Reply, [string[]]$Events, [switch]$Devices, [switch]$Pair,
         [string]$Confirm, [string]$ReplyPage, [ValidateSet('on', 'off')][string]$LiveAlerts,
+        [ValidateSet('on', 'off')][string]$WhilePresent, [ValidateSet('on', 'off')][string]$TrustJoin,
         [ValidateSet('on', 'off')][string]$UsageAlerts, [string[]]$UsageAt, [ValidateSet('on', 'off')][string]$UsageReset,
         [string]$QuietHours, [string[]]$Urgent, [string[]]$Say, [string]$SayLanguage,
         [ValidateSet('on', 'off')][string]$Permit, [string]$PermitWait, [string[]]$PermitTools,
@@ -1611,7 +1634,8 @@ function chatnotify {
         Write-Host '      chatnotify -QuietMinutes 5 / -Toast on / -Test' -ForegroundColor Cyan
         Write-Host '      chatnotify -Ntfy <topic> [-NtfyServer <url>] / -Command <ps>   other channels' -ForegroundColor Cyan
         Write-Host '      chatnotify -CommandLinks on|off                              the command carries the reply link' -ForegroundColor Cyan
-        Write-Host '      chatnotify -LiveAlerts on|off / -ReplyPage <https URL>' -ForegroundColor Cyan
+        Write-Host '      chatnotify -LiveAlerts on|off / -WhilePresent on|off / -ReplyPage <https URL>' -ForegroundColor Cyan
+        Write-Host '      chatnotify -TrustJoin on|off                                 pair at once when Join alone carries the pairing alert' -ForegroundColor Cyan
         Write-Host '      chatnotify -UsageAt 90 / -UsageReset on|off / -QuietHours 00:00-07:00 / -Say ''needs input''' -ForegroundColor Cyan
         Write-Host '      chatnotify -Permit on|off [-PermitWait <min>]                 approve tool calls from the phone' -ForegroundColor Cyan
         Write-Host '      chatnotify -Ask on|off [-AskWait <min>] [-Manual]              answer Claude''s questions from the phone' -ForegroundColor Cyan
@@ -1647,7 +1671,7 @@ function chatnotify {
     # (src/ask.ps1). FullText, Compose, Listen, NewMode: the whole answer, the
     # board and new chats, listening all the time. ReplyMaxMode: the phone's
     # mode cap - keep (the chat's own) or a mode on the ladder
-    foreach ($xn in 'ApiKey', 'Device', 'Ntfy', 'NtfyServer', 'NtfyToken', 'CommandLinks', 'Toast', 'LiveAlerts', 'Permit', 'Ask', 'FullText', 'Compose', 'Listen', 'NewMode', 'ReplyMaxMode') {
+    foreach ($xn in 'ApiKey', 'Device', 'Ntfy', 'NtfyServer', 'NtfyToken', 'CommandLinks', 'Toast', 'LiveAlerts', 'WhilePresent', 'TrustJoin', 'Permit', 'Ask', 'FullText', 'Compose', 'Listen', 'NewMode', 'ReplyMaxMode') {
         if ($PSBoundParameters[$xn]) { $ch[$xn] = $PSBoundParameters[$xn] }
     }
     if ($Ask) { $ch['AskManual'] = [bool]$Manual }
@@ -1658,13 +1682,32 @@ function chatnotify {
     foreach ($m in @($res.Messages)) { Write-Host "  $($m.Text)" -ForegroundColor $m.Color }
     if ($res.Error -or $Off) { return }
     $changed = $res.Changed
+    # a first way to the phone with nothing paired sends linkless alerts, so
+    # pairing is offered at setup. Only a typed y pairs; a shell that cannot
+    # ask, or an n, gets the line saying how
+    $hinted = $false
+    if (-not $Pair -and -not $res.NeedsPairing -and ($ApiKey -or $Ntfy -or $CommandLinks -eq 'on')) {
+        $ph = Get-ChatqPairHint (Get-ChatqConfig)
+        if ($ph) {
+            $yes = $false
+            if (Test-ChatqCanAsk) {
+                $q = 'pair the phone now, so a tap on an alert can answer it? (y/n)'
+                $a = if ($script:ChatqAskSeam -is [scriptblock]) { [string](& $script:ChatqAskSeam $q) } else { Read-Host "  $q" }
+                $yes = ($a.Trim() -match '^(y|yes)$')
+            }
+            if ($yes) { $Pair = $true }
+            else { Write-Host "  $ph" -ForegroundColor Yellow; $hinted = $true }
+        }
+    }
     if ($Pair -or $res.NeedsPairing) {
         $pr = Start-ChatqReplyPairing
         foreach ($r in @($script:ChatqAlertReport)) { Write-Host "  $r" -ForegroundColor $(if ($r -match ': (sent|shown|ran)$') { 'Green' } else { 'Yellow' }) }
         if ($pr.Error) { Write-Host "  pairing: $($pr.Error)" -ForegroundColor Yellow; return }
         Write-Host "  pairing alert sent - tap it on the phone by $($pr.Until.ToString('HH:mm')), then Pair on the page that opens" -ForegroundColor Green
         Write-Host '  the phone''s pairing with this PC no longer works; its pairings with other PCs stay' -ForegroundColor DarkGray
+        if ($pr.Trusted) { Write-Host '  sent through Join alone: the first phone to answer is paired, no code (-TrustJoin off asks for one)' -ForegroundColor Green }
         if (Test-ChatqCanAsk) { Wait-ChatqPairCandidates $pr.Until }
+        elseif ($pr.Trusted) {}
         else { Write-Host '  the phone then shows a code: chatnotify -Confirm <that code> pairs it' -ForegroundColor DarkGray }
         if (-not $Test) { return }
     }
@@ -1676,6 +1719,10 @@ function chatnotify {
         if ($ok) {
             Write-Host '  check your phone' -ForegroundColor Green
             if ((Get-ChatqReplyConfig).Links) { Write-Host '  tap it for the reply page - "Send a test reply" comes back here as a push' -ForegroundColor DarkGray }
+        }
+        if (-not $hinted) {
+            $ph = Get-ChatqPairHint (Get-ChatqConfig)
+            if ($ph) { Write-Host "  $ph" -ForegroundColor Yellow }
         }
         return
     }
@@ -1695,7 +1742,8 @@ function chatnotify {
         Write-ChatqNotifyExtrasStatus $cfg
         $rst = Get-ChatqPhoneStatusText $cfg
         Write-Host "  replies from the phone: $rst" -ForegroundColor DarkGray
-        if ($rst -eq 'not paired') { Write-Host '    chatnotify -Pair sends the pairing alert to tap' -ForegroundColor DarkGray }
+        $ph = Get-ChatqPairHint $cfg
+        if ($ph) { Write-Host "    $ph" -ForegroundColor Yellow }
         # the answers to the pairing waiting: confirm the one whose code
         # the phone shows
         foreach ($pc in @(Get-ChatqPairCandidates $cfg)) {
@@ -1711,7 +1759,7 @@ function chatnotify {
             Write-Host '  no phone alerts yet - Join or ntfy:' -ForegroundColor DarkGray
             if ($script:ChatqIsWindows) { Write-Host '      chatnotify -Setup                                           all of it in a window' -ForegroundColor Cyan }
             Write-Host '      chatnotify -ApiKey <key> -Device <device id | group.phone>   (https://joinjoaomgcd.appspot.com, Join API)' -ForegroundColor Cyan
-            Write-Host '        the key itself, not the push URL - PowerShell stops at the & in one unless it is quoted' -ForegroundColor DarkGray
+            Write-Host '        the key, or the push URL in quotes - PowerShell stops at the & in a bare one' -ForegroundColor DarkGray
             Write-Host '      chatnotify -Ntfy <long random topic>                        (https://ntfy.sh, free)' -ForegroundColor Cyan
         }
     }
@@ -1737,7 +1785,8 @@ function Write-ChatqCheatSheet {
     Write-Host '  -Attach a.png, spec.pdf / -Paste   send files, a screenshot or the clipboard with it' -ForegroundColor DarkGray
     Write-Host '  Tab fills in a title from any part of it, like chatrm: chatq card red<Tab>' -ForegroundColor DarkGray
     Write-Host '  chat = every command, find and delete included' -ForegroundColor DarkGray
-    Write-Host "  Chat Session Agent Mk.5 $script:ChatVersion $($script:ChatqDot) $script:ChatqScriptPath" -ForegroundColor DarkGray
+    $stamp = Get-ChatBuildStamp
+    Write-Host "  Chat Session Agent Mk.5 $script:ChatVersion$(if ($stamp) { " ($stamp)" }) $($script:ChatqDot) $script:ChatqScriptPath" -ForegroundColor DarkGray
 }
 
 #endregion

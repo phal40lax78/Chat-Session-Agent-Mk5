@@ -951,9 +951,12 @@ Phone alerts...** in VS Code's command palette:
   Enter in the key box) asks Join which devices the key has, with Join's
   groups after them - all phones, all Android, every device. Pick one, then
   **Send test**.
-- **Replies:** **Reply from the phone**, **Pair phone**, a line saying
-  which phone is paired and how long the watcher listens, and the answers
-  to a pairing, each with **Confirm** ([Pairing](#pairing)).
+- **Replies:** **Reply from the phone** - ticked on a first setup, so
+  **Save** also sends the pairing alert once Join is set; untick it for
+  alerts only, and it stays off - **Pair phone**, a line saying which phone
+  is paired (or that taps on alerts open nothing until one is) and how long
+  the watcher listens, and the answers to a pairing, each with **Confirm**
+  ([Pairing](#pairing)).
 - **What reaches the phone:** a box per event; **Quiet while I use this PC
   for** *n* minutes; **Chats I run myself, when I'm away**
   ([below](#chats-you-run-yourself)); **Desktop toast**.
@@ -992,18 +995,20 @@ still works and does the same.
 | `chatnotify` switch | |
 |---|---|
 | `-Setup` | the setup window (Windows); elsewhere it prints these switches |
-| `-ApiKey <key>` `-Device <id>` | Join. `-Device` takes a device id, a group (`group.phone`, `group.android`, `group.all`) or a device's name. A push URL pasted bare never reaches chatq - PowerShell stops at its first `&` - so paste the key, or the URL in quotes |
+| `-ApiKey <key>` `-Device <id>` | Join. `-Device` takes a device id, a group (`group.phone`, `group.android`, `group.all`) or a device's name - or up to 5 ids and names, `-Device <id1>, <id2>`. Set it again to drop one. A whole push URL works, quoted or bare: Enter quotes a bare one, since PowerShell would stop at its first `&`. With `$ChatNoKeyBindings` or no PSReadLine, quote it yourself. With no phone paired it asks `pair the phone now...? (y/n)` in a console (a `y` sends the pairing alert in place of the test), else prints how to pair |
 | `-Devices [-ApiKey <key>]` | the devices on the Join key saved, or on the one given, and Join's groups |
-| `-Ntfy <topic>` `-NtfyServer <url>` `-NtfyToken <token>` | ntfy |
+| `-Ntfy <topic>` `-NtfyServer <url>` `-NtfyToken <token>` | ntfy; offers to pair the phone, as `-ApiKey` does |
 | `-Command '<PowerShell>'` | your own command on every alert; `''` removes it |
 | `-CommandLinks on\|off` | give the command the reply link, `$env:CHATQ_LINK`, on an alert that reaches the phone; off by default, as the link is a key to the reply page and goes wherever your command sends it |
 | `-Toast on\|off` | the desktop toast |
 | `-QuietMinutes <n>` | how long since your last keyboard or mouse input the phone stays quiet; 5 by default, 0 never quiet |
 | `-Events done, failed, 'needs input'` | only these reach the phone - of `started`, `needs input`, `done`, `failed`, `limited`, `overloaded`, `waiting`; `all` for every one. The toast, the command and `alerts.log` still get every event, and tests, replies and the pairing push always go |
 | `-LiveAlerts on\|off` | alerts about [the chats you run yourself](#chats-you-run-yourself); on by default |
+| `-WhilePresent on\|off` | send to the phone while you use the PC too, as soon as it happens; off by default ([details](#chats-you-run-yourself)) |
 | `-Reply on\|off` | [answer alerts from the phone](#reply-from-the-phone); `on` with no phone paired starts a pairing |
 | `-Pair` | pair a phone, afresh ([Pairing](#pairing)); `-Reply renew` is the old name for it |
 | `-Confirm 123456` | confirm the code the phone shows |
+| `-TrustJoin on\|off` | pair at once, no code, when Join alone carries the pairing alert - trusts Join's servers with control of the PC ([why](#pairing)); off by default |
 | `-ReplyPage <https URL>` | serve the reply page from a copy of your own; `''` for the default again |
 | `-UsageAt 75, 90` `-UsageAlerts on\|off` `-UsageReset on\|off` | [usage heads-ups](#usage-heads-ups): the thresholds, and the alerts around a reset |
 | `-QuietHours 00:00-07:00\|off` `-Urgent failed, 'needs input'` | [quiet hours](#quiet-hours), and what still comes through; `-Urgent none` for nothing |
@@ -1015,7 +1020,7 @@ still works and does the same.
 | `-Listen alerts\|always` | when the PC reads the phone: while an alert is out (the default), or all the time while a phone is paired |
 | `-NewMode <mode>` | the mode a chat started from the phone runs in, then brought down to `reply.maxMode`; `default` unless set |
 | `-ReplyMaxMode keep\|<mode>` | the highest mode a phone reply runs a job in; `keep` (the default) runs it in the chat's own mode |
-| `-Test` | a test alert, through everything set up, even while you are at the PC |
+| `-Test` | a test alert, through everything set up, even while you are at the PC; says `taps on alerts open nothing until the phone is paired` when none is |
 | `-Off` | Join, ntfy and the command off; alerts still go to `alerts.log` and the toast |
 
 A few settings are only in `data/config.json`:
@@ -1080,7 +1085,11 @@ last reply, and the answers to a pairing still waiting for their code.
 ### Reply from the phone
 
 Turn it on with `chatnotify -Reply on`, or **Reply from the phone** in the
-setup window, and [pair the phone](#pairing). From then on every phone alert
+setup window, and [pair the phone](#pairing). `-ApiKey`, `-Ntfy` and
+`-CommandLinks on` offer to pair when no phone is paired (`pair the phone
+now...? (y/n)` in a console, one line saying how otherwise), and
+`chatnotify` and `-Test` say `taps on alerts open nothing until the phone is
+paired` until it is. From then on every phone alert
 carries a link: tap the notification, and a page opens on the phone with the chat's
 title, the job's number and the event. Type the chat's next prompt and press
 **Send**, or press one of the buttons the alert offers:
@@ -1536,14 +1545,17 @@ serve it from your own (`chatnotify -ReplyPage`) before turning this on.
 ### Pairing
 
 A reply needs the phone paired once. `chatnotify -Pair` - or **Pair
-phone** in the setup window, or `-Reply on` with no phone paired - sends
-one push, `tap to let this phone answer chatq alerts - within 15 min`:
+phone** in the setup window, or `-Reply on` with no phone paired, or the
+first Save of the window (Reply from the phone starts ticked), or a `y` to
+the question `-ApiKey`, `-Ntfy` or `-CommandLinks on` ask in a console -
+sends one push, `tap to let this phone answer chatq alerts - within 15 min`:
 
 1. **On the phone,** tap it. The page says **Pair this phone with chatq on**
    and your PC's name; tap **Pair**. The phone makes a key of its own, sends it to
    the PC sealed to a public key the push carried, and shows a six-digit
    code, `123 456`.
-2. **On the PC,** confirm the same code. `chatnotify -Pair`, in a console
+2. **On the PC,** confirm the same code (or skip it, with the trade
+   below: `-TrustJoin on`). `chatnotify -Pair`, in a console
    that can ask, waits for the answer and asks,
    `Android - Chrome 128 answered - code 123 456` and
    `same code on the phone? (y/n)`; Ctrl+C stops waiting and leaves the
@@ -1561,6 +1573,21 @@ them, each with the code of the key it carries, and the phone that is paired
 is the one whose code you confirm. An answer whose code your phone does not
 show is someone else's. `-Confirm` refuses a code two answers share - pair
 again then.
+
+**Skipping the code: `-TrustJoin on`.** `chatnotify -TrustJoin on` (or the
+window's **Pair at once when only Join carries the pairing alert**) skips
+the code, only when the pairing alert went through Join alone: no ntfy topic
+and no command carried it. The first answer to it is then paired at once,
+with nothing to compare or type. The trade: you trust Join's servers, and
+whoever can read what they log, with control of this PC for the 15 minutes
+the pairing is open. Whoever answers first is paired, and a paired phone can
+queue prompts to Claude, and approve tool calls with `-Permit on`. Every
+device the Join `-Device` setting names gets the link, and the first to
+answer pairs. The `paired - <label>` push names who was paired; if it is not
+your phone, pair again. Off by default (`reply.trustJoin`). With any other
+channel set up, the code is asked as before. A reply page served from your
+own copy (`-ReplyPage`) still shows the code until it is updated; the PC
+pairs all the same.
 
 **Pairing again replaces this PC's pairing.** Each `-Pair` makes a new reply
 topic and drops the old phone's key at once, so the pairing the phone had
@@ -1635,9 +1662,10 @@ shows it. Once you are away they go whichever window is in front, the
 chat's own VS Code window included. A `done` that finished while you were
 still at the PC is not news by then, and is dropped; one that finished after
 you left goes as soon as you count as away. With `quietMinutes` 0 you never
-count as away, so none go. `"phoneWhilePresent": true` in `config.json`
-sends them at the PC too, as soon as they happen - being at the PC is not
-watching that chat. It opens the phone gates only (these, the reset ask,
+count as away, so none go - unless `phoneWhilePresent` is on. `"phoneWhilePresent": true` in `config.json`
+- or **Send even while I use this PC** in `chatnotify -Setup`, or
+`chatnotify -WhilePresent on` - sends them at the PC too, as soon as they
+happen - being at the PC is not watching that chat. It opens the phone gates only (these, the reset ask,
 and chatq's own job alerts); a window still reloads only once you are
 really away.
 
@@ -2737,23 +2765,20 @@ both at `bin/<version>/x86_64-pc-windows-msvc/` beside `data/`, the
 version being the script's - removing other versions' folders there at the
 next update, keeping any an exe still runs from.
 
-A git checkout has no `bin/` of its own, so with none there it uses its
-own build,
-`native/overlay/target/x86_64-pc-windows-msvc/release/chatq-overlay.exe`,
-as long as its `--version` is the script's. Build it from the repo's
-root with
-`cargo build --release --manifest-path native/overlay/Cargo.toml --config native/.cargo/config.toml --target x86_64-pc-windows-msvc`.
-The overlay then runs from that file, so stop it before you rebuild:
-Windows will not let cargo replace a running exe. After a version bump
-the build says the old version until rebuilt, and there is no overlay
-until it is.
+A git checkout has no `bin/` of its own, and the overlay does not start
+a cargo build of its own: it runs the exe staged at `bin/<version>/`. Build
+and stage it from the repo's root with `powershell -File native\stage.ps1`,
+which builds both exes and puts them there. The overlay then runs from
+that file, so stop it before you stage again: Windows will not let the
+script replace a running exe. After a version bump there is no overlay
+until it is staged again.
 
 **No exe for the version, no overlay.** A zip install
 ([install.ps1](install.ps1)) or `chatinstall` has no exe, and a checkout
-not rebuilt since a version bump, or a `bin/` that holds only another
+not staged since a version bump, or a `bin/` that holds only another
 version's, has none for this one. Nothing starts: `data/logs/overlay.log`
 gets one line a version (`data/native/panel-missing.json` keeps which),
-with the command above, or the extension to install, or the path to put
+with `native\stage.ps1`'s command, or the extension to install, or the path to put
 `chatq-overlay.exe` at; `chatoverlay` and `chatinstall` print the same
 line, and the automatic start with a shell or VS Code window stays quiet
 about it. Auto-continue, live phone alerts and the usage heads-ups run in

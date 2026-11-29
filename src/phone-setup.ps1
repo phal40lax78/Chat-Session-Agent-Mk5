@@ -34,9 +34,7 @@ $script:ChatqPhoneSetupOrphans = [System.Collections.Generic.List[object]]::new(
 # otherwise find theirs through the window they fire in
 $script:ChatqPhoneSetup = $null
 $script:ChatqPhoneSetupJoinSite = 'https://joinjoaomgcd.appspot.com'
-$script:ChatqPhoneSetupPairHint = 'Pair phone sends it an alert: tap that on the phone within 15 min, then confirm here the code it shows. The phone''s pairing with this PC is replaced; its pairings with other PCs stay.'
-$script:ChatqPhoneSetupCandHint = 'Answers to the pairing alert. Confirm the one whose code your phone shows - a code your phone does not show is someone else''s.'
-$script:ChatqPhoneSetupServerHint = 'Blank for ntfy.sh. https only. Your own server may want the token below.'
+$script:ChatqPhoneSetupCandHint = 'Confirm only the code your phone shows - any other is someone else''s.'
 
 # Two looks, the overlay's colours: a state keeps its meaning in both, the
 # light look's darker to read on white. fill is a pressed-in choice (Save, a
@@ -100,7 +98,7 @@ $env:CHATQ_OVERLAY = '1'
 try { . $Path }
 finally { Remove-Item -LiteralPath 'env:PSExecutionPolicyPreference', 'env:CHATQ_OVERLAY' -EA SilentlyContinue }
 if ($Seam) { . ([scriptblock]::Create($Seam)) }
-$r = [pscustomobject]@{ ChatqSetupJob = $true; Kind = $Kind; Ok = $false; Error = $null; Until = $null; Label = $null; Sent = $null; Lines = @(); Messages = @() }
+$r = [pscustomobject]@{ ChatqSetupJob = $true; Kind = $Kind; Ok = $false; Error = $null; Until = $null; Label = $null; Sent = $null; Trusted = $null; Lines = @(); Messages = @() }
 try {
     if ($Kind -eq 'ask') {
         # the question hook in or out: what chatnotify -Ask on|off does, with
@@ -115,6 +113,7 @@ try {
         $r.Error = if ($p.Error) { [string]$p.Error } else { $null }
         $r.Ok = [bool](-not $p.Error -and $p.Sent)
         $r.Until = $p.Until
+        $r.Trusted = [bool]$p.Trusted
     }
     elseif ($Kind -eq 'confirm') {
         $p = @(Confirm-ChatqPairCandidate -Id $Text)[-1]
@@ -361,7 +360,6 @@ $script:ChatqPhoneSetupXaml = @'
       <StackPanel Margin="18,14,18,8">
         <TextBlock x:Name="Heading" Text="Phone alerts" FontSize="17" FontFamily="@headFont@" FontWeight="@headWeight@"/>
         <Border x:Name="HeadRule" Height="1" Width="48" HorizontalAlignment="Left" Margin="0,7,0,3" Background="@trim@" Visibility="@rule@" SnapsToDevicePixels="True"/>
-        <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,0" Text="chatq tells your phone when a chat needs you or is done - and you can answer."/>
 
         <TextBlock Style="{StaticResource Head}" Text="JOIN"/>
         <TextBlock Style="{StaticResource Label}" Text="API key"/>
@@ -369,14 +367,14 @@ $script:ChatqPhoneSetupXaml = @'
           <PasswordBox x:Name="KeyBox" ToolTip="Enter finds your devices"/>
           <TextBlock x:Name="KeyGhost" Style="{StaticResource Ghost}"/>
         </Grid>
-        <TextBlock Style="{StaticResource Hint}">From <Hyperlink x:Name="KeyLink" Foreground="@link@" ToolTip="https://joinjoaomgcd.appspot.com">joinjoaomgcd.appspot.com - Join API</Hyperlink>. A whole push URL works too.</TextBlock>
-        <TextBlock Style="{StaticResource Label}" Text="Device"/>
+        <TextBlock Style="{StaticResource Hint}">From <Hyperlink x:Name="KeyLink" Foreground="@link@" ToolTip="https://joinjoaomgcd.appspot.com">joinjoaomgcd.appspot.com</Hyperlink> (Join API).</TextBlock>
         <DockPanel>
-          <Button x:Name="FindBtn" DockPanel.Dock="Right" Content="Find devices" Margin="8,0,0,0" ToolTip="Ask Join which devices this key has"/>
-          <ComboBox x:Name="DeviceBox"/>
+          <Button x:Name="FindBtn" DockPanel.Dock="Right" Content="Find devices" Margin="8,6,0,0" ToolTip="Ask Join which devices this key has"/>
+          <TextBlock Style="{StaticResource Label}" Text="Devices"/>
         </DockPanel>
+        <StackPanel x:Name="DevicePanel" Margin="0,2,0,0"/>
         <TextBlock x:Name="DeviceNote" Style="{StaticResource Hint}"/>
-        <DockPanel Margin="0,0,0,2">
+        <DockPanel Margin="0,6,0,2">
           <Button x:Name="TestBtn" DockPanel.Dock="Left" Content="Send test" Margin="0,0,10,0"/>
           <TextBlock x:Name="TestNote" Style="{StaticResource Hint}" Margin="0" VerticalAlignment="Center"/>
         </DockPanel>
@@ -387,8 +385,7 @@ $script:ChatqPhoneSetupXaml = @'
         <StackPanel x:Name="ReplySection">
           <TextBlock Style="{StaticResource Head}" Text="REPLIES"/>
           <CheckBox x:Name="ReplyBox" Content="Reply from the phone"/>
-          <TextBlock Style="{StaticResource Hint}" Margin="23,2,0,8" Text="Tap an alert, type the next prompt: it comes back encrypted through ntfy.sh. The phone is paired once, first."/>
-          <DockPanel Margin="23,0,0,0">
+          <DockPanel Margin="23,2,0,0">
             <Button x:Name="PairBtn" DockPanel.Dock="Right" Content="Pair phone" Margin="10,0,0,0" VerticalAlignment="Center"/>
             <TextBlock x:Name="ReplyStatus" VerticalAlignment="Center" TextWrapping="Wrap"/>
           </DockPanel>
@@ -399,49 +396,42 @@ $script:ChatqPhoneSetupXaml = @'
             </StackPanel>
           </Border>
           <TextBlock x:Name="PairNote" Style="{StaticResource Hint}" Margin="23,4,0,0"/>
-          <CheckBox x:Name="PermitBox" Content="Approve tool calls from the phone" Margin="23,10,0,0"/>
-          <TextBlock x:Name="PermitHint" Style="{StaticResource Hint}" Margin="46,2,0,0"/>
-          <CheckBox x:Name="AskBox" Content="Answer Claude's questions from the phone" Margin="23,10,0,0"/>
-          <TextBlock x:Name="AskHint" Style="{StaticResource Hint}" Margin="46,2,0,0" Text="A question in a chat you run yourself shows on the phone with its choices; answer there or at the PC - the first answer counts. Adds a small hook to Claude Code, as a plugin."/>
+          <CheckBox x:Name="TrustJoinBox" Content="Pair at once when only Join carries the pairing alert" Margin="23,4,0,4"/>
+          <CheckBox x:Name="PermitBox" Content="Approve tool calls from the phone" Margin="23,8,0,4"/>
+          <TextBlock x:Name="PermitHint" Style="{StaticResource Hint}" Margin="46,2,0,4"/>
+          <CheckBox x:Name="AskBox" Content="Answer Claude's questions from the phone" Margin="23,4,0,4"/>
+          <TextBlock x:Name="AskHint" Style="{StaticResource Hint}" Margin="46,2,0,4" Text="First answer counts, phone or PC. Adds a small Claude Code plugin."/>
           <!-- the replies' own options, each indented under Reply from the phone -->
-          <CheckBox x:Name="FullBox" Content="Show Claude's whole answer on the phone" Margin="23,10,0,0"/>
-          <TextBlock Style="{StaticResource Hint}" Margin="46,2,0,6" Text="With done, needs input and failed. Sealed, like a reply; ntfy.sh passes it on."/>
-          <CheckBox x:Name="ComposeBox" Content="Let the phone queue to any chat, or start one" Margin="23,0,0,0"/>
-          <TextBlock Style="{StaticResource Hint}" Margin="46,2,0,6" Text="The reply page from a bookmark shows the overlay's board: every chat, the queue, usage."/>
-          <CheckBox x:Name="ListenBox" Content="Listen all the time (the phone board and new chats)" Margin="23,0,0,0"/>
-          <TextBlock x:Name="ListenNote" Style="{StaticResource Hint}" Margin="46,2,0,6" Text="So the phone can reach the PC without an alert. A hidden PowerShell stays running and asks ntfy.sh every 20 s."/>
+          <CheckBox x:Name="FullBox" Content="Show Claude's whole answer on the phone" Margin="23,4,0,4"/>
+          <CheckBox x:Name="ComposeBox" Content="Let the phone queue to any chat, or start one" Margin="23,4,0,4"/>
+          <CheckBox x:Name="ListenBox" Content="Listen all the time" Margin="23,4,0,4"/>
+          <TextBlock x:Name="ListenNote" Style="{StaticResource Hint}" Margin="46,2,0,4" Text="A hidden PowerShell asks ntfy.sh every 20 s."/>
         </StackPanel>
 
         <TextBlock Style="{StaticResource Head}" Text="WHAT REACHES THE PHONE"/>
         <WrapPanel x:Name="EventsPanel"/>
-        <TextBlock Style="{StaticResource Hint}" Text="Unticked: the toast and your command only. Tests and replies always go."/>
-        <StackPanel Orientation="Horizontal">
+        <StackPanel Orientation="Horizontal" Margin="0,4,0,4">
           <TextBlock Text="Quiet while I use this PC for" VerticalAlignment="Center"/>
           <TextBox x:Name="QuietBox" Width="46" Margin="8,0,8,0" HorizontalContentAlignment="Center" MaxLength="4"/>
-          <TextBlock Text="min (0 = always send)" VerticalAlignment="Center"/>
+          <TextBlock Text="min" VerticalAlignment="Center"/>
         </StackPanel>
-        <TextBlock Style="{StaticResource Hint}" Text="Keyboard or mouse used that recently: you are here, the phone stays quiet."/>
-        <StackPanel Orientation="Horizontal">
+        <CheckBox x:Name="PresentBox" Content="Send even while I use this PC" Margin="0,4,0,4"/>
+        <StackPanel Orientation="Horizontal" Margin="0,4,0,4">
           <CheckBox x:Name="QuietHoursBox" Content="Quiet hours  from" VerticalAlignment="Center"/>
           <TextBox x:Name="QuietFromBox" Width="54" Margin="8,0,8,0" HorizontalContentAlignment="Center" MaxLength="5"/>
           <TextBlock Text="to" VerticalAlignment="Center"/>
           <TextBox x:Name="QuietToBox" Width="54" Margin="8,0,0,0" HorizontalContentAlignment="Center" MaxLength="5"/>
         </StackPanel>
-        <TextBlock Style="{StaticResource Hint}" Margin="23,2,0,4" Text="This PC's clock. Held until then, then one summary."/>
         <TextBlock Margin="23,0,0,2" Text="Still send:"/>
         <WrapPanel x:Name="UrgentPanel" Margin="23,0,0,6"/>
-        <CheckBox x:Name="LiveBox" Content="Chats I run myself, when I'm away"/>
-        <TextBlock Style="{StaticResource Hint}" Margin="23,2,0,6" Text="The overlay watches them; nothing is sent while you use this PC."/>
-        <StackPanel Orientation="Horizontal">
+        <CheckBox x:Name="LiveBox" Content="Chats I run myself, when I'm away" Margin="0,4,0,4"/>
+        <StackPanel Orientation="Horizontal" Margin="0,4,0,4">
           <CheckBox x:Name="UsageBox" Content="Usage at" VerticalAlignment="Center"/>
           <TextBox x:Name="UsageAtBox" Width="64" Margin="8,0,6,0" HorizontalContentAlignment="Center" MaxLength="8"/>
           <TextBlock Text="%" VerticalAlignment="Center"/>
         </StackPanel>
-        <TextBlock Style="{StaticResource Hint}" Margin="23,2,0,6" Text="Claude or Codex, 5-hour or weekly window. Needs the overlay."/>
-        <CheckBox x:Name="ResetBox" Content="When a limit resets with prompts queued"/>
-        <TextBlock Style="{StaticResource Hint}" Margin="23,2,0,6" Text="Ten minutes before, with Send now, and when it goes."/>
-        <CheckBox x:Name="ToastBox" Content="Desktop toast"/>
-        <TextBlock Style="{StaticResource Hint}" Margin="23,2,0,6" Text="A Windows notification on this PC as well - nothing leaves it."/>
+        <CheckBox x:Name="ResetBox" Content="When a limit resets with prompts queued" Margin="0,4,0,4"/>
+        <CheckBox x:Name="ToastBox" Content="Desktop toast" Margin="0,4,0,4"/>
 
         <Expander x:Name="Others" Margin="0,8,0,4">
           <Expander.Header>
@@ -453,22 +443,19 @@ $script:ChatqPhoneSetupXaml = @'
               <PasswordBox x:Name="NtfyTopicBox"/>
               <TextBlock x:Name="NtfyTopicGhost" Style="{StaticResource Ghost}"/>
             </Grid>
-            <TextBlock Style="{StaticResource Hint}" Text="Alerts through ntfy as well. Anyone with the topic reads them: make it long."/>
-            <TextBlock Style="{StaticResource Label}" Text="ntfy server"/>
+            <TextBlock Style="{StaticResource Label}" Margin="0,10,0,4" Text="ntfy server"/>
             <Grid>
               <TextBox x:Name="NtfyServerBox"/>
               <TextBlock x:Name="NtfyServerGhost" Style="{StaticResource Ghost}" Text="https://ntfy.sh"/>
             </Grid>
-            <TextBlock x:Name="NtfyServerNote" Style="{StaticResource Hint}"/>
-            <TextBlock Style="{StaticResource Label}" Text="ntfy token"/>
+            <TextBlock x:Name="NtfyServerNote" Style="{StaticResource Hint}" Margin="0,3,0,0"/>
+            <TextBlock Style="{StaticResource Label}" Margin="0,10,0,4" Text="ntfy token"/>
             <Grid>
               <PasswordBox x:Name="NtfyTokenBox"/>
               <TextBlock x:Name="NtfyTokenGhost" Style="{StaticResource Ghost}"/>
             </Grid>
-            <TextBlock Style="{StaticResource Hint}" Text="Only for a server that asks for one."/>
-            <TextBlock Style="{StaticResource Label}" Text="Command"/>
+            <TextBlock Style="{StaticResource Label}" Margin="0,10,0,4" Text="Command (PowerShell, every alert)"/>
             <TextBox x:Name="CommandBox"/>
-            <TextBlock Style="{StaticResource Hint}" Margin="0,3,0,2" Text="Your own PowerShell on every alert, given $env:CHATQ_EVENT, _TITLE, _TEXT."/>
             <CheckBox x:Name="CommandLinksBox" Margin="0,6,0,0" Content="Give it the reply link too ($env:CHATQ_LINK)"/>
           </StackPanel>
         </Expander>
@@ -500,7 +487,8 @@ function Start-ChatqPhoneSetup {
         return
     }
     if (-not $NoWait -and (Test-ChatqLockHeld $script:ChatqPhoneSetupLockPath)) {
-        Write-Host '  phone setup is already open' -ForegroundColor DarkGray
+        $back = Restore-ChatqPhoneSetupWindow
+        Write-Host "  phone setup is already open$(if ($back) { ' - brought back' })" -ForegroundColor DarkGray
         return
     }
     $path = $script:ChatqScriptPath
@@ -624,7 +612,8 @@ function Show-ChatqPhoneSetup {
         return
     }
     $lock = Open-ChatqPhoneSetupLock
-    if (-not $lock) { Write-Host '  phone setup is already open' -ForegroundColor DarkGray; return }
+    # the tray's ask (-NoWait) ends here: the open one is brought back
+    if (-not $lock) { $null = Restore-ChatqPhoneSetupWindow; Write-Host '  phone setup is already open' -ForegroundColor DarkGray; return }
     try {
         Initialize-ChatqPhoneSetupNative
         $w = New-ChatqPhoneSetupWindow -Theme $Theme
@@ -644,6 +633,52 @@ function Show-ChatqPhoneSetup {
         # stays until it is out, as long as the send's own tries take.
         Clear-ChatqPhoneSetupOrphans -WaitMs 3000 -PairWaitMs ([int]$script:ChatqPhoneSetupPairWaitSec * 1000)
     }
+}
+
+$script:ChatqPhoneSetupFrontCode = @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class ChatqSetupFront {
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h, int cmd);
+    const int SW_RESTORE = 9;
+
+    // the windows titled so: a minimized one restored, which shows and
+    // activates it. True when one was found.
+    public static bool Restore(string title) {
+        bool found = false;
+        EnumWindows(delegate (IntPtr h, IntPtr l) {
+            StringBuilder s = new StringBuilder(128);
+            GetWindowText(h, s, 128);
+            if (s.ToString() == title) {
+                found = true;
+                if (IsIconic(h)) { ShowWindowAsync(h, SW_RESTORE); }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+}
+'@
+
+function Restore-ChatqPhoneSetupWindow {
+    <#
+    The dialog already open, brought back for a second ask: minimized it
+    has no other way to be found but the taskbar, and "already open" with
+    nothing on screen reads as "it does not open". Restored, not pulled in
+    front of what the user is working in. $true when the window was found.
+    #>
+    if ($script:ChatqPhoneSetupRestoreSeam) { return (& $script:ChatqPhoneSetupRestoreSeam) }   # tests
+    try {
+        if (-not ('ChatqSetupFront' -as [type])) { Invoke-ChatCompile { Add-Type -TypeDefinition $script:ChatqPhoneSetupFrontCode -EA Stop } }
+        return [ChatqSetupFront]::Restore('Mk.5 - phone alerts')
+    }
+    catch { return $false }
 }
 
 function Open-ChatqPhoneSetupLock {
@@ -721,13 +756,13 @@ function New-ChatqPhoneSetupWindow {
     $U = @{
         Win = $w; Dark = $dark; Pal = $pal; Brushes = @{}; Cfg = $null; Loading = $false; Pasting = $false; Closing = $false
         Baseline = ''; Fetch = $null; FetchedKey = ''; Want = ''; Timer = $null; Job = $null; WaitPair = $false; NextLook = [datetime]::MinValue
-        HasKey = $false; Device = ''; DeviceName = ''; ReplyOn = $false; EventsWas = ''; QuietWas = 5; ToastWas = $true; LiveWas = $true
+        HasKey = $false; Device = ''; DeviceName = ''; ReplyOn = $false; ReplyFresh = $false; EventsWas = ''; QuietWas = 5; ToastWas = $true; LiveWas = $true; PresentWas = $false; TrustWas = $false
         HasTopic = $false; HasToken = $false; ServerWas = ''; CommandWas = ''; CommandLinksWas = $false; Cands = @(); CandSig = ''; PairFailed = $null
     }
-    foreach ($n in 'KeyBox', 'KeyGhost', 'KeyLink', 'DeviceBox', 'FindBtn', 'DeviceNote', 'TestBtn', 'TestNote', 'ReplySection', 'ReplyBox', 'ReplyStatus',
-        'PairBtn', 'PairNote', 'CandPanel', 'CandHint', 'CandList', 'EventsPanel', 'QuietBox', 'LiveBox', 'ToastBox', 'Others', 'NtfyTopicBox', 'NtfyTopicGhost',
+    foreach ($n in 'KeyBox', 'KeyGhost', 'KeyLink', 'DevicePanel', 'FindBtn', 'DeviceNote', 'TestBtn', 'TestNote', 'ReplySection', 'ReplyBox', 'ReplyStatus',
+        'PairBtn', 'PairNote', 'CandPanel', 'CandHint', 'CandList', 'EventsPanel', 'QuietBox', 'PresentBox', 'LiveBox', 'ToastBox', 'Others', 'NtfyTopicBox', 'NtfyTopicGhost',
         'NtfyServerBox', 'NtfyServerGhost', 'NtfyServerNote', 'NtfyTokenBox', 'NtfyTokenGhost', 'CommandBox', 'CommandLinksBox', 'Bar', 'BarSave', 'BarDiscard', 'BarKeep',
-        'Status', 'SaveBtn', 'CloseBtn', 'PermitBox', 'PermitHint', 'AskBox', 'AskHint') {
+        'Status', 'SaveBtn', 'CloseBtn', 'TrustJoinBox', 'PermitBox', 'PermitHint', 'AskBox', 'AskHint') {
         $U[$n] = $w.FindName($n)
     }
     $w.Tag = $U
@@ -738,22 +773,31 @@ function New-ChatqPhoneSetupWindow {
     try { $w.MaxHeight = [Math]::Max(360, [System.Windows.SystemParameters]::WorkArea.Height - 24) } catch {}
     foreach ($ev in $script:ChatqPhoneEvents) {
         # what limited covers since auto-continue (src/auto-continue.ps1)
-        $tip = if ($ev -eq 'limited') { 'the limit came back mid-run, or cut off a chat you run yourself that auto-continue will continue' } else { "Send '$ev' alerts to the phone" }
+        $tip = if ($ev -eq 'limited') { 'the limit came back mid-run, or cut off a chat you run yourself that auto-continue will continue' } else { "Send '$ev' alerts to the phone - unticked, only the toast and your command get them" }
         Add-ChatqPhoneSetupEventBox $U.EventsPanel $ev $tip { param($src, $e) Invoke-ChatqPhoneSetupAction $src { param($U) Update-ChatqPhoneSetupDirty $U } }
     }
-    $U.DeviceNote.Text = 'Where alerts go. Enter in the key box finds your devices too.'
-    $U.TestNote.Text = 'Saves first, then alerts the phone right away.'
-    $U.QuietBox.ToolTip = 'Minutes; 0 sends to the phone even while you are at the PC'
+    # the resting hints are gone - what they said is in tooltips - so an empty
+    # note collapses (Set-ChatqPhoneSetupNote)
+    Set-ChatqPhoneSetupNote $U $U.DeviceNote ''
+    Set-ChatqPhoneSetupNote $U $U.TestNote ''
+    $U.DevicePanel.ToolTip = 'Up to 5 devices, or one group'
+    $U.TestBtn.ToolTip = 'Saves first, then sends a test alert'
+    $U.NtfyTopicBox.ToolTip = 'Alerts through ntfy as well. Anyone with the topic reads them: make it long.'
+    $U.NtfyServerBox.ToolTip = 'Blank for ntfy.sh. https only.'
+    $U.NtfyTokenBox.ToolTip = 'Only for a server that asks for one'
+    $U.QuietBox.ToolTip = 'Keyboard or mouse used this recently means you are here: the phone stays quiet. 0 always sends.'
     $U.CommandBox.ToolTip = 'Runs as -EncodedCommand with the alert in $env:CHATQ_EVENT, CHATQ_TITLE, CHATQ_TEXT, CHATQ_PRIORITY, CHATQ_JOB, CHATQ_PRESENT'
     $U.CommandLinksBox.ToolTip = 'For a Pushover or Telegram command, with neither Join nor ntfy over https: it gets the link on an alert that reaches the phone, runs without one at the PC, and can carry the pairing. The link goes wherever your command sends it.'
-    $U.PairNote.Text = $script:ChatqPhoneSetupPairHint
-    $U.CandHint.Text = $script:ChatqPhoneSetupCandHint
-    $U.PairBtn.ToolTip = 'Saves, then sends the phone a pairing alert. The phone''s pairing with this PC is replaced; its pairings with other PCs stay.'
-    $U.ReplyBox.ToolTip = 'Each alert carries a link to a reply page; what you type there comes back encrypted. Needs a paired phone.'
-    $U.ToastBox.ToolTip = 'A Windows notification here for every alert'
-    $U.LiveBox.ToolTip = 'A chat in VS Code that waits on you, or finishes, while you are away - not only the ones chatq runs'
-    $U.PermitBox.ToolTip = 'This lets the phone make a command run on this PC. Serve the reply page from a site of your own first (chatnotify -ReplyPage).'
-    $U.AskBox.ToolTip = 'This lets the phone answer for you in a chat. Serve the reply page from a site of your own first (chatnotify -ReplyPage).'
+    Set-ChatqPhoneSetupNote $U $U.PairNote ''
+    Set-ChatqPhoneSetupNote $U $U.CandHint $script:ChatqPhoneSetupCandHint
+    $U.PairBtn.ToolTip = 'Saves, then sends the phone a pairing alert: tap it within 15 min, then confirm its code here. The phone''s pairing with this PC is replaced; its pairings with other PCs stay.'
+    $U.ReplyBox.ToolTip = 'Tap an alert, type the next prompt: it comes back encrypted through ntfy.sh. Needs a paired phone.'
+    $U.ToastBox.ToolTip = 'A Windows notification here for every alert - nothing leaves this PC'
+    $U.PresentBox.ToolTip = 'Sends to the phone at the PC too, as soon as it happens. A window still reloads only once you are away.'
+    $U.LiveBox.ToolTip = 'A chat in VS Code that waits on you, or finishes, while you are away - not only the ones chatq runs. The overlay watches them.'
+    $U.TrustJoinBox.ToolTip = 'Off: the phone shows a code you confirm here. On: if Join alone carried the pairing alert, the first phone to answer is paired - you trust Join''s servers, which log every push, with control of this PC. Never when ntfy or your command carried it too.'
+    $U.PermitBox.ToolTip = 'This lets the phone make a command run on this PC. Serve the reply page from a site of your own first (chatnotify -ReplyPage). Off: a run that needs a permission stops as needs input.'
+    $U.AskBox.ToolTip = 'This lets the phone answer for you in a chat. Serve the reply page from a site of your own first (chatnotify -ReplyPage). A question in a chat you run yourself shows on the phone with its choices.'
 
     $U.KeyBox.add_PasswordChanged({ param($src, $e) Invoke-ChatqPhoneSetupAction $src { param($U) Update-ChatqPhoneSetupKey $U } })
     $U.KeyBox.add_PreviewKeyDown({
@@ -764,11 +808,10 @@ function New-ChatqPhoneSetupWindow {
         })
     $U.KeyLink.add_Click({ param($src, $e) try { [void][System.Diagnostics.Process]::Start($script:ChatqPhoneSetupJoinSite) } catch {} })
     $U.FindBtn.add_Click({ param($src, $e) Invoke-ChatqPhoneSetupAction $src { param($U) Start-ChatqPhoneSetupFind $U -Force } })
-    $U.DeviceBox.add_SelectionChanged({ param($src, $e) Invoke-ChatqPhoneSetupAction $src { param($U) Update-ChatqPhoneSetupDirty $U } })
     $U.TestBtn.add_Click({ param($src, $e) Invoke-ChatqPhoneSetupAction $src { param($U) Invoke-ChatqPhoneSetupTest $U } })
     $U.ReplyBox.add_Click({ param($src, $e) Invoke-ChatqPhoneSetupAction $src { param($U) Update-ChatqPhoneSetupReplyStatus $U; Update-ChatqPhoneSetupDirty $U } })
     $U.PairBtn.add_Click({ param($src, $e) Invoke-ChatqPhoneSetupAction $src { param($U) Invoke-ChatqPhoneSetupPair $U } })
-    foreach ($b in $U.ToastBox, $U.LiveBox, $U.CommandLinksBox, $U.PermitBox, $U.AskBox) {
+    foreach ($b in $U.ToastBox, $U.PresentBox, $U.LiveBox, $U.CommandLinksBox, $U.TrustJoinBox, $U.PermitBox, $U.AskBox) {
         $b.add_Click({ param($src, $e) Invoke-ChatqPhoneSetupAction $src { param($U) Update-ChatqPhoneSetupDirty $U } })
     }
     foreach ($b in $U.QuietBox, $U.NtfyServerBox, $U.CommandBox) {
@@ -787,8 +830,6 @@ function New-ChatqPhoneSetupWindow {
             $U = Get-ChatqPhoneSetupFrom $src
             if (-not $U) { return }
             if ($e.Key -eq [System.Windows.Input.Key]::Escape) {
-                # an open device list closes first, as Esc does anywhere else
-                if ($U.DeviceBox.IsDropDownOpen) { return }
                 $e.Handled = $true
                 Invoke-ChatqPhoneSetupAction $src { param($U) if ($U.Bar.Visibility -eq [System.Windows.Visibility]::Visible) { Hide-ChatqPhoneSetupBar $U } else { Request-ChatqPhoneSetupClose $U } }
                 return
@@ -857,12 +898,18 @@ function Get-ChatqPhoneSetupBrush {
 
 function Set-ChatqPhoneSetupNote {
     # one of the hint lines, or the status line, saying something else; the
-    # full text as a tooltip too, since the status line trims
+    # full text as a tooltip too, since the status line trims. The hints
+    # have no resting text any more, and an empty line still takes its
+    # margin, so an empty one collapses; the two status lines keep their
+    # place.
     param($U, $Block, [string]$Text, [string]$Tone = 'dim')
     if (-not $Block) { return }
     $Block.Text = $Text
     $Block.Foreground = Get-ChatqPhoneSetupBrush $U $Tone
     $Block.ToolTip = if ($Text) { $Text } else { $null }
+    if (-not [object]::ReferenceEquals($Block, $U.Status) -and -not [object]::ReferenceEquals($Block, $U.ReplyStatus)) {
+        $Block.Visibility = if ($Text) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    }
 }
 
 function Add-ChatqPhoneSetupEventBox {
@@ -916,13 +963,17 @@ function Read-ChatqPhoneSetupForm {
         $U.Pasting = $true
         $U.KeyBox.Password = ''
         $U.Pasting = $false
-        if (-not $KeepDevices -or $U.DeviceBox.Items.Count -eq 0) { Set-ChatqPhoneSetupDevices $U @() $U.Device }
+        if (-not $KeepDevices -or $U.DevicePanel.Children.Count -eq 0) { Set-ChatqPhoneSetupDevices $U @() $U.Device }
         else { Select-ChatqPhoneSetupDevice $U $U.Device }
 
         # switched on, whether or not a phone is paired: the status line says
-        # which, and Pair phone mends it
-        $U.ReplyOn = [bool](Get-ChatqReplyConfig $cfg).Wanted
-        $U.ReplyBox.IsChecked = $U.ReplyOn
+        # which, and Pair phone mends it. Replies never chosen (no reply.on in
+        # the file - a first setup) start ticked, so Save pairs along with
+        # Join; a file that says reply.on false keeps the box unticked
+        $rcf = Get-ChatqReplyConfig $cfg
+        $U.ReplyOn = [bool]$rcf.Wanted
+        $U.ReplyFresh = -not $rcf.Chosen
+        $U.ReplyBox.IsChecked = $U.ReplyOn -or $U.ReplyFresh
         # absent is every event; an empty list is none of them, as
         # Test-ChatqPhoneEvent reads it
         $pe = if ($cfg.PSObject.Properties['phoneEvents'] -and $null -ne $cfg.phoneEvents) { @($cfg.phoneEvents | ForEach-Object { [string]$_ }) } else { $null }
@@ -930,15 +981,21 @@ function Read-ChatqPhoneSetupForm {
         $U.EventsWas = Get-ChatqPhoneSetupTicked $U.EventsPanel
         $U.QuietWas = [int](Get-ChatqQuietMinutes $cfg)
         $U.QuietBox.Text = [string]$U.QuietWas
+        # absent is off, as Test-ChatqPhoneWhilePresent reads it
+        $U.PresentWas = Test-ChatqPhoneWhilePresent $cfg
+        $U.PresentBox.IsChecked = $U.PresentWas
         # chats run in VS Code itself: on unless the file says false, as toast
         $U.LiveWas = -not ($cfg.PSObject.Properties['liveAlerts'] -and $cfg.liveAlerts -eq $false)
         $U.LiveBox.IsChecked = $U.LiveWas
+        # reply.trustJoin: off unless the file says on
+        $U.TrustWas = [bool](Get-ChatqReplyConfig $cfg).TrustJoin
+        $U.TrustJoinBox.IsChecked = $U.TrustWas
         # a queued run's permission prompt asks the phone: off unless the file says on
         $pmc = Get-ChatqPermitConfig $cfg
         $U.PermitWas = [bool]$pmc.On
         $U.PermitBox.IsChecked = $U.PermitWas
         $U.PermitBox.IsEnabled = [bool]$U.ReplyBox.IsChecked
-        $U.PermitHint.Text = "A queued run that needs a permission asks the phone - Allow once or Deny - and waits $($pmc.WaitMinutes) min. Off: it stops as needs input."
+        $U.PermitHint.Text = "Allow once or Deny on the phone; a run waits $($pmc.WaitMinutes) min."
         # a chat's question answered from the phone (src/ask.ps1): off unless the
         # file says on
         $U.AskWas = [bool](Get-ChatqAskConfig $cfg).On
@@ -985,24 +1042,34 @@ function Update-ChatqPhoneSetupGhosts {
     # plain http said at once, not only on Save: an alert and its reply link
     # would cross the network readable by anyone on the way
     if ($U.NtfyServerBox.Text.Trim() -match '^http://') { Set-ChatqPhoneSetupNote $U $U.NtfyServerNote 'https only - over plain http anyone on the way reads the alerts.' 'warn' }
-    else { Set-ChatqPhoneSetupNote $U $U.NtfyServerNote $script:ChatqPhoneSetupServerHint 'dim' }
+    else { Set-ChatqPhoneSetupNote $U $U.NtfyServerNote '' 'dim' }
 }
 
 function Get-ChatqPhoneSetupPicked {
-    # the device picked in the list, or $null
+    # the devices ticked in the list, in its order; none is an empty array
     param($U)
-    $it = $U.DeviceBox.SelectedItem
-    if ($it -and $it.Tag) { return $it.Tag }
-    return $null
+    return @($U.DevicePanel.Children | Where-Object { $_.IsChecked -and $_.Tag } | ForEach-Object { $_.Tag })
+}
+
+function Split-ChatqJoinDevice {
+    # join.device as its parts: one target, or a comma list of up to 5
+    param([string]$Device)
+    return @(($Device -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 }
 
 function Test-ChatqPhoneSetupSameDevice {
-    # Is this pick the saved device? By id, or by name: chatnotify -Device
-    # takes a name, and once a lookup lists that device the list holds it
-    # under its id - the same device, so neither unsaved nor a change.
-    param($U, $Device)
-    if (-not $Device) { return (-not $U.Device) }
-    return ([string]$Device.Id -eq $U.Device -or ($Device.Name -and [string]$Device.Name -eq $U.Device))
+    # Are these ticks the saved devices? Each by id, or by name: chatnotify
+    # -Device takes a name, and once a lookup lists that device the list
+    # holds it under its id - the same device, so neither unsaved nor a
+    # change.
+    param($U, $Picked)
+    $saved = @(Split-ChatqJoinDevice $U.Device)
+    $Picked = @($Picked)
+    if ($Picked.Count -ne $saved.Count) { return $false }
+    foreach ($s in $saved) {
+        if (-not @($Picked | Where-Object { [string]$_.Id -eq $s -or ($_.Name -and [string]$_.Name -eq $s) }).Count) { return $false }
+    }
+    return $true
 }
 
 function Get-ChatqPhoneSetupSnapshot {
@@ -1012,16 +1079,32 @@ function Get-ChatqPhoneSetupSnapshot {
     # while the form is open. Nor the questions box: held against the file
     # too (AskWas), which its background install changes while the form is open.
     param($U)
-    $d = Get-ChatqPhoneSetupPicked $U
-    $dev = if (-not $d) { '' } elseif (Test-ChatqPhoneSetupSameDevice $U $d) { '=' } else { [string]$d.Id }
+    $d = @(Get-ChatqPhoneSetupPicked $U)
+    $dev = if (-not $d.Count) { '' } elseif (Test-ChatqPhoneSetupSameDevice $U $d) { '=' } else { @($d | ForEach-Object { [string]$_.Id }) -join ',' }
     return (@($U.KeyBox.Password, $dev, (Get-ChatqPhoneSetupTicked $U.EventsPanel),
-            $U.QuietBox.Text.Trim(), [bool]$U.LiveBox.IsChecked, [bool]$U.ToastBox.IsChecked, $U.NtfyTopicBox.Password, $U.NtfyServerBox.Text.Trim().TrimEnd('/'),
-            $U.NtfyTokenBox.Password, $U.CommandBox.Text, [bool]$U.CommandLinksBox.IsChecked, [bool]$U.PermitBox.IsChecked, (Get-ChatqBoardSetupSnapshot $U)) -join "`n") + "`n" + (Get-ChatqPhoneSetupExtrasSnapshot $U)
+            $U.QuietBox.Text.Trim(), [bool]$U.PresentBox.IsChecked, [bool]$U.LiveBox.IsChecked, [bool]$U.ToastBox.IsChecked, $U.NtfyTopicBox.Password, $U.NtfyServerBox.Text.Trim().TrimEnd('/'),
+            $U.NtfyTokenBox.Password, $U.CommandBox.Text, [bool]$U.CommandLinksBox.IsChecked, [bool]$U.TrustJoinBox.IsChecked, [bool]$U.PermitBox.IsChecked, (Get-ChatqBoardSetupSnapshot $U)) -join "`n") + "`n" + (Get-ChatqPhoneSetupExtrasSnapshot $U)
+}
+
+function Test-ChatqPhoneSetupReplyDirty {
+    # The replies box against the file. On a first setup (replies never
+    # chosen) the box starts ticked, and that default alone is clean while
+    # there is no way to the phone yet: nothing to pair over, so nothing to
+    # save. With one saved - Join set up, never paired - ticked is a change,
+    # since Save pairs it. Unticked is always a change there: Save records
+    # the choice, off, so the default does not come back.
+    param($U)
+    $ticked = [bool]$U.ReplyBox.IsChecked
+    if ($U.ReplyFresh) {
+        if (-not $ticked) { return $true }
+        return [bool](Test-ChatqLinkChannel $U.Cfg)
+    }
+    return ($ticked -ne [bool]$U.ReplyOn)
 }
 
 function Test-ChatqPhoneSetupDirty {
     param($U)
-    return ((Get-ChatqPhoneSetupSnapshot $U) -ne $U.Baseline -or [bool]$U.ReplyBox.IsChecked -ne [bool]$U.ReplyOn -or [bool]$U.AskBox.IsChecked -ne [bool]$U.AskWas)
+    return ((Get-ChatqPhoneSetupSnapshot $U) -ne $U.Baseline -or (Test-ChatqPhoneSetupReplyDirty $U) -or [bool]$U.AskBox.IsChecked -ne [bool]$U.AskWas)
 }
 
 function Update-ChatqPhoneSetupDirty {
@@ -1040,10 +1123,11 @@ function Update-ChatqPhoneSetupDirty {
 
 function Set-ChatqPhoneSetupDevices {
     <#
-    The device list: what a lookup found, Join's groups after it, and the
-    saved device at the top when the lookup has not named it - so what is in
-    force always shows. Picks -Want when it is there, else the only real
-    device when there is exactly one, else leaves the pick as it was.
+    The device list, a tick box each: what a lookup found, Join's groups
+    after it, and any saved device at the top that the lookup has not
+    named - so what is in force always shows. Ticks -Want (one target or a
+    comma list) when given, else what was ticked, else the only real device
+    when there is exactly one.
     #>
     param($U, [object[]]$Devices, [string]$Want)
     $list = [System.Collections.Generic.List[object]]::new()
@@ -1054,34 +1138,65 @@ function Set-ChatqPhoneSetupDevices {
     foreach ($g in @(Get-ChatqPhoneSetupGroups)) {
         if (-not @($list | Where-Object { $_.Id -eq $g.Id }).Count) { $list.Add([pscustomobject]@{ Id = [string]$g.Id; Name = [string]$g.Name; Model = ''; Type = 'group' }) }
     }
-    if ($Want -and -not @($list | Where-Object { $_.Id -eq $Want -or $_.Name -eq $Want }).Count) {
-        $name = if ($Want -eq $U.Device -and $U.DeviceName) { $U.DeviceName } else { '' }
-        $list.Insert(0, [pscustomobject]@{ Id = $Want; Name = $name; Model = ''; Type = '' })
+    $wants = @(Split-ChatqJoinDevice $Want)
+    # the saved names, in the saved order, for a saved device not looked up yet
+    $savedNames = @(Split-ChatqJoinDevice $U.DeviceName)
+    $savedIds = @(Split-ChatqJoinDevice $U.Device)
+    $at = 0
+    foreach ($w in $wants) {
+        if (@($list | Where-Object { $_.Id -eq $w -or $_.Name -eq $w }).Count) { continue }
+        $i = [array]::IndexOf($savedIds, $w)
+        $name = if ($i -ge 0 -and $savedNames.Count -eq $savedIds.Count) { $savedNames[$i] } else { '' }
+        $list.Insert($at, [pscustomobject]@{ Id = $w; Name = $name; Model = ''; Type = '' })
+        $at++
     }
-    $was = Get-ChatqPhoneSetupPicked $U
-    $U.DeviceBox.Items.Clear()
+    $was = @(Get-ChatqPhoneSetupPicked $U | ForEach-Object { $_.Id })
+    $U.DevicePanel.Children.Clear()
     foreach ($d in $list) {
-        $it = [System.Windows.Controls.ComboBoxItem]::new()
-        $it.Content = Format-ChatqPhoneSetupDevice $d
-        $it.Tag = $d
-        [void]$U.DeviceBox.Items.Add($it)
+        $cb = [System.Windows.Controls.CheckBox]::new()
+        $cb.Content = Format-ChatqPhoneSetupDevice $d
+        $cb.Tag = $d
+        $cb.Margin = [System.Windows.Thickness]::new(0, 3, 0, 3)
+        $cb.add_Click({ param($src, $e) Invoke-ChatqPhoneSetupAction $src { param($U) Update-ChatqPhoneSetupDeviceTick $U $src } })
+        [void]$U.DevicePanel.Children.Add($cb)
     }
     $real = @($list | Where-Object { $_.Id -notlike 'group.*' -and $_.Name })
-    if ($Want) { Select-ChatqPhoneSetupDevice $U $Want }
-    elseif ($was) { Select-ChatqPhoneSetupDevice $U $was.Id }
+    if ($wants.Count) { Select-ChatqPhoneSetupDevice $U $Want }
+    elseif ($was.Count) { Select-ChatqPhoneSetupDevice $U ($was -join ',') }
     elseif (@($Devices).Count -and $real.Count -eq 1) { Select-ChatqPhoneSetupDevice $U $real[0].Id }
 }
 
 function Select-ChatqPhoneSetupDevice {
-    # by id, or by name - chatnotify -Device takes a name as well
+    # Ticks these and only these - one target or a comma list, each by id
+    # or by name, since chatnotify -Device takes a name as well. None of
+    # them in the list leaves the ticks as they are, as the dropdown left
+    # its pick: unticking all would make Save refuse.
     param($U, [string]$Id)
-    if (-not $Id) { return }
-    foreach ($it in $U.DeviceBox.Items) {
-        if ($it.Tag.Id -eq $Id) { $U.DeviceBox.SelectedItem = $it; return }
+    $wants = @(Split-ChatqJoinDevice $Id)
+    if (-not $wants.Count) { return }
+    $hit = { param($t) @($wants | Where-Object { $t.Id -eq $_ -or ($t.Name -and $t.Name -eq $_) }).Count -gt 0 }
+    if (-not @($U.DevicePanel.Children | Where-Object { & $hit $_.Tag }).Count) { return }
+    foreach ($cb in $U.DevicePanel.Children) { $cb.IsChecked = [bool](& $hit $cb.Tag) }
+}
+
+function Update-ChatqPhoneSetupDeviceTick {
+    # A tick in the device list, held to what Join takes: a group goes alone
+    # - it reaches its devices already - so ticking one clears the rest and
+    # ticking a device clears the groups; and up to 5 devices, a sixth
+    # refused with a word why.
+    param($U, $Box)
+    if ($Box.IsChecked) {
+        $isGroup = ([string]$Box.Tag.Id) -like 'group.*'
+        foreach ($cb in $U.DevicePanel.Children) {
+            if ($cb -eq $Box -or -not $cb.IsChecked) { continue }
+            if ($isGroup -or ([string]$cb.Tag.Id) -like 'group.*') { $cb.IsChecked = $false }
+        }
+        if (@(Get-ChatqPhoneSetupPicked $U).Count -gt 5) {
+            $Box.IsChecked = $false
+            Set-ChatqPhoneSetupNote $U $U.DeviceNote 'Up to 5 devices, or one group - untick one first.' 'warn'
+        }
     }
-    foreach ($it in $U.DeviceBox.Items) {
-        if ($it.Tag.Name -and $it.Tag.Name -eq $Id) { $U.DeviceBox.SelectedItem = $it; return }
-    }
+    Update-ChatqPhoneSetupDirty $U
 }
 
 function Update-ChatqPhoneSetupKey {
@@ -1096,9 +1211,9 @@ function Update-ChatqPhoneSetupKey {
         try { $U.KeyBox.Password = $x.Key } finally { $U.Pasting = $false }
         if ($x.Device) {
             $U.Want = $x.Device
-            if (-not @($U.DeviceBox.Items | Where-Object { $_.Tag.Id -eq $x.Device -or $_.Tag.Name -eq $x.Device }).Count) {
-                Set-ChatqPhoneSetupDevices $U @(@($U.DeviceBox.Items | ForEach-Object { $_.Tag })) $x.Device
-            }
+            $known = @($U.DevicePanel.Children | ForEach-Object { $_.Tag })
+            $missing = @(Split-ChatqJoinDevice $x.Device | Where-Object { $w = $_; -not @($known | Where-Object { $_.Id -eq $w -or $_.Name -eq $w }).Count })
+            if ($missing.Count) { Set-ChatqPhoneSetupDevices $U $known $x.Device }
             else { Select-ChatqPhoneSetupDevice $U $x.Device }
         }
         Set-ChatqPhoneSetupNote $U $U.Status 'took the key out of the URL you pasted' 'dim'
@@ -1129,7 +1244,7 @@ function Start-ChatqPhoneSetupFind {
     if ($U.Fetch) { return }
     $key = Get-ChatqPhoneSetupLookupKey $U
     if (-not $key) {
-        Set-ChatqPhoneSetupNote $U $U.DeviceNote 'Paste the API key first - the devices come from it.' 'warn'
+        Set-ChatqPhoneSetupNote $U $U.DeviceNote 'Paste the API key first.' 'warn'
         [void]$U.KeyBox.Focus()
         return
     }
@@ -1153,7 +1268,7 @@ function Start-ChatqPhoneSetupFind {
     $U.Fetch = $f
     $U.FindBtn.IsEnabled = $false
     $U.FindBtn.Content = 'Finding...'
-    Set-ChatqPhoneSetupNote $U $U.DeviceNote 'Asking Join for your devices...' 'dim'
+    Set-ChatqPhoneSetupNote $U $U.DeviceNote 'Asking Join...' 'dim'
     Start-ChatqPhoneSetupTimer $U
 }
 
@@ -1207,7 +1322,7 @@ function Update-ChatqPhoneSetupFind {
         Stop-ChatqPhoneSetupFind $U
         $whole = $now -match '^[0-9a-fA-F]{32}$' -or ($now -and -not ([string]$U.KeyBox.Password).Trim())
         if ($whole) { Start-ChatqPhoneSetupFind $U -Force }
-        else { Set-ChatqPhoneSetupNote $U $U.DeviceNote 'The key changed - Find devices looks this one up.' 'dim' }
+        else { Set-ChatqPhoneSetupNote $U $U.DeviceNote 'Key changed - Find devices looks it up.' 'dim' }
         return
     }
     $text = $null
@@ -1233,9 +1348,8 @@ function Update-ChatqPhoneSetupFind {
     Set-ChatqPhoneSetupDevices $U @($r.Devices) $want
     $n = @($r.Devices | Where-Object { $_.Id -notlike 'group.*' }).Count
     $say = if ($n -eq 1) { 'Found 1 device.' } else { "Found $n devices." }
-    $say += if (Get-ChatqPhoneSetupPicked $U) { ' Send test, then Save.' } else { ' Pick where alerts go.' }
+    $say += if (@(Get-ChatqPhoneSetupPicked $U).Count) { ' Send test, then Save.' } else { ' Tick where alerts go.' }
     Set-ChatqPhoneSetupNote $U $U.DeviceNote $say 'ok'
-    if (-not (Get-ChatqPhoneSetupPicked $U)) { $U.DeviceBox.IsDropDownOpen = $U.Win.IsVisible -and $U.Win.IsActive }
     Update-ChatqPhoneSetupDirty $U
 }
 
@@ -1257,44 +1371,59 @@ function Test-ChatqPhoneSetupPaired {
 function Get-ChatqPhoneSetupChanges {
     <#
     What Save hands Set-ChatqNotifyConfig: only what differs from the file,
-    keyed like chatnotify's own switches. @{ Changes; Error; Pair } - an
-    Error (quiet minutes that are not a number) saves nothing. Pair: replies
-    switched on with no phone paired, which is a pairing as well as a
-    setting - Save writes replies on, then starts the pairing in the
-    background (Start-ChatqPhoneSetupJob), never on this thread, since it
-    sends a push.
+    keyed like chatnotify's own switches. @{ Changes; Error; Pair;
+    PairDefault } - an Error (quiet minutes that are not a number) saves
+    nothing. Pair: replies switched on with no phone paired, which is a
+    pairing as well as a setting - Save writes replies on, then starts the
+    pairing in the background (Start-ChatqPhoneSetupJob), never on this
+    thread, since it sends a push. PairDefault: that Pair is only the box's
+    first-setup tick (ReplyFresh), not something the user ticked - Save lets
+    it go quietly where there is no way to the phone yet. Unticking the
+    default is recorded as Reply off, so it does not come back.
     #>
     param($U)
     $c = @{}
     $key = ([string]$U.KeyBox.Password).Trim()
     if ($key) { $c.ApiKey = $key }
-    $d = Get-ChatqPhoneSetupPicked $U
-    if ($d -and -not (Test-ChatqPhoneSetupSameDevice $U $d)) {
-        $c.Device = $d.Id
-        if ($d.Name) { $c.DeviceName = $d.Name }
+    # the ticked devices, as one comma list; their names beside them, for
+    # the list's next opening before a lookup - all or none, so each name
+    # stays with its device
+    $d = @(Get-ChatqPhoneSetupPicked $U)
+    $ids = @($d | ForEach-Object { [string]$_.Id }) -join ','
+    $names = if (@($d | Where-Object { -not $_.Name -or ([string]$_.Name).Contains(',') }).Count) { '' } else { @($d | ForEach-Object { [string]$_.Name }) -join ',' }
+    # none ticked would save nothing while the old device kept getting alerts
+    if (-not $d.Count -and $U.Device) { return @{ Changes = @{}; Error = 'Tick at least one device.'; Pair = $false; PairDefault = $false } }
+    if ($d.Count -and -not (Test-ChatqPhoneSetupSameDevice $U $d)) {
+        $c.Device = $ids
+        # '' forgets the old names rather than leave them on new devices
+        $c.DeviceName = $names
     }
-    elseif ($d -and [string]$d.Id -eq $U.Device -and $d.Name -and $d.Name -ne $U.DeviceName) { $c.DeviceName = $d.Name }
+    elseif ($d.Count -and $ids -eq $U.Device -and $names -and $names -ne $U.DeviceName) { $c.DeviceName = $names }
     $pair = $false
     $on = [bool]$U.ReplyBox.IsChecked
     if ($on -and -not $U.ReplyOn) {
         if (Test-ChatqPhoneSetupPaired $U) { $c.Reply = 'on' } else { $pair = $true }
     }
-    elseif (-not $on -and $U.ReplyOn) { $c.Reply = 'off' }
+    elseif (-not $on -and ($U.ReplyOn -or $U.ReplyFresh)) { $c.Reply = 'off' }
     $ev = @($U.EventsPanel.Children | Where-Object { $_.IsChecked } | ForEach-Object { [string]$_.Tag })
     if (($ev -join ',') -ne $U.EventsWas) {
         # none is refused rather than saved: Set-ChatqNotifyConfig reads an
         # empty list as every event, the opposite of what the boxes say
-        if (-not $ev.Count) { return @{ Changes = @{}; Error = 'Tick at least one event - or leave the Join key out to keep the phone out of it.'; Pair = $false } }
+        if (-not $ev.Count) { return @{ Changes = @{}; Error = 'Tick at least one event.'; Pair = $false; PairDefault = $false } }
         # every one ticked is no filter at all, so events added later go too
         $c.Events = if ($ev.Count -eq @($script:ChatqPhoneEvents).Count) { @('all') } else { [string[]]$ev }
     }
     $qm = 0
     if (-not [int]::TryParse($U.QuietBox.Text.Trim(), [ref]$qm) -or $qm -lt 0 -or $qm -gt 1440) {
-        return @{ Changes = @{}; Error = 'Quiet minutes: a whole number from 0 to 1440.'; Pair = $false }
+        return @{ Changes = @{}; Error = 'Quiet minutes: a whole number from 0 to 1440.'; Pair = $false; PairDefault = $false }
     }
     if ($qm -ne $U.QuietWas) { $c.QuietMinutes = $qm }
+    $present = [bool]$U.PresentBox.IsChecked
+    if ($present -ne [bool]$U.PresentWas) { $c.WhilePresent = $present }
     $live = [bool]$U.LiveBox.IsChecked
     if ($live -ne $U.LiveWas) { $c.LiveAlerts = $live }
+    $tj = [bool]$U.TrustJoinBox.IsChecked
+    if ($tj -ne [bool]$U.TrustWas) { $c.TrustJoin = $tj }
     $permit = [bool]$U.PermitBox.IsChecked
     if ($permit -ne [bool]$U.PermitWas) { $c.Permit = if ($permit) { 'on' } else { 'off' } }
     # Ask: Save takes it out again and runs it in the background, the install
@@ -1310,11 +1439,11 @@ function Get-ChatqPhoneSetupChanges {
     if (($server -and $server -ne $U.ServerWas) -or $token) {
         # a server or token alone would make an ntfy channel with no topic,
         # which then fails on every alert
-        if (-not $topic -and -not $U.HasTopic) { return @{ Changes = @{}; Error = 'ntfy: the topic first - the server and token go with it.'; Pair = $false } }
+        if (-not $topic -and -not $U.HasTopic) { return @{ Changes = @{}; Error = 'ntfy: a server or token needs the topic too.'; Pair = $false; PairDefault = $false } }
         if ($server -and $server -ne $U.ServerWas) {
             # https only: over plain http the alert, its reply link and the
             # token cross the network for anyone on the way to read
-            if ($server -notmatch '^https://[^/\s]') { return @{ Changes = @{}; Error = 'ntfy server: https only, like https://ntfy.sh'; Pair = $false } }
+            if ($server -notmatch '^https://[^/\s]') { return @{ Changes = @{}; Error = 'ntfy server: https only, like https://ntfy.sh'; Pair = $false; PairDefault = $false } }
             $c.NtfyServer = $server
         }
         if ($token) { $c.NtfyToken = $token }
@@ -1325,8 +1454,8 @@ function Get-ChatqPhoneSetupChanges {
     if ($links -ne $U.CommandLinksWas) { $c.CommandLinks = if ($links) { 'on' } else { 'off' } }
     Add-ChatqBoardSetupChanges $U $c
     $xe = Add-ChatqPhoneSetupExtrasChanges $U $c
-    if ($xe) { return @{ Changes = @{}; Error = $xe; Pair = $false } }
-    return @{ Changes = $c; Error = $null; Pair = $pair }
+    if ($xe) { return @{ Changes = @{}; Error = $xe; Pair = $false; PairDefault = $false } }
+    return @{ Changes = $c; Error = $null; Pair = $pair; PairDefault = [bool]($pair -and $U.ReplyFresh) }
 }
 
 function Save-ChatqPhoneSetup {
@@ -1341,7 +1470,9 @@ function Save-ChatqPhoneSetup {
     if ($U.Job) { Set-ChatqPhoneSetupNote $U $U.Status 'wait - a push is still on its way' 'warn'; return $false }
     $r = Get-ChatqPhoneSetupChanges $U
     if ($r.Error) { Set-ChatqPhoneSetupNote $U $U.Status $r.Error 'warn'; return $false }
-    $pair = [bool]($Pair -or $r.Pair)
+    # PowerShell names are not case-sensitive: $pair below would be $Pair
+    $pressed = [bool]$Pair
+    $pair = [bool]($pressed -or $r.Pair)
     # The question hook is not among the keys Set-ChatqNotifyConfig gets here:
     # its install runs several claude plugin commands, so it goes to the
     # background after the rest is saved. With a pairing still to come it
@@ -1351,9 +1482,16 @@ function Save-ChatqPhoneSetup {
     # The pairing alert needs a way to the phone - the one saved, or the one
     # this Save saves, your command given the link among them. Without one,
     # the rest is saved and the box stays ticked, unsaved, with the note
-    # saying what is missing.
+    # saying what is missing. Unless the tick is only the first-setup
+    # default (PairDefault) and Pair phone was not pressed: that stays a
+    # default - no warning, the box stays ticked, the rest saves - since the
+    # user asked for nothing yet.
     $cmdWay = [bool]$U.CommandLinksBox.IsChecked -and ([string]$U.CommandBox.Text).Trim()
     $noWay = $pair -and -not ($U.HasKey -or $U.HasTopic -or ([string]$U.KeyBox.Password).Trim() -or ([string]$U.NtfyTopicBox.Password).Trim() -or $cmdWay)
+    # The question hook still waits: with no phone to reach, there is nothing
+    # to ask.
+    $holdAsk = $false
+    if ($noWay -and $r.PairDefault -and -not $pressed) { $noWay = $false; $pair = $false; $holdAsk = $true }
     if ($noWay) { $pair = $false; $r.Changes.Remove('Reply') }
     # Replies on goes into the file before the pairing starts, not after, so
     # the setting stands whatever becomes of the push - the window closed
@@ -1379,8 +1517,8 @@ function Save-ChatqPhoneSetup {
     # the form read back from the file put the questions box back as it was
     # saved: it stays as ticked until its install ends, or until the next Save
     if ($askWant) { $U.AskBox.IsChecked = ($askWant -eq 'on') }
-    if ($askWant -and ($pair -or $noWay)) {
-        Set-ChatqPhoneSetupNote $U $U.Status 'the question hook goes in on the next Save, once the phone is paired' 'warn'
+    if ($askWant -and ($pair -or $noWay -or $holdAsk)) {
+        Set-ChatqPhoneSetupNote $U $U.Status 'question hook: Save again once the phone is paired' 'warn'
         Update-ChatqPhoneSetupDirty $U
     }
     elseif ($askWant -and -not (Start-ChatqPhoneSetupJob $U 'ask' -Arg $askWant)) {
@@ -1389,7 +1527,7 @@ function Save-ChatqPhoneSetup {
     }
     if ($noWay) {
         $U.ReplyBox.IsChecked = $true
-        Set-ChatqPhoneSetupNote $U $U.PairNote 'Pairing goes to the phone as an alert - the Join key (or an ntfy topic) first.' 'warn'
+        Set-ChatqPhoneSetupNote $U $U.PairNote 'Pairing needs Join or an ntfy topic first.' 'warn'
         Update-ChatqPhoneSetupReplyStatus $U
         Update-ChatqPhoneSetupDirty $U
         return $false
@@ -1402,7 +1540,7 @@ function Save-ChatqPhoneSetup {
         Update-ChatqPhoneSetupDirty $U
         return $false
     }
-    Set-ChatqPhoneSetupNote $U $U.PairNote 'The phone gets it in a moment. Closing this window does not stop it.' 'dim'
+    Set-ChatqPhoneSetupNote $U $U.PairNote 'sending - closing the window does not stop it' 'dim'
     Update-ChatqPhoneSetupReplyStatus $U
     return $true
 }
@@ -1415,10 +1553,10 @@ function Invoke-ChatqPhoneSetupTest {
     if (-not (Save-ChatqPhoneSetup $U -Quiet)) { return }
     if ($U.Job) {
         # the save began the question hook's install: the test waits for it
-        if ($U.Job.Kind -eq 'ask') { Set-ChatqPhoneSetupNote $U $U.TestNote 'saved - send the test again once the question hook is in' 'warn'; return }
+        if ($U.Job.Kind -eq 'ask') { Set-ChatqPhoneSetupNote $U $U.TestNote 'saved - test again once the question hook is in' 'warn'; return }
         # the save switched replies on and so began pairing: that push takes
         # the same way to the phone, so it is the test
-        Set-ChatqPhoneSetupNote $U $U.TestNote 'the pairing alert goes instead - it takes the same way' 'dim'
+        Set-ChatqPhoneSetupNote $U $U.TestNote 'the pairing alert goes instead - same way to the phone' 'dim'
         return
     }
     if (Start-ChatqPhoneSetupJob $U 'test') { Set-ChatqPhoneSetupNote $U $U.TestNote 'sending...' 'dim' }
@@ -1491,9 +1629,9 @@ function Update-ChatqPhoneSetupJob {
         # past a few seconds, the count says it is still going and not stuck
         if ($sec -ge 3) {
             $what = switch ($j.Kind) {
-                'pair' { "still sending - $sec s. Closing this window does not stop it." }
-                'confirm' { "pairing - $sec s. Closing this window does not stop it." }
-                'ask' { "$(if ($j.Arg -eq 'on') { 'installing' } else { 'removing' }) the question hook... $sec s. Closing this window does not stop it." }
+                'pair' { "still sending - $sec s; closing does not stop it" }
+                'confirm' { "pairing - $sec s; closing does not stop it" }
+                'ask' { "$(if ($j.Arg -eq 'on') { 'installing' } else { 'removing' }) the question hook... $sec s; closing does not stop it" }
                 default { "sending... $sec s" }
             }
             Set-ChatqPhoneSetupNote $U $note $what 'dim'
@@ -1577,6 +1715,9 @@ function Complete-ChatqPhoneSetupPair {
     # in config.json for 15 minutes all the same, and "waiting for the
     # phone" would send the user looking for an alert that never came.
     param($U, $Res, [string]$Err)
+    # a pairing already there was replaced the moment the alert went out
+    $replaced = $false
+    try { $replaced = [bool](Get-ChatqReplyConfig $U.Cfg).Paired } catch {}
     $U.Cfg = Get-ChatqConfig
     $was = [bool]$U.ReplyOn
     $now = $false
@@ -1584,11 +1725,17 @@ function Complete-ChatqPhoneSetupPair {
     try { $rc = Get-ChatqReplyConfig $U.Cfg; $now = [bool]$rc.Wanted } catch {}
     if ([bool]$U.ReplyBox.IsChecked -eq $was) { $U.ReplyBox.IsChecked = $now }
     $U.ReplyOn = $now
+    # pairing wrote reply.on, so the replies are chosen now, not a first setup
+    if ($rc) { $U.ReplyFresh = -not $rc.Chosen }
     $ok = [bool]($Res -and $Res.Ok -and -not $Err)
     $U.PairFailed = if ($ok) { $null } else { @{ Until = $(if ($rc) { ConvertTo-ChatqDate $rc.PairUntil } else { $null }) } }
     $lines = if ($Res) { @($Res.Lines | Where-Object { $_ }) } else { @() }
     if ($Err) { $say = "pairing not sent: $Err"; $tone = 'error' }
-    elseif ($ok) { $say = 'sent - open it on the phone and tap Pair, then confirm here the code the phone shows'; $tone = 'ok' }
+    elseif ($ok) {
+        $say = if ($Res.PSObject.Properties['Trusted'] -and $Res.Trusted) { 'sent through Join alone - tap it on the phone, then Pair; that pairs it' } else { 'sent - tap it on the phone, then Pair; confirm its code here' }
+        if ($replaced) { $say += ' (the old pairing no longer works)' }
+        $tone = 'ok'
+    }
     else {
         $say = if ($Res.Error) { "pairing not sent: $($Res.Error)" } else { 'pairing not sent' }
         $tone = 'warn'
@@ -1626,13 +1773,13 @@ function Complete-ChatqPhoneSetupConfirm {
     }
     Update-ChatqPhoneSetupReplyStatus $U
     $label = if ($Res.Label) { [string]$Res.Label } else { 'the phone' }
-    Set-ChatqPhoneSetupNote $U $U.PairNote $script:ChatqPhoneSetupPairHint 'dim'
+    Set-ChatqPhoneSetupNote $U $U.PairNote '' 'dim'
     # paired either way: the push only says so, and a reply works without it
     if ($Res.Sent -eq $false) {
         $lines = @($Res.Lines | Where-Object { $_ })
         Set-ChatqPhoneSetupNote $U $U.Status "paired with $label - the push to say so did not go out$(if ($lines) { " ($($lines -join '; '))" })" 'warn'
     }
-    else { Set-ChatqPhoneSetupNote $U $U.Status "paired with $label - it gets a push to say so" 'ok' }
+    else { Set-ChatqPhoneSetupNote $U $U.Status "paired with $label" 'ok' }
 }
 
 function Update-ChatqPhoneSetupBusy {
@@ -1709,15 +1856,23 @@ function Get-ChatqPhoneSetupReplyText {
     # What Save will do while the box and the file disagree, else the
     # backend's own line (Get-ChatqPhoneStatusText), as chatnotify prints
     # it: "paired - ... - listening until 02:10", "waiting for the phone",
-    # "not paired", or off
+    # "not paired", or off. A ticked box that is not paired says what that
+    # costs - a tap on an alert opens nothing - while a way to the phone
+    # exists (Test-ChatqLinkChannel); without one, Save cannot pair yet.
     param($Cfg, [bool]$Saved, [bool]$Ticked, [bool]$Paired)
     if ($Ticked -and -not $Saved) {
         if ($Paired) { return 'on once saved' }
-        return 'not paired - Save sends the phone a pairing alert'
+        if (Test-ChatqLinkChannel $Cfg) { return 'not paired - taps on alerts open nothing; Save pairs it' }
+        return 'not paired - Save pairs it once Join is set'
     }
     if (-not $Ticked -and $Saved) { return 'off once saved' }
     if (-not $Saved) { return 'off' }
-    try { $t = [string](Get-ChatqPhoneStatusText $Cfg); if ($t) { return $t } } catch {}
+    try {
+        $t = [string](Get-ChatqPhoneStatusText $Cfg)
+        if ($t -eq 'not paired' -and (Test-ChatqLinkChannel $Cfg)) { return 'not paired - taps on alerts open nothing' }
+        if ($t) { return $t }
+    }
+    catch {}
     return 'on'
 }
 
@@ -1755,22 +1910,27 @@ function Update-ChatqPhoneSetupReplyStatus {
     elseif ($failed -and $ticked -eq [bool]$U.ReplyOn) { $t = 'not paired - the pairing alert did not go out'; $tone = 'warn' }
     else {
         $t = Get-ChatqPhoneSetupReplyText $U.Cfg $U.ReplyOn $ticked $paired
-        $tone = if ($ticked -ne [bool]$U.ReplyOn -or -not $U.ReplyOn) { 'dim' } elseif ($paired) { 'ok' } else { 'warn' }
+        $tone = if ($ticked -and -not $paired -and -not $waiting -and (Test-ChatqLinkChannel $U.Cfg)) { 'warn' }
+        elseif ($ticked -ne [bool]$U.ReplyOn -or -not $U.ReplyOn) { 'dim' } elseif ($paired) { 'ok' } else { 'warn' }
     }
     Set-ChatqPhoneSetupNote $U $U.ReplyStatus $t $tone
     if ($U.WaitPair -and $paired) {
         # the moment it pairs: the line above says so in green, the note
         # goes back to what pairing again would do, and the footer says it
         # happened
-        Set-ChatqPhoneSetupNote $U $U.PairNote $script:ChatqPhoneSetupPairHint 'dim'
-        Set-ChatqPhoneSetupNote $U $U.Status 'the phone is paired - it gets a push to say so' 'ok'
+        Set-ChatqPhoneSetupNote $U $U.PairNote '' 'dim'
+        Set-ChatqPhoneSetupNote $U $U.Status 'the phone is paired' 'ok'
     }
     elseif ($U.WaitPair -and -not $waiting -and -not $U.Job) {
         # the 15 minutes ran out with nothing confirmed: "sent - tap Pair"
         # would be stale advice
-        Set-ChatqPhoneSetupNote $U $U.PairNote $script:ChatqPhoneSetupPairHint 'dim'
+        Set-ChatqPhoneSetupNote $U $U.PairNote '' 'dim'
     }
-    Set-ChatqPhoneSetupCandidates $U $(if ($waiting -or $confirming) { @(Get-ChatqPhoneSetupCandidates $U) } else { @() })
+    # a trusted pairing (reply.trustJoin) shows no rows: an answer is there
+    # only for a moment before the watcher pairs it, and a Confirm button
+    # would invite a code check
+    $trusted = [bool]($rc -and $rc.PairTrusted)
+    Set-ChatqPhoneSetupCandidates $U $(if (($waiting -or $confirming) -and -not $trusted) { @(Get-ChatqPhoneSetupCandidates $U) } else { @() })
     $U.WaitPair = $waiting -and -not $U.Closing
     if ($U.WaitPair) { Start-ChatqPhoneSetupTimer $U }
 }

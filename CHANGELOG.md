@@ -1,5 +1,192 @@
 # Changelog
 
+## 1.3.10 — An open hover card no longer reads its chat again and again
+
+- **Pairing through Join alone can skip the code.** Off by default:
+  `chatnotify -TrustJoin on` (config `reply.trustJoin`, or the setup
+  window's **Pair at once when only Join carries the pairing alert**).
+  When the pairing alert's link went through Join and nothing else - no
+  ntfy topic, no command given the link - the first answer is paired at
+  once ([Confirm-ChatqTrustedPairing](src/phone.ps1), through the same
+  confirm as a typed code) and the phone's page no longer asks to compare
+  a code. What it trades: Join's servers, and whoever can read what they
+  log, are trusted with control of the PC while the pairing is open, and
+  the first phone to answer wins. With any other channel the code flow is
+  unchanged. A reply page from your own copy (`-ReplyPage`) still shows the
+  code until updated. See [Pairing](README.md#pairing).
+- **A card left open reads a chat at rest once.** The panel asks for an
+  open card again every 2 seconds, and each time the host read the
+  chat's transcript again: 8 to 15 ms for a 1 to 30 MB transcript, every
+  2 seconds while the card was open, and once for each row the pointer
+  passed over. The host now keeps its last 16 reads, each tied to its
+  file's length and write time, and reads again only once the chat has
+  written something (card::tail::TailCache).
+  A kept read is served in under 0.1 ms. A working chat's card moves on
+  as before.
+- **Panel view's buttons no longer go under the panel.** The tooltips
+  were owned by the panel's window, and Windows lifted the panel to just
+  under each tip it showed: over the bar, so a button rested on long
+  enough for its tip (0.4 s) vanished, and the click went to the panel
+  instead. The bar came back at the next restack, up to 5 s on. The
+  tip's window now has no owner, so a tip leaves the windows where they
+  stand (Tip::new). The same lift put
+  the panel over an open menu ("menu under panel: stacked again" in the
+  log).
+- **Character view's buttons stay put for the click.** The bar stands on
+  the top of the character's art, and each face's art has its own top: a
+  face change while the pointer was on the bar - the poke after resting
+  on the character, a line said (a reload ask's sad face), a chat done -
+  moved the bar from under the pointer, which then hid it or sent the
+  click to the character. The bar now holds where it came up until the
+  pointer leaves it and the character, then stands on the new face
+  (App::hud_bar_check,
+  App::hud_bar_target). While held, a
+  taller face can show under the bar.
+- **`phoneWhilePresent` is a setting now.** It was a line to type into
+  `config.json`. The setup window has **Send even while I use this PC**
+  under the quiet minutes, and `chatnotify -WhilePresent on|off` does the
+  same ([Set-ChatqNotifyConfig](src/phone.ps1), `WhilePresent`). Off takes
+  the key out of the file: absent is off.
+- **`chatnotify` takes Join's push URL pasted bare.** PowerShell read
+  the URL's first `&` as "run in the background": `chatnotify` got only
+  the part before it, as a background job, and the `deviceId=...` after
+  it failed as a command of its own. Enter now puts such a URL in
+  quotes before the line runs
+  ([Get-ChatQuotedUrlLine](src/discoverability.ps1)). This needs chatq's
+  Enter key: a shell with `$ChatNoKeyBindings` set, or with no
+  PSReadLine, still needs the quotes.
+- **Join alerts go to up to 5 devices at once.** `-Device` took one
+  device, or a whole group. It now takes a list too: `chatnotify -Device
+  <id1>, <id2>`. Join gets the ids as `deviceIds` and the names as
+  `deviceNames` ([Get-ChatqJoinUrl](src/alerts.ps1)). A sixth device, or a
+  group in a list, is refused and nothing is saved. A group reaches all
+  its devices already. The setup window's device dropdown is now a list
+  with a tick box per device and group. Untick a device to stop its
+  alerts; Save with none ticked is refused, since the old device would
+  go on getting them ([Update-ChatqPhoneSetupDeviceTick](src/phone-setup.ps1)).
+- **The phone alerts window comes back when asked again.** Once
+  minimized, a second `chatnotify -Setup` or tray click only noted
+  "already open" in data/logs/phone-setup.log, and nothing showed. The
+  open window is now restored ([Restore-ChatqPhoneSetupWindow](src/phone-setup.ps1)).
+  The tray restores it directly, with no PowerShell started first,
+  so it comes back without the second's wait
+  (console::os_phone).
+- **The overlay no longer starts a checkout's own cargo build.** A
+  checkout with no `bin/<version>` ran
+  `native/overlay/target/.../chatq-overlay.exe` when its `--version`
+  matched, which cost a process start to ask and could run a build
+  left from another change. It runs only the exe staged at
+  `bin/<version>/`; `powershell -File native\stage.ps1` builds both exes
+  and stages them, and that is the command `overlay.log`, `chatoverlay`
+  and `chatinstall` name when there is none
+  ([Find-ChatOverlayPanelExe](src/overlay.ps1),
+  [Get-ChatOverlayPanelMissing](src/overlay.ps1)). A profile that loads a
+  git clone runs `stage.ps1` again after each version bump.
+- **`chat` and `chatinstall` say which build runs.** After a Try or
+  Package deploy the tool folder holds `data/build.json`, and the `chat`
+  header, the cheat sheet's footer and `chatinstall`'s version line end
+  with `(working tree 4f90e4a + 3 changed, 28 Nov 14:04)` or
+  `(commit 4f90e4a)`. Nothing is added for a build with no stamp, or one
+  at another version ([Get-ChatBuildStamp](src/discoverability.ps1)).
+- **The developer tasks are Try, Package, PackageCM, Publish and Clean.**
+  Status bar buttons, coloured by what they build from. **Try** (orange)
+  packs the working tree, uncommitted work included, and installs it on
+  this PC only; **Package** (blue) packs HEAD in a clean worktree,
+  leaves the Marketplace VSIX in `dist/` and installs that same file
+  here; **PackageCM** packs the Chat Manager VSIX from HEAD and installs
+  nothing; **Publish** (teal) checks the VSIX's build stamp (a clean
+  tree, the commit that made the version), waits for the Marketplace
+  upload by hand - or skips it when that fails - then tags and pushes
+  `v<version>` and makes the public repo's release; **Clean** (grey)
+  clears what the builds left, keeping the versions in use. They replace
+  Overlay, Install, Install copy and Sync public
+  (tools/pack.ps1,
+  tools/install-local.ps1,
+  tools/publish.ps1,
+  tools/clean.ps1). Every VSIX now carries
+  `extension/payload/build.json`, written by
+  extension/build.js: the version, the commit,
+  whether the tree was dirty and how many files changed, and when.
+  tools/sync-public.ps1 takes `-Ref` (an
+  older commit's release) and `-Vsix`, and refuses a VSIX whose stamp is
+  dirty or not at that commit. Package and PackageCM run HEAD's own
+  `extension/build.js` and `tools/make-chat-manager.js`, so they work
+  only once this change is committed: before, Package stops at "holds no
+  extension/payload/build.json" and PackageCM at "wrote no
+  chat-manager.vsix". For the same reason Publish starts with the first
+  version committed after the stamp: 1.3.5, 1.3.7 and 1.3.8 were never
+  tagged and cannot get a stamped VSIX, so they have no release through
+  it.
+- **The console still loads every part of the tool.** A lighter load was
+  on the list of future work. Measured, the console reaches 26 of the
+  tool's 27 parts, and leaving out the last one saved 14 ms and 0.4 MB,
+  less than one start differs from the next. So it was not done.
+- **Pairing is part of setup.** A PC could have Join set up and never be
+  paired for replies: its alerts then carried no reply link, and a tap
+  opened nothing. Now a first setup ticks **Reply from the phone** in the
+  window, so Save sends the pairing alert right after Join; untick it and
+  Save records off, and it stays off. A config that already says replies
+  are off stays off. `chatnotify -ApiKey`, `-Ntfy` and `-CommandLinks on`
+  on a PC with no phone paired ask `pair the phone now, so a tap on an
+  alert can answer it? (y/n)` in a console, and on `y` run the pairing as
+  `-Pair` does, its alert standing in for the test push; in a shell that
+  cannot ask they print one line saying how. `chatnotify`, `-Test` and the
+  window's replies line say `taps on alerts open nothing until the phone
+  is paired` while that is so ([Get-ChatqPairHint](src/phone.ps1),
+  [Save-ChatqPhoneSetup](src/phone-setup.ps1)). Pairing's checks are as
+  they were: the tap on the phone, the page's **Pair**, the six-digit
+  code. Nothing pairs without a typed `y`, a ticked box or `-Pair`.
+- **The setup window says less.** Every resting hint line - the intro, the
+  device and test notes, the replies, whole-answer, board, listen,
+  events, quiet, live, usage, reset, toast, ntfy and command hints - is
+  gone or shortened, and the detail sits in the control's tooltip. Every
+  control and behaviour stays. The window is about a quarter shorter, a
+  note that has nothing to say takes no room
+  ([Set-ChatqPhoneSetupNote](src/phone-setup.ps1)), and the errors say
+  what went wrong in fewer words.
+- **A usage heads-up that fails waits 5 minutes before it is tried
+  again.** A soon alert whose step could not run recorded nothing, so
+  the next pass ran it again, about 0.4 s and 100 MB each time, until
+  the reset. A failed try is now kept, as the held summary's is, and
+  holds the due heads-ups for 5 minutes, in the PowerShell watcher
+  ([Send-ChatqUsageSoon](src/phone-extras.ps1)) and in chatqd
+  (gates::usage_soon). A
+  `handoff.json` an older chatqd left is not read: one cold start.
+- **A job is saved to the file it was read from.** A `-Now` wake wrote
+  a duplicated id's copy over its twin's file, and a job in a file not
+  named `<id>.json` had its deferral or end written to a file that was
+  not there, so it could be picked again each pass. The watchers now
+  write to the job's own file and pass over an id that two files hold
+  ([Save-ChatqJob](src/queue.ps1),
+  jobs::reread). So do the
+  commands: `chatqrm`, the console's Remove and its mode and model chips
+  edit and remove the job's own file, with no stray `<id>.json` left, and
+  refuse an id two files hold ([Remove-ChatqJob](src/commands.ps1),
+  [Set-ChatqJobRunAs](src/commands.ps1),
+  [Get-ChatqJobsById](src/queue.ps1)).
+- **The cut-off look reads a UTF-16 title file and main.log.** A file
+  with a UTF-16 or UTF-32 byte-order mark read as noise in the Rust host,
+  so its title or the crash cause was lost. It is read by its mark now,
+  as PowerShell's StreamReader does
+  (tail::wide_bom_text).
+- **A clock set back or forward no longer moves the cut-off look's
+  minute.** The host counts it, and the 2 s wait for VS Code's log, on
+  the monotonic clock (Pass::mono_ms,
+  Cadence::step).
+- **The built-in skin's poke has no click wording.** A click on the
+  character opens the dialog hub, so the `AFTER 3 QUICK CLICKS` extra and
+  the click cooldown were text nothing said
+  (make_default.py, and
+  [docs/skin-pack.md](docs/skin-pack.md)). The engine's branch for that
+  extra is gone too (Engine::pick_line).
+  Packs that still carry it load as before and the extra is not read;
+  pack authors can drop it.
+- **Checked, and nothing to change:** a whole-number timestamp in a
+  transcript is no time to the cut-off look, in PowerShell as in Rust,
+  now pinned by five vector cases; and a Recent line's hint on a panel
+  flush to the screen's left edge is not cut in the Rust panel (the WPF
+  one cut it), now pinned by a test (Chip::place).
+
 ## 1.3.9 — One phone answers several PCs
 
 - **One phone answers several PCs.** Pairing a second PC overwrote the
@@ -2537,7 +2724,6 @@ S6b of the native collector's plan.
   the clear stays listed, and the new session appears once you type a
   real prompt in it. A session with a custom or AI title still lists.
   The Rust collector and the PowerShell host agree on it.
-
 
 ## 0.11.41 — The HUD's bar is one strip, usage is bulging arcs, the HUD moves, a click on a gauge asks
 

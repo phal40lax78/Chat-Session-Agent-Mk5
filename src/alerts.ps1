@@ -98,13 +98,24 @@ function Get-ChatqJoinUrl {
         [string]$Url, [string]$NotificationId, [string]$Icon, [switch]$DismissOnTouch,
         [string]$Say, [string]$Language)
     $base = 'https://joinjoaomgcd.appspot.com/_ah/api/messaging/v1/sendPush?'
-    $dev = if ($Device -match '^[0-9a-fA-F]{32}$' -or $Device -match '^group\.') { 'deviceId' } else { 'deviceNames' }
+    # -Device is one target or a comma list of them (up to 5, held to that
+    # by Set-ChatqNotifyConfig): ids and groups go as deviceId - deviceIds
+    # for more than one - and names as deviceNames, both comma lists to Join
+    $parts = @(([string]$Device -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $ids = @($parts | Where-Object { $_ -match '^[0-9a-fA-F]{32}$' -or $_ -match '^group\.' })
+    $names = @($parts | Where-Object { $_ -notin $ids })
+    $to = [ordered]@{}
+    if ($ids.Count -eq 1) { $to['deviceId'] = $ids[0] } elseif ($ids.Count) { $to['deviceIds'] = $ids -join ',' }
+    if ($names.Count) { $to['deviceNames'] = $names -join ',' }
     $t = [string]$Text
     $link = $Url
     $spoken = [string]$Say
     while ($true) {
-        $q = [ordered]@{ apikey = $Key; $dev = $Device; title = $Title; text = $t; priority = $Priority; group = 'chatq' }
-        if ($spoken) { $q.Insert(4, 'say', $spoken); if ($Language) { $q.Insert(5, 'language', $Language) } }
+        $q = [ordered]@{ apikey = $Key }
+        foreach ($k in $to.Keys) { $q[$k] = $to[$k] }
+        $q['title'] = $Title; $q['text'] = $t; $q['priority'] = $Priority; $q['group'] = 'chatq'
+        $at = @($q.Keys).IndexOf('text') + 1
+        if ($spoken) { $q.Insert($at, 'say', $spoken); if ($Language) { $q.Insert($at + 1, 'language', $Language) } }
         if ($link) { $q['url'] = $link }
         if ($Icon) { $q['icon'] = $Icon }
         if ($NotificationId) { $q['notificationId'] = $NotificationId }
@@ -226,6 +237,7 @@ function Send-ChatqAlert {
     $title = $look.Title
     $script:ChatqAlertReport = [System.Collections.Generic.List[string]]::new()
     $script:ChatqLastAlertAid = $null
+    $script:ChatqLastPairVia = @()
     try {
         New-ChatqDir $script:ChatqLogDir
         $line = "{0}`t{1}`t{2}" -f (Get-Date).ToString('o'), $Event, ($Text -replace '\s+', ' ')
@@ -316,6 +328,8 @@ function Send-ChatqAlert {
             if (-not $sent -and -not $script:ChatqLastAlertError) { $script:ChatqLastAlertError = 'ntfy: not https - the pairing link cannot go that way' }
             continue
         }
+        # tried, not only sent: a send that timed out may still have published
+        if ($PairLink) { $script:ChatqLastPairVia += $ch }
         $err = if ($ch -eq 'join') { Send-ChatqJoin $cfg $title $phoneText $Priority -Reply $reply -Job $Job -Quick:$Quick -Event $Event -NoSay:$quietIn -Tag $Tag }
         elseif ($ch -eq 'command') {
             # CHATQ_TEXT the toast's words, as on every other run of it; a

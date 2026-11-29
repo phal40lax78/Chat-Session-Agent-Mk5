@@ -166,115 +166,47 @@ function Get-ChatOverlayPanelExe {
     under bin/<version>/x86_64-pc-windows-msvc/, as the VSIX puts it there
     and as chatqd is looked for (Get-ChatqNativePath) - the version the
     script on disk says, so a restart onto new code starts the new code's
-    exe. A git checkout's own build (Get-ChatOverlayPanelBuild) comes first
-    while its --version is that version and it is newer than the staged
-    one: the Overlay task builds it there, so a working-tree build never
-    sits in bin/ looking like the release. '' off Windows, or where
-    neither is there - Start-ChatOverlayProcess says so (Get-ChatOverlayPanelMissing).
+    exe. Only that one: a checkout's own cargo build is never started, so a
+    working-tree build cannot sit unstaged looking like the release -
+    powershell -File native\stage.ps1 builds and stages it. '' off Windows,
+    or where it is not there - Start-ChatOverlayProcess says so
+    (Get-ChatOverlayPanelMissing).
     #>
     if (-not $script:ChatqIsWindows -or -not $script:ChatRoot) { return '' }
     return (Find-ChatOverlayPanelExe $script:ChatRoot (Get-ChatOverlayPanelVersion))
 }
 
 function Find-ChatOverlayPanelExe {
-    # the panel's exe for -Version under -Root: the checkout's build
-    # while it says -Version and is newer than the one staged in bin/
-    # (the Overlay task builds the working tree there and stages nothing,
-    # so bin/ holds only what native/stage.ps1 staged), else the staged
-    # one, else ''. A start (Get-ChatOverlayPanelExe) and a restart onto
-    # new code (the Rust host's, through Start-ChatOverlayProcess) both
-    # ask here, so they agree.
+    # the panel's exe for -Version under -Root: the one staged in bin/, else
+    # ''. A start (Get-ChatOverlayPanelExe) and a restart onto new code (the
+    # Rust host's, through Start-ChatOverlayProcess) both ask here, so they
+    # agree.
     param([string]$Root, [string]$Version)
     $exe = [System.IO.Path]::Combine($Root, 'bin', $Version, 'x86_64-pc-windows-msvc', 'chatq-overlay.exe')
-    $build = Get-ChatOverlayPanelBuild $Root
-    $staged = [System.IO.File]::Exists($exe)
-    $newer = [System.IO.File]::Exists($build) -and (-not $staged -or [System.IO.File]::GetLastWriteTimeUtc($build) -gt [System.IO.File]::GetLastWriteTimeUtc($exe))
-    if ($newer -and (Get-ChatOverlayBuildVersion $build) -ceq $Version) { return $build }
-    if ($staged) { return $exe }
+    if ([System.IO.File]::Exists($exe)) { return $exe }
     return ''
-}
-
-function Get-ChatOverlayPanelBuild {
-    # where a git checkout's release build of the panel lands: cargo's own
-    # target folder for native/overlay, its workspace, built from the
-    # repo's root as TESTING.md S60 builds it but with no --target-dir
-    param([string]$Root = $script:ChatRoot)
-    return [System.IO.Path]::Combine([string]$Root, 'native', 'overlay', 'target', 'x86_64-pc-windows-msvc', 'release', 'chatq-overlay.exe')
-}
-
-function Get-ChatOverlayBuildVersion {
-    <#
-    The version chatq-overlay.exe at -Exe says it is, asked as
-    extension/build.js asks before it stages one: its one line,
-    chatq-overlay <version>. '' for no exe, any other line, or none in
-    10 s. Kept for the process by the exe's path, size and time written:
-    every start and restart looks (Get-ChatOverlayPanelExe), and a rebuild
-    in place is a new size or time, so asked again. One that did not end
-    in time, or would not start, is kept for a minute only: an antivirus'
-    first look at a new exe is slow or blocks it, and the linker may hold
-    it still, but a hung one must not stall every look by 10 s - the
-    restart onto new code asks too (Start-ChatOverlayProcess), so a hung
-    build holds that up by 10 s at most once a minute.
-    #>
-    param([string]$Exe)
-    try { $fi = [System.IO.FileInfo]::new($Exe) } catch { return '' }
-    if (-not $fi.Exists) { return '' }
-    $key = "$($fi.FullName)|$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)"
-    if (-not $script:ChatOverlayBuildVersions) { $script:ChatOverlayBuildVersions = @{} }
-    $was = $script:ChatOverlayBuildVersions[$key]
-    if ($was -and [datetime]::UtcNow.Ticks -lt $was.Until) { return $was.V }
-    $said = ''
-    $done = $true
-    $p = $null
-    try {
-        if ($script:ChatOverlayBuildVersionSeam) {
-            # tests: no real exe; $null stands for none in time
-            $r = & $script:ChatOverlayBuildVersionSeam $fi.FullName
-            if ($null -eq $r) { $done = $false } else { $said = [string]$r }
-        }
-        else {
-            $si = [System.Diagnostics.ProcessStartInfo]::new($fi.FullName, '--version')
-            $si.UseShellExecute = $false
-            $si.RedirectStandardOutput = $true
-            $si.CreateNoWindow = $true
-            $p = [System.Diagnostics.Process]::Start($si)
-            $out = $p.StandardOutput.ReadToEndAsync()
-            $done = $p.WaitForExit(10000)
-            if ($done) { $said = [string]$out.Result } else { try { $p.Kill() } catch {} }
-        }
-    }
-    catch { $done = $false }
-    finally { if ($p) { $p.Dispose() } }
-    $v = if ($said.Trim() -match '^chatq-overlay (\d+\.\d+\.\d+)$') { $Matches[1] } else { '' }
-    $until = if ($done) { [datetime]::MaxValue.Ticks } else { [datetime]::UtcNow.AddMinutes(1).Ticks }
-    $script:ChatOverlayBuildVersions[$key] = [pscustomobject]@{ V = $v; Until = $until }
-    return $v
 }
 
 function Get-ChatOverlayPanelMissing {
     <#
     Why there is no overlay for -Version, and what to do: @{ Log; Fix }.
     overlay.log's line, with the paths and what is there instead - other
-    versions' exes under bin/, the checkout's build
-    (Get-ChatOverlayPanelBuild) at another version, a bump nothing staged or
-    rebuilt for - and the what-to-do alone, for the shell: in a git checkout
-    the cargo build, else the VS Code extension or the exe's path, which is
-    all a zip install can do (DEFERRED.md "The panel exe for install.ps1").
+    versions' exes under bin/, a bump nothing staged for - and the
+    what-to-do alone, for the shell: in a git checkout native\stage.ps1,
+    which builds and stages it, else the VS Code extension or the exe's
+    path, which is all a zip install can do (DEFERRED.md "The panel exe for
+    install.ps1").
     #>
     param([string]$Version)
     $leaf = 'x86_64-pc-windows-msvc\chatq-overlay.exe'
     $bin = Join-Path ([string]$script:ChatRoot) 'bin'
     $want = Join-Path (Join-Path $bin $Version) $leaf
     $others = @(Get-ChildItem -LiteralPath $bin -Directory -EA SilentlyContinue | Where-Object { $_.Name -cne $Version -and [System.IO.File]::Exists((Join-Path $_.FullName $leaf)) } | ForEach-Object { $_.Name })
-    $build = Get-ChatOverlayPanelBuild
-    $hasBuild = [System.IO.File]::Exists($build)
-    $built = if ($hasBuild) { Get-ChatOverlayBuildVersion $build } else { '' }
-    $cmd = 'cargo build --release --manifest-path native/overlay/Cargo.toml --config native/.cargo/config.toml --target x86_64-pc-windows-msvc'
+    $cmd = 'powershell -File native\stage.ps1'
     $repo = [System.IO.File]::Exists([System.IO.Path]::Combine([string]$script:ChatRoot, 'native', 'overlay', 'Cargo.toml'))
     $had = @()
     if ($others.Count) { $had += "bin has $($others -join ', ')" }
-    if ($hasBuild) { $had += "$build is $(if ($built) { $built } else { 'no version it says' })" }
-    $fix = if ($repo) { "build it from $($script:ChatRoot): $cmd" } else { "install the VS Code extension, or put chatq-overlay.exe at $want" }
+    $fix = if ($repo) { "build and stage it from $($script:ChatRoot): $cmd" } else { "install the VS Code extension, or put chatq-overlay.exe at $want" }
     return [pscustomobject]@{
         Log = "no overlay for $Version - $want is not there$(if ($had.Count) { " and $($had -join '; ')" }) - $fix"
         Fix = $fix
@@ -508,10 +440,9 @@ function chatoverlay {
     0.10.11 to 0.11.10, still works. On Windows it is chatq-overlay.exe, the
     Rust host and its panel in one process, which the VS Code extension puts
     under bin/<version>/x86_64-pc-windows-msvc/ beside the script; a git
-    checkout with none there uses its own build, native\overlay\target\x86_64-pc-windows-msvc\release,
-    while that says this version. With neither (a zip install; a checkout
-    not rebuilt since a bump) there is no overlay, and overlay.log says what
-    to do. overlay.host and overlay.panel ps in config.json are ignored there.
+    checkout builds and stages it with powershell -File native\stage.ps1.
+    With none there (a zip install; a checkout not staged since a bump)
+    there is no overlay, and overlay.log says what to do. overlay.host and overlay.panel ps in config.json are ignored there.
     .PARAMETER Stop
     Close it.
     .PARAMETER Unlock

@@ -681,16 +681,15 @@ Four pieces, each pure where it can be and tested with vectors in
    (a 1.5 s rest on the character with no bar, chip, card or menu over it
    there, 15 s apart at most and forced past the gates (0.11.35: a hover
    always gets a line, unless muted or a P1 or host's said is on show;
-   0.12: a click opens the dialog hub instead, so the `extra` labelled
-   `AFTER 3` and the click cooldowns are no longer used by the engine),
+   0.12: a click opens the dialog hub instead and says no poke line),
    `drag` (the panel moved), `morning` (the first look of a day
    from 08:00; past noon no line saying morning; its `{count}`
    the chats neither at work nor waiting), `late` (past
    23:30 with input in the last minute, once a night), `back` (input after 2 hours away with nothing at work) and
    `unmask` (0.11.11: Panel view switched to Character view, said
    in the skin that comes back, its `{minutes}` and `{count}` the minutes
-   Panel view was on, at least 1; forced past the gates as three quick
-   pokes are, but muted and 4 a day; the built-in skin's is `Out of
+   Panel view was on, at least 1; forced past the gates as a poke is,
+   but muted and 4 a day; the built-in skin's is `Out of
    Panel view after {minutes} min.`; App.disguise)
    are the panel's own; a poke, a drag, a return and an unmask skip the
    45 s gap.

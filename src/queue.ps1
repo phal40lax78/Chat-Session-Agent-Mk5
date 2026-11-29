@@ -63,6 +63,7 @@ $script:ChatqAwakeProc = $null
 $script:ChatqLastAlertError = $null
 $script:ChatqForeground = $false
 $script:ChatqAlertReport = $null   # what each channel did with the last alert
+$script:ChatqLastPairVia = @()     # the channels the last pairing push's link was tried on
 $script:ChatqAlertJob = $null      # "#n" of the job an alert is about, for the hook
 # seams the tests set: no real toast, no real network, no real idle clock
 $script:ChatqToastSeam = $null
@@ -1166,6 +1167,13 @@ function Get-ChatqStamp {
     (Get-Date).ToUniversalTime().ToString('o')
 }
 
+# The file each job object was read from, kept beside the job and not in it:
+# a property on it would be written into the JSON. Weak, so a job let go is
+# forgotten. Save-ChatqJob writes a job back there, not to <id>.json: a job
+# in a file named otherwise, or sharing its id with a twin, would land in the
+# wrong file.
+$script:ChatqJobFile = New-Object 'System.Runtime.CompilerServices.ConditionalWeakTable[object,object]'
+
 function Get-ChatqJobs {
     # Every file read and parsed each call, each job a new object: of some
     # 40 callers many change what they get, so a cache of parsed jobs would
@@ -1175,7 +1183,7 @@ function Get-ChatqJobs {
     if (-not (Test-Path -LiteralPath $script:ChatqQueueDir)) { return @() }
     $jobs = foreach ($f in @(Get-ChildItem -LiteralPath $script:ChatqQueueDir -Filter *.json -File -EA SilentlyContinue)) {
         $j = Read-ChatqJson $f.FullName
-        if ($j -and $j.id) { $j }
+        if ($j -and $j.id) { $script:ChatqJobFile.Add($j, $f.FullName); $j }
     }
     # The one queue order, which the watcher, the "sends" column, the list and
     # the board all walk: jobs put first (the latest -First ahead), then the
@@ -1196,12 +1204,31 @@ function Get-ChatqJobs {
         @{ Expression = { [int]$_.seq } })
 }
 
+function Get-ChatqJobPath {
+    # the file the job was read from; a job made here, or copied, has none
+    # yet and gets <id>.json
+    param($Job)
+    $path = $null
+    $null = $script:ChatqJobFile.TryGetValue($Job, [ref]$path)
+    if ($path) { return [string]$path }
+    return (Join-Path $script:ChatqQueueDir "$($Job.id).json")
+}
+
+function Get-ChatqJobsById {
+    # Every job holding this id, read now, each with its file recorded: one
+    # is the job; none, it is gone; more, a file was copied by hand and the
+    # id finds no one job (Test-ChatqJobFound) - the commands that edit or
+    # remove one by id refuse then, as the watcher leaves it queued.
+    param([string]$Id)
+    return @(Get-ChatqJobs | Where-Object { [string]$_.id -eq $Id })
+}
+
 function Save-ChatqJob {
     # -Existing: only over its file, never making it again - for a copy
     # read before seconds of checks, whose job may have been removed
     # meanwhile. Returns whether it saved, then only.
     param($Job, [switch]$Existing)
-    $path = Join-Path $script:ChatqQueueDir "$($Job.id).json"
+    $path = Get-ChatqJobPath $Job
     if ($Existing) { return (Update-ChatqText $path ($Job | ConvertTo-Json -Depth 8)) }
     Save-ChatqJson $path $Job
 }

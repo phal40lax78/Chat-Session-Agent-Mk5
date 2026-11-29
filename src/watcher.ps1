@@ -1400,9 +1400,12 @@ function Invoke-ChatqWatchLoop {
                     if ($what -eq 'now' -and $fresh) {
                         Send-ChatqWake 'seen'
                         $W.blocked = @{}; $W.lastAllowed = @{}; $W.outage = @{}
-                        foreach ($j in @(Get-ChatqJobs | Where-Object { $_.state -eq 'queued' })) {
+                        $wakeAll = @(Get-ChatqJobs)
+                        foreach ($j in @($wakeAll | Where-Object { $_.state -eq 'queued' })) {
                             $W.scannedAt[(Get-ChatqLane $j)] = Get-Date
-                            if ($j.deferUntil) { Set-ChatqProp $j 'deferUntil' $null; $null = Save-ChatqJob $j -Existing }
+                            # a job its own id does not find is left as it is, as
+                            # the pass below leaves it: its twin's file is not its own
+                            if ($j.deferUntil -and (Test-ChatqJobFound $j $wakeAll)) { Set-ChatqProp $j 'deferUntil' $null; $null = Save-ChatqJob $j -Existing }
                         }
                         Write-ChatqWatchLog 'woken: -Now'
                     }
@@ -2141,7 +2144,7 @@ $script:ChatqStepFields = @{
 # one date
 $script:ChatqStepCaches = [ordered]@{
     ChatqReplyHandled = 'bool'; ChatqReplySeen = 'bool'; ChatqAskSent = 'entry'; ChatqReplyJunkLog = 'entry'; ChatqUsageSent = 'bool'
-    ChatqReplyPolledAt = 'date'; ChatqReplyErrAt = 'date'; ChatqReplyBadIdAt = 'date'; ChatqReplySavedAt = 'date'; ChatqSummaryTriedAt = 'date'
+    ChatqReplyPolledAt = 'date'; ChatqReplyErrAt = 'date'; ChatqReplyBadIdAt = 'date'; ChatqReplySavedAt = 'date'; ChatqSummaryTriedAt = 'date'; ChatqSoonTriedAt = 'date'
 }
 # The process-lifetime caches and throttles nothing native reads, carried
 # from step to step in carry.clixml with $W.CutCache, as the PowerShell

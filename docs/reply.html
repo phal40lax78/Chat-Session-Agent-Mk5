@@ -887,7 +887,7 @@ var ChatqPage = (function () {
             if (!server || !topicOk(q.t) || !idOk(q.a) || !n || n.length < 256 || n.length > 512 || !x || x.length < 1 || x.length > 8) {
                 return { ok: false, why: 'bad' };
             }
-            return { ok: true, mode: 'pair', f: { server: server, topic: q.t, pid: q.a, n: q.n, e: q.x, host: clean(q.h, HOST_MAX) } };
+            return { ok: true, mode: 'pair', f: { server: server, topic: q.t, pid: q.a, n: q.n, e: q.x, host: clean(q.h, HOST_MAX), trust: q.j === '1' } };
         }
         if (q.m !== undefined) return { ok: false, why: 'version' };
         if (!idOk(q.a)) return { ok: false, why: 'bad' };
@@ -1239,7 +1239,9 @@ var ChatqPage = (function () {
             var stays = (ctx.list || []).map(function (p) { return onPc(p.host); }).join(', ');
             return {
                 mark: 'pair', head: 'Pair this phone with ' + onPc(pf.host) + (kind === 'add' ? ' too' : ''),
-                body: 'This phone makes a key of its own and hands it, sealed, to that PC. Once you confirm there the code this phone then shows, you can answer its chatq alerts from here.',
+                body: 'This phone makes a key of its own and hands it, sealed, to that PC. ' + (pf.trust ?
+                    'That PC pairs the first phone to answer this alert by itself; no code to compare.' :
+                    'Once you confirm there the code this phone then shows, you can answer its chatq alerts from here.'),
                 warn: kind === 'replace' ? 'Only continue if you just pressed Pair phone on your PC. Replies from this phone would go to ' + whereTo(pf) +
                     ', and the pairing with ' + onPc(phone.host) + ' ends here: its alerts stop working on this phone.' +
                     (ctx.single ? ' This browser keeps only one pairing.' : '') :
@@ -1261,10 +1263,22 @@ var ChatqPage = (function () {
                 fine: 'Nothing to confirm on the PC? The pairing alert may have run out - run ' + PAIR_CMD + ' there again.'
             };
         }
+        // the PC said (j=1) it pairs the first answer by itself, so there is
+        // no code to compare; the code stays, small, in case it asks anyway.
+        // The page cannot know when the PC paired: its "paired" push tells
+        if (kind === 'pairedJoin') {
+            return {
+                mark: 'ok', kicker: onPc(pf.host), head: 'Sent - ' + onPc(pf.host) + ' pairs it by itself',
+                body: 'A "paired" alert comes to this phone once it has. Then tap any chatq alert to answer it.',
+                after: 'If the PC asks for a code after all: ' + codeText(phone.code),
+                warn: readable
+            };
+        }
         if (kind === 'same') {
             return {
-                mark: 'ok', kicker: onPc(phone.host), head: 'This pairing alert is already used', big: codeText(phone.code),
-                body: 'If the PC has not confirmed this phone yet, confirm this code there. Then tap a chatq alert to answer it.',
+                mark: 'ok', kicker: onPc(phone.host), head: 'This pairing alert is already used', big: pf.trust ? undefined : codeText(phone.code),
+                body: pf.trust ? 'If the PC has not paired this phone by itself yet, give it a moment: a "paired" alert comes once it has. Then tap a chatq alert to answer it.' : 'If the PC has not confirmed this phone yet, confirm this code there. Then tap a chatq alert to answer it.',
+                after: pf.trust ? 'If the PC asks for a code after all: ' + codeText(phone.code) : undefined,
                 warn: readable,
                 fine: 'To pair again, run ' + PAIR_CMD + ' on the PC.'
             };
@@ -2550,8 +2564,8 @@ var ChatqBoard = (function () {
         mode = null;
         // the pairing link is spent; a newer link that came meanwhile stays
         if (!reinit) stripBar();
-        card('paired', { pf: pf, phone: phone });
-        cardStatus('ok', 'Sent - paired once the PC confirms the code.');
+        card(pf.trust ? 'pairedJoin' : 'paired', { pf: pf, phone: phone });
+        cardStatus('ok', pf.trust ? 'Sent - the PC pairs it by itself.' : 'Sent - paired once the PC confirms the code.');
         settle();
     }
 

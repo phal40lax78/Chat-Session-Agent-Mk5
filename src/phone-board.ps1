@@ -1440,7 +1440,7 @@ function Initialize-ChatqBoardSetup {
     if (-not $U.FullBox) { return }
     $U.FullBox.ToolTip = 'With done, needs input and failed: the reply page shows the whole answer, not the alert''s excerpt. Sealed; ntfy.sh keeps it 12 hours (3 for a long one).'
     $U.ComposeBox.ToolTip = 'The reply page opened from a bookmark shows the overlay''s board: queue to any chat, act on the queue, start a chat in a folder chatq knows.'
-    $U.ListenBox.ToolTip = 'Without it the PC reads the phone only while an alert is out.'
+    $U.ListenBox.ToolTip = 'For the phone board and new chats: without it the PC reads the phone only while an alert is out.'
     foreach ($b in $U.FullBox, $U.ComposeBox, $U.ListenBox) {
         $b.add_Click({ param($src, $e) Invoke-ChatqPhoneSetupAction $src { param($U) Update-ChatqPhoneSetupDirty $U } })
     }

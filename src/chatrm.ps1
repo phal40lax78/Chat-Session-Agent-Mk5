@@ -2100,7 +2100,7 @@ function Write-ChatRunState {
         ultracode  = [bool](Get-ChatField $Job 'ultracode')
         effort     = $(if (Get-ChatField $Job 'effort') { [string](Get-ChatField $Job 'effort') } else { $null })
         log        = (Join-Path $script:ChatqLogDir "$($Job.id).jsonl")
-        job        = (Join-Path $script:ChatqQueueDir "$($Job.id).json")
+        job        = (Get-ChatqJobPath $Job)
         state      = [string]$Job.state
         startedAt  = $Job.startedAt
         at         = (Get-Date).ToString('o')

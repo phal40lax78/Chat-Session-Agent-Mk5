@@ -30,6 +30,9 @@ $script:ChatqUsageSent = @{}
 $script:ChatqSendingSummary = $false
 # a summary that did not go is tried again 5 minutes later at the soonest
 $script:ChatqSummaryTriedAt = $null
+# a soon alert that could not be recorded is tried again 5 minutes later at
+# the soonest, as the summary is (chatqd's step for it dies the same way)
+$script:ChatqSoonTriedAt = $null
 # tests only: the time quiet hours are judged at, in place of Get-Date
 $script:ChatqClockSeam = $null
 
@@ -337,6 +340,12 @@ function Send-ChatqUsageSoon {
                 if (-not $next -or $at -lt $next) { $next = $at }
                 continue
             }
+            # a try that failed waits out its 5 minutes, and the loop wakes for the end of them
+            if ($script:ChatqSoonTriedAt -and ($Now - $script:ChatqSoonTriedAt).TotalMinutes -lt 5) {
+                $at = $script:ChatqSoonTriedAt.AddMinutes(5)
+                if (-not $next -or $at -lt $next) { $next = $at }
+                continue
+            }
             $stamp = $Now.ToUniversalTime().ToString('o')
             $go = Use-ChatqUsageAlertState { param($st) if ($st.ContainsKey($key)) { $false } else { $st[$key] = $stamp; $true } } $Now
             $script:ChatqUsageSent[$key] = $true
@@ -349,7 +358,11 @@ function Send-ChatqUsageSoon {
             Write-ChatqWatchLog "$lane resets at $($b.Until.ToString('HH:mm')) with $($jobs.Count) queued - soon alert sent"
         }
     }
-    catch { Write-ChatqWatchLog "usage soon alert: $($_.Exception.Message)" }
+    catch {
+        # a newer failure supersedes the last; one that goes through leaves it to age out
+        $script:ChatqSoonTriedAt = $Now
+        Write-ChatqWatchLog "usage soon alert: $($_.Exception.Message)"
+    }
     return $next
 }
 
@@ -1017,12 +1030,13 @@ function Initialize-ChatqPhoneSetupExtras {
     # an event ticked or not above decides which of these can be ticked
     foreach ($cb in $U.EventsPanel.Children) { $cb.add_Click($tick) }
     $U.KeyBox.add_PasswordChanged({ param($src, $e) Invoke-ChatqPhoneSetupAction $src { param($U) Update-ChatqPhoneSetupExtrasEnabled $U } })
-    $U.UsageBox.ToolTip = 'A heads-up when a 5-hour or weekly window reaches this much - from the overlay'
+    $U.SayPanel.ToolTip = 'Join speaks these alerts on the phone - through its speaker if no headphones are in'
+    $U.UsageBox.ToolTip = 'A heads-up when a Claude or Codex 5-hour or weekly window reaches this much - needs the overlay'
     $U.UsageAtBox.ToolTip = '90, or up to three: 75, 90'
     $U.ResetBox.ToolTip = 'Ten minutes before a limit resets with prompts queued - with Send now - and when it does'
     $U.QuietHoursBox.ToolTip = 'Phone alerts wait until the end, then come as one summary; the toast and your command still run'
-    $U.QuietFromBox.ToolTip = 'From, 24-hour: 00:00'
-    $U.QuietToBox.ToolTip = 'To, 24-hour: 07:00'
+    $U.QuietFromBox.ToolTip = 'From, 24-hour, this PC''s clock: 00:00'
+    $U.QuietToBox.ToolTip = 'To, 24-hour, this PC''s clock: 07:00'
 }
 
 function Read-ChatqPhoneSetupExtras {
@@ -1078,9 +1092,9 @@ function Update-ChatqPhoneSetupExtrasEnabled {
     foreach ($cb in $U.SayPanel.Children) { $cb.IsEnabled = [string]$cb.Tag -eq 'test' -or ($on -contains [string]$cb.Tag) }
     $U.UsageAtBox.IsEnabled = [bool]$U.UsageBox.IsChecked
     $lost = @($U.SayPanel.Children | Where-Object { $_.IsChecked -and -not $_.IsEnabled })
-    $note = if (-not $join) { 'Needs Join - paste its key above.' }
-    elseif ($lost.Count) { "Ticked but not among the events below, so left out on Save: $(@($lost | ForEach-Object { [string]$_.Tag }) -join ', ')." }
-    else { 'Join speaks it on the phone - through its speaker too, if no headphones are in.' }
+    $note = if (-not $join) { 'Needs a Join key.' }
+    elseif ($lost.Count) { "Not sent to the phone, so left out on Save: $(@($lost | ForEach-Object { [string]$_.Tag }) -join ', ')." }
+    else { '' }
     Set-ChatqPhoneSetupNote $U $U.SayNote $note $(if ($lost.Count -and $join) { 'warn' } else { 'dim' })
 }
 
