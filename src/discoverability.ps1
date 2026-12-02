@@ -317,6 +317,26 @@ function Get-ChatExtensionInstalled {
     }
 }
 
+function Get-ChatUninstallProfiles {
+    # The profiles chatuninstall takes the line out of: this shell's $PROFILE,
+    # and on Windows the console profile of both Windows PowerShell and
+    # PowerShell 7, since setup writes the line into each one it finds
+    # (extension/setup.js hosts) and a terminal's chatuninstall would
+    # otherwise leave the other edition loading the tool. Both are found
+    # beside $PROFILE's own folder, so a $PROFILE elsewhere (the tests' own)
+    # names no other.
+    if (-not $PROFILE) { return }
+    $PROFILE
+    if (-not $script:ChatqIsWindows) { return }
+    $dir = Split-Path $PROFILE -Parent
+    if ((Split-Path $dir -Leaf) -notin 'WindowsPowerShell', 'PowerShell') { return }
+    $docs = Split-Path $dir -Parent
+    foreach ($ed in 'WindowsPowerShell', 'PowerShell') {
+        $p = Join-Path (Join-Path $docs $ed) 'Microsoft.PowerShell_profile.ps1'
+        if ($p -ne $PROFILE) { $p }
+    }
+}
+
 function chatuninstall {
     <#
     .SYNOPSIS
@@ -324,7 +344,9 @@ function chatuninstall {
     .DESCRIPTION
     Drops the dot-source line from $PROFILE, backing it up to $PROFILE.bak first,
     and leaves everything else in that file alone. Matches the old filename too,
-    so a profile still carrying a deleteLocalChat line is cleaned as well.
+    so a profile still carrying a deleteLocalChat line is cleaned as well. On
+    Windows it does the same in both Windows PowerShell's and PowerShell 7's
+    profile, whichever one you run it from.
 
     The commands stay defined in the shell you run this from - they are already
     in memory, and nothing can unload them. Close it and they are gone.
@@ -353,8 +375,9 @@ function chatuninstall {
     # -ByExtension: run by the VS Code extension itself (Chat Manager:
     # Uninstall everything..., and its uninstall hook, extension/uninstall.js),
     # which needs no word that it is still installed. Hidden: not for typing.
-    # -Preflight: only the refusals below, then 'preflight ok' - the extension
-    # asks before it takes any other PowerShell's profile line out.
+    # -Preflight: only the refusals below, then 'preflight ok', changing
+    # nothing - the extension asks before it takes any other PowerShell's
+    # profile line out.
     param([switch]$All, [switch]$Force, [Parameter(DontShow)][switch]$ByExtension, [Parameter(DontShow)][switch]$Preflight)
     Set-StrictMode -Off
     $kept = @(Get-ChatArchive | Where-Object { $_.Dir })
@@ -375,12 +398,24 @@ function chatuninstall {
             Write-Host '  take the PermissionRequest hook naming ask-hook.ps1 out of your Claude settings first - it runs a file in this folder' -ForegroundColor Yellow
             return
         }
-        $un = Uninstall-ChatqAskHook
-        if (-not $un.Ok) {
-            Write-Host "  the question hook could not be removed ($($un.Say)) - nothing deleted; chatnotify -Ask off, then chatuninstall -All again" -ForegroundColor Yellow
-            return
+        # -Preflight removes nothing: the extension's -All after it does. It
+        # refuses only where that removal cannot run at all - no claude to
+        # run it with (Invoke-ChatqAskCli) - so a -All refused for it has
+        # not already cost another PowerShell its profile line
+        if ($Preflight) {
+            if (-not $script:ChatqAskCliSeam -and -not (Find-ChatqExe 'claude')) {
+                Write-Host '  the question hook could not be removed (claude is not on PATH) - nothing deleted; chatnotify -Ask off, then chatuninstall -All again' -ForegroundColor Yellow
+                return
+            }
         }
-        Write-Host '  removed the question hook (the Claude Code plugin chatq-ask)' -ForegroundColor DarkGray
+        else {
+            $un = Uninstall-ChatqAskHook
+            if (-not $un.Ok) {
+                Write-Host "  the question hook could not be removed ($($un.Say)) - nothing deleted; chatnotify -Ask off, then chatuninstall -All again" -ForegroundColor Yellow
+                return
+            }
+            Write-Host '  removed the question hook (the Claude Code plugin chatq-ask)' -ForegroundColor DarkGray
+        }
     }
     elseif ($ask.On) { Write-Host '  the question hook stays - chatnotify -Ask off removes it' -ForegroundColor DarkGray }
     if ($Preflight) { Write-Output 'preflight ok'; return }
@@ -405,17 +440,20 @@ function chatuninstall {
     # shell and VS Code window saying off with nothing to say why.
     try { Clear-ChatOverlayClosed } catch {}
 
-    $lines = if (Test-Path -LiteralPath $PROFILE) { @(Get-Content -LiteralPath $PROFILE) } else { @() }
-    $mine = @($lines | Where-Object { $_ -match $script:ChatProfilePattern })
-    if ($mine.Count) {
-        Copy-Item -LiteralPath $PROFILE -Destination "$PROFILE.bak" -Force
-        Set-Content -LiteralPath $PROFILE -Encoding UTF8 -Value `
+    $removed = 0
+    foreach ($prof in @(Get-ChatUninstallProfiles)) {
+        $lines = if (Test-Path -LiteralPath $prof) { @(Get-Content -LiteralPath $prof) } else { @() }
+        $mine = @($lines | Where-Object { $_ -match $script:ChatProfilePattern })
+        if (-not $mine.Count) { continue }
+        Copy-Item -LiteralPath $prof -Destination "$prof.bak" -Force
+        Set-Content -LiteralPath $prof -Encoding UTF8 -Value `
         @($lines | Where-Object { $_ -notmatch $script:ChatProfilePattern })
         Write-Host "  removed $($mine.Count) line$(if ($mine.Count -ne 1) { 's' }) from the profile" -ForegroundColor Green
-        Write-Host "    $PROFILE" -ForegroundColor DarkGray
-        Write-Host "    backup: $PROFILE.bak" -ForegroundColor DarkGray
+        Write-Host "    $prof" -ForegroundColor DarkGray
+        Write-Host "    backup: $prof.bak" -ForegroundColor DarkGray
+        $removed++
     }
-    else {
+    if (-not $removed) {
         Write-Host '  nothing in the profile to remove' -ForegroundColor DarkGray
     }
 

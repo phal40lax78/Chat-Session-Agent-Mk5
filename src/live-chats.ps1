@@ -708,6 +708,16 @@ function Show-ChatFresh {
     $codes = @{ ok = 0; held = 10; running = 15; watch = 16; other = 20; unlisted = 21; 'not-raised' = 25; 'unlisted-not-raised' = 26; missing = 30
         'no-code' = 40; 'code-failed' = 41; 'unlisted-no-code' = 42; 'unlisted-code-failed' = 43; bad = 50 }
     $logIt = $false
+    # Where a click's wait goes, logged on its line: each step's ms, and for
+    # the chip - a hidden PowerShell started for this call - its start and
+    # the dot-source before it, from the process's own start time
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $laps = [System.Collections.Generic.List[string]]::new()
+    if ($Via -eq 'chip') {
+        try { $laps.Add("start $([int]([datetime]::Now - [System.Diagnostics.Process]::GetCurrentProcess().StartTime).TotalMilliseconds)") } catch {}
+    }
+    $lap = { param([string]$Step) $laps.Add("$Step $($sw.ElapsedMilliseconds)"); $sw.Restart() }
+    $total = [System.Diagnostics.Stopwatch]::StartNew()
     $done = {
         param([string]$Outcome, $Busy = $null, $Judged = $null)
         $r = [pscustomobject]@{
@@ -721,7 +731,7 @@ function Show-ChatFresh {
             # ASCII only: the id is checked, and no title goes in
             $b = if ($null -eq $Busy) { 'unjudged' } elseif ($Busy) { 'true' } else { 'false' }
             $hp = if (@($r.HostPids).Count) { @($r.HostPids) -join ',' } else { 'none' }
-            Write-ChatqWatchLog "show ($Via) $($SessionId.Substring(0, 8)): $($r.OldProcess), busy $b, hosts $hp -> $Outcome"
+            Write-ChatqWatchLog "show ($Via) $($SessionId.Substring(0, 8)): $($r.OldProcess), busy $b, hosts $hp -> $Outcome in $($total.ElapsedMilliseconds) ms ($($laps -join ', '))"
         }
         $r
     }
@@ -731,11 +741,12 @@ function Show-ChatFresh {
     if ($SessionId -notmatch '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' -or -not $Cwd -or
         -not (Test-Path -LiteralPath $Cwd -PathType Container)) { return (& $done 'bad') }
     $logIt = $true
-    if (-not $Transcript) { $Transcript = Find-ChatTranscriptPath $SessionId $Cwd $ConfigDir }
+    if (-not $Transcript) { $Transcript = Find-ChatTranscriptPath $SessionId $Cwd $ConfigDir; & $lap 'find' }
     if (-not $Transcript -and $Via -ne 'run') { return (& $done 'missing') }
     # a click - the chip's or Show it's - waits on this: the registry, as the
     # panel reads it every 2 s, not claude agents, a CLI to start first
     $live = @(Get-ChatqLiveSessions $ConfigDir -RegistryOnly:($Via -in 'button', 'chip'))
+    & $lap 'live'
     # The chat's window brought forward for the chip: -Ok when it was, else why not.
     # A window holds it, but none is on exactly its folder - a multi-root
     # one, say: code -n <folder> would open a second window on it, so the
@@ -743,8 +754,13 @@ function Show-ChatFresh {
     # their titles out here (S30).
     $raise = {
         param([int[]]$Held, [string]$Ok)
-        if ($Held.Count -and -not (Test-ChatWindowExact $Cwd @(Get-ChatCodeWindowTitles) @(Get-ChatCodeProfileNames))) { return 'not-raised' }
+        if ($Held.Count) {
+            $exact = Test-ChatWindowExact $Cwd @(Get-ChatCodeWindowTitles) @(Get-ChatCodeProfileNames)
+            & $lap 'windows'
+            if (-not $exact) { return 'not-raised' }
+        }
         $c = Open-ChatCodeWindow $Cwd
+        & $lap 'code'
         if ($c.Ok) { $Ok } else { [string]$c.Code }
     }
     # A queued prompt going into it now - another after the one whose Show it
@@ -753,7 +769,7 @@ function Show-ChatFresh {
     # beside the run, and cut off nothing less. Held, busy, and left alone;
     # the run's own request comes when it ends. After a run (-Via run) its
     # own process is gone and the next job has not started.
-    $runJob = if ($Via -ne 'run') { @(Get-ChatqJobs | Where-Object { $_.state -eq 'running' -and [string]$_.sessionId -eq $SessionId }) | Select-Object -First 1 } else { $null }
+    $runJob = if ($Via -ne 'run') { @(Get-ChatqJobs | Where-Object { $_.state -eq 'running' -and [string]$_.sessionId -eq $SessionId }) | Select-Object -First 1; & $lap 'jobs' } else { $null }
     # The registry has no print kind: a claude -p is there as interactive,
     # stamped sdk-*, which Test-ChatPrintLive counts too
     $printLive = Test-ChatPrintLive $live $SessionId
@@ -783,6 +799,7 @@ function Show-ChatFresh {
     $judged = $JudgeOnly -or $Via -ne 'button'
     $stopArgs = @{ GraceSeconds = $GraceSeconds; HostPid = $HostPid; StartedBefore = $StartedBefore }
     $j = Stop-ChatIdleProcess -SessionId $SessionId -Transcript $Transcript -ConfigDir $ConfigDir -Live $live -JudgeOnly:$judged @stopArgs
+    & $lap 'judge'
     # busy: the chat itself held, or another in the folder working - which
     # Reload Webviews would cut off as surely as a window reload. Not judged
     # for the chip: opening a tab cuts nothing off.
@@ -797,10 +814,12 @@ function Show-ChatFresh {
         Write-ChatReloadRequest -Title $Title -Cwd $Cwd -Kind 'ran' -Busy $busy -Away $Away -SessionId $SessionId `
             -ConfigHome $ConfigDir -OldProcess $j.OldProcess -HostPids $j.HostPids -Transcript $Transcript -Auto:$Auto `
             -HandoverPids $HandoverPids -JobId $JobId
+        & $lap 'request'
     }
     elseif ($Via -eq 'chip' -and $j.OldProcess -ne 'other') {
         Write-ChatOpenRequest -SessionId $SessionId -Cwd $Cwd -Title $Title -ConfigHome $ConfigDir -Busy $busy `
             -OldProcess $j.OldProcess -HostPids $j.HostPids -Transcript $Transcript
+        & $lap 'request'
         $outcome = & $raise @($j.HostPids) $outcome
         # A chat whose head says an SDK started it - every one + New chat
         # made - is one Claude Code never lists nor opens in a tab: the
@@ -816,6 +835,7 @@ function Show-ChatFresh {
             if ($ht -and $ht.Length -and (Get-ChatUnlistedWhy $ht.Head $ht.Tail) -eq 'head') {
                 $outcome = if ($outcome -eq 'ok') { 'unlisted' } else { "unlisted-$outcome" }
             }
+            & $lap 'head'
         }
     }
     return (& $done $outcome $busy $j)

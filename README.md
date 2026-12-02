@@ -746,8 +746,8 @@ by itself, even switched on: the ask still comes for them, since a reload
 may have stopped something you meant to stop. A note over 12 hours old is
 dropped, by the overlay or by the extension's next look.
 
-**Out of memory or crashed, continued by itself:** the tray's **Continue
-chats a VS Code crash cut off** - config `autoContinueCrash`, at the top
+**Out of memory or crashed, continued by itself:** the tray's **Crashed
+chats → Continue** - config `autoContinueCrash`, at the top
 of `data/config.json`, off unless you turn it on - sends those chats
 their prompt at once, with no ask, whatever the auto-continue switch says.
 Only where VS Code's log said out of memory or crashed - never a reload's
@@ -1135,7 +1135,9 @@ under a key made from the phone's own key and that alert's id - and posts it
 to an ntfy.sh topic chatq made for this. The watcher polls that topic,
 outbound only - nothing listens on the PC - does what the reply says, and
 answers with a 💬 `reply` push, itself an alert with a link, so the
-answer can be answered in turn.
+answer can be answered in turn. A push that only says a prompt was
+queued (`queued #14 for ...`) carries no link: the page that sent it is
+still open, and the run's `started` alert brings one.
 
 **In the chat's own mode.** A job a reply queues or requeues runs in its
 old job's own mode, or else the chat's own, as it would at the PC - so a
@@ -1228,8 +1230,8 @@ message you sent, `YOU`, on the right. Each tool it used is one line,
 `-> Bash git status`, and
 three or more in a row folded into `-> 5 tools`, a tap away; a limit or a
 529 as a note. Links stay text. **Show all** opens it to full height,
-**Copy** copies it, and while the keyboard is up it folds to one line so
-**Send** stays in sight. For a job chatq ran it is that run, from its own
+**Copy** copies it, and while the keyboard is up it stays open, cut to a
+box of its own that scrolls, so **Send** stays in sight. For a job chatq ran it is that run, from its own
 log - Codex's too; for a chat you run yourself, the transcript from your
 last prompt on.
 
@@ -1295,6 +1297,7 @@ and it starts in `reply.newMode`
 `reply.maxMode` once one is set. Each answer comes back on the page, and
 anything that changed the queue also as the usual 💬 `reply` push -
 a new chat's naming neither its title nor its folder, which the phone sent sealed.
+A Send, a new chat or a continue queued gets that push with no link.
 **Other chats** at the foot of an alert's page opens the board; **Board**
 goes back to it.
 
@@ -2424,13 +2427,15 @@ character go on moving while it is open. From the top:
   and `--drive LINE` sends a pointer line such as `hover demo:house` or
   `key key:delete`, so a script or an agent can run a whole take with no
   console and no mouse. The manual is [docs/overlay-demo.md](docs/overlay-demo.md);
-- **Settings**: Theme, Recent chats and Cut-off chats, **Continue chats a VS Code crash cut off**, and the
+- **Settings**: Theme, Recent chats, Cut-off chats and **Crashed chats** (Continue or Ask), and the
   panel's opacity (100 to 50 %) and rows (3 to 20) in steps, and
   **HUD size** (50, 100, 150 or 200 %, default 150), which scales
   Character view's speech box, card, gauges and quests, **Character
   size** (the same four), which scales the character, its tags and the
   bar over it, and **Animations** (On, the default; Off; or As
-  Windows, which follows Windows' own Animation effects);
+  Windows, which follows Windows' own Animation effects), and **Show
+  lines in Panel view and folded** (off by default), which shows your
+  skin's line in a card beside the panel instead of only a marker;
 - the version and the hotkey.
 
 Hide, collapse and Quit are the bar's buttons, a click on a gauge
@@ -2455,11 +2460,20 @@ palette (Windows only).
 **Panel view** - the view the first time the panel starts,
 for when someone else can see your screen - is the tile panel alone, no
 character, and the panel and the tray look and speak as the plain
-built-in skin whatever skin you picked. **Character view** is the HUD
+built-in skin whatever skin you picked (its lines too, unless Settings →
+Show lines in Panel view and folded is on, below). **Character view** is the HUD
 below with your skin, the built-in one included, and the skin says how
 long Panel view was on. Both work with every skin, the view stays as
 you left it across restarts, and picking a skin from the Skin menu
 switches to Character view so the pick shows.
+Its lines are a marker at the foot unless Settings → Show lines in
+Panel view and folded is on; then the line shows in a card beside the
+panel, toward the screen's middle, in the panel's frame with its words
+only, one turn at a time (a click shows the next turn, and on the last
+puts it away), and the marker steps aside while it shows, its room kept
+so the panel keeps its height. The words are
+your picked skin's voice, though everything else in Panel view stays the
+built-in's, and they can name your chats.
 Collapsed, the one line says how many cut-off
 chats auto-continue will continue: `3 cut off (1 auto)`.
 `chatoverlay -Unlock`, `-Lock`, `-Reset`,
@@ -2827,8 +2841,8 @@ the word `"on"` turns the automatic mode on. Beside it, `autoContinueCrash`:
 `true` (or `"on"`) continues the chats VS Code's running out of memory or
 crashing cut off, with no ask ([When a reload cut chats
 off](#when-a-reload-cut-chats-off)); anything else, and no key at all,
-leaves them to `autoContinue`, as a reload's. The tray's **Continue chats
-a VS Code crash cut off** sets it.
+leaves them to `autoContinue`, as a reload's. The tray's **Crashed
+chats** (Continue or Ask) sets it.
 
 ```powershell
 chatoverlay -Rows 12              # up to 12 chats before "+N more"
@@ -2845,6 +2859,7 @@ chatoverlay -Recent 10            # ten chats not open under the rest; 0 for non
 | `hudSize` | 150 | 50–200 (%); the native menu's Settings → HUD size offers 50, 100, 150 and 200. Scales Character view's HUD (card, speech box, gauges, quests, QUEST COMPLETE, NEW QUEST and QUEST FAILED banners) against the monitor's scale; 150 is the game's size. Panel view, menus and chips are not scaled |
 | `characterSize` | 150 | 50–200 (%); Settings → Character size, the same four. Scales Character view's stage (the character and its tags), as `hudSize` does the HUD; the bar over it stays at the default size |
 | `animations` | `on` | `on`, `off` or `windows`; the native menu's Settings → Animations. Whether the native panel moves: `on` whatever Windows says, `off` never, `windows` as Windows' own Animation effects. The look switch's short fade plays either way |
+| `panelLines` | `off` | `on` or `off`; the native menu's Settings → Show lines in Panel view and folded. `on` shows your picked skin's line (in Panel view too, where the rest stays the built-in's) in a card beside the tile panel, folded or in Panel view; a click on it shows the next part or puts it away. Character view opened out is not changed. Lines can name your chats |
 | `theme` | `dark` | `dark` is the cyber look: blue-black with cyan lines, project names and accent (a faint cyan under the pointer), warm white text, gold for what waits on you and warns, red for cut off and errors, mint green for work in Panel view (cyan in Character view), the chats' titles in a condensed face (Bahnschrift) in the console; `light` is the plain one, and `system` follows the OS; `chatoverlay -Theme system` |
 | `prompts` | `true` | `false`: compact rows - on macOS and in `-Print` no prompt lines, one line a chat, good for screen sharing. The Windows panel's row is its tile alone either way. Named from when every full row showed its prompt. `chatoverlay -Compact on` |
 | `chipDelayMs` | 400 | 100–3000; how long the pointer rests on a row before its open chip and card come (the short card; it expands when the pointer moves onto it); `chatoverlay -ChipDelay 250` |
@@ -3693,7 +3708,8 @@ there afterwards stops it and the extension stays. Uninstalling the extension
 in the Extensions view runs a plain `chatuninstall` at VS Code's next start and
 keeps the folder. `chatuninstall` from a terminal warns while the extension is
 still installed, since its next window would put the scripts back (`-All`) and
-start the overlay.
+start the overlay. On Windows it drops the line from both Windows PowerShell's
+and PowerShell 7's profile, whichever one you run it in.
 
 With [`-Ask on`](#answer-claudes-questions-from-the-phone), `chatuninstall
 -All` removes the Claude Code plugin `chatq-ask` first - it runs a file in

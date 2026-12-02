@@ -937,13 +937,20 @@ function Start-ChatConsoleIndexSync {
 function Update-ChatConsoleHeader {
     param($H)
     $C = $H.Con
+    $C.Header.Text = Get-ChatConsoleHeaderText -Usage $H.Snap.header.usage -Counts $H.Snap.counts
+}
+
+function Get-ChatConsoleHeaderText {
+    # the header's line, from the snapshot's usage and counts: pure, so the
+    # Slint console says it the same (vector kind header)
+    param($Usage, $Counts)
     $bits = @()
-    foreach ($u in @($H.Snap.header.usage)) {
+    foreach ($u in @($Usage)) {
         if (-not $u) { continue }
         $bits += "$($u.provider) " + ((@($u.windows) | ForEach-Object { "$($_.label) $($_.percent)%" }) -join " $($script:ChatqDot) ")
     }
-    # $n, not $c: PowerShell's names ignore case, and $C is the console
-    $n = $H.Snap.counts
+    # $n, not $c: PowerShell's names ignore case
+    $n = $Counts
     if ($n) {
         $q = @()
         if ([int]$n.queued) { $q += "$([int]$n.queued) queued" }
@@ -951,7 +958,7 @@ function Update-ChatConsoleHeader {
         if ($n.PSObject.Properties['cutOff'] -and [int]$n.cutOff) { $q += "$([int]$n.cutOff) cut off" }
         if ($q) { $bits += ($q -join ', ') }
     }
-    $C.Header.Text = $bits -join "    $($script:ChatqDot)    "
+    return ($bits -join "    $($script:ChatqDot)    ")
 }
 
 function Get-ChatConsoleChatItems {
@@ -961,12 +968,36 @@ function Get-ChatConsoleChatItems {
     # own row, or one made for a recent chat of the index's.
     param($H)
     $C = $H.Con
+    # The index's chats newest first, sorted once per version of the index -
+    # not every pass: that walked every row of it, 1 s for 2,000 chats.
+    if ($null -eq $C.Pool -or $C.PoolStamp -ne $C.IndexStamp) {
+        $C.Pool = @($C.Index | Where-Object { $_.Provider -in 'claude', 'codex' -and -not $_.Hidden -and $_.Title -and $_.Title -ne '(empty)' } |
+                ForEach-Object { [pscustomobject]@{ Row = $_; When = (ConvertTo-ChatqDate $_.When); Hay = ([string]$_.Title).ToLowerInvariant() } } |
+                Sort-Object { if ($_.When) { $_.When } else { [datetime]::MinValue } } -Descending)
+        $C.PoolStamp = $C.IndexStamp
+    }
+    # With the rows off, the ask's chats are read only then (a missing Items
+    # would otherwise be read for nothing).
+    $rowsOff = $H.Ctx -and $H.Ctx.Config -and (Get-ChatField $H.Ctx.Config 'cutOff') -eq $false
+    $askItems = @(if ($rowsOff -and $H.Ctx.Ask) { @($H.Ctx.Ask.Items) })
+    return (Get-ChatConsoleChatList -Rows $H.Snap.rows -AskItems $askItems -RowsOff ([bool]$rowsOff) -Pool $C.Pool -Search ([string]$C.Search) -Text $H.Ctx.Text)
+}
+
+function Get-ChatConsoleChatList {
+    # Get-ChatConsoleChatItems's reading, from what it was handed: the
+    # snapshot's rows, the reset ask's chats (read only with the rows off),
+    # the index's chats as the pool the wrapper sorted (@{ Row; When; Hay }
+    # newest first, Hay the lowered title), the search and the collector's
+    # per-chat text (-Text, by session id: where a row's file is when it
+    # carries no path). Pure but for Get-ChatAge, which reads the clock. For
+    # the Slint console (vector kind chatItems).
+    param($Rows, $AskItems, [bool]$RowsOff, $Pool, [string]$Search, $Text)
     $cut = [System.Collections.Generic.List[object]]::new()
     $open = [System.Collections.Generic.List[object]]::new()
     $seen = @{}
-    foreach ($r in @($H.Snap.rows)) {
+    foreach ($r in @($Rows)) {
         if (-not $r -or $r.kind -notin 'session', 'cutoff' -or -not $r.sessionId) { continue }
-        $path = if ($r.PSObject.Properties['path'] -and $r.path) { [string]$r.path } elseif ($H.Ctx.Text[[string]$r.sessionId]) { [string]$H.Ctx.Text[[string]$r.sessionId].Path } else { $null }
+        $path = if ($r.PSObject.Properties['path'] -and $r.path) { [string]$r.path } elseif ($Text[[string]$r.sessionId]) { [string]$Text[[string]$r.sessionId].Path } else { $null }
         $item = [pscustomobject]@{
             Key = "$($r.kind):$($r.sessionId)"; Kind = $(if ($r.status -eq 'cutoff') { 'cutoff' } else { 'open' }); Provider = 'claude'; Id = [string]$r.sessionId
             Title = [string]$r.title; Project = [string]$r.project; Cwd = [string]$r.cwd; Path = $path; State = [string]$r.stateText
@@ -979,8 +1010,7 @@ function Get-ChatConsoleChatItems {
     # "Click to see them" and opens this: with the rows off, its chats come
     # from the ask itself - else the list, its Leave them and Continue all,
     # would be empty. With them on, the ask's chats are rows already.
-    $rowsOff = $H.Ctx -and $H.Ctx.Config -and (Get-ChatField $H.Ctx.Config 'cutOff') -eq $false
-    foreach ($askItem in @(if ($rowsOff -and $H.Ctx.Ask) { @($H.Ctx.Ask.Items) })) {
+    foreach ($askItem in @(if ($RowsOff) { @($AskItems) })) {
         $id = [string](Get-ChatField $askItem 'Id')
         if (-not $id -or $seen[$id]) { continue }
         $words = try { Format-ChatOverlayCutOff $askItem } catch { 'cut off' }
@@ -999,20 +1029,12 @@ function Get-ChatConsoleChatItems {
             })
         $seen[$id] = $true
     }
-    # The index's chats newest first, sorted once per version of the index -
-    # not every pass: that walked every row of it, 1 s for 2,000 chats. Each
-    # pass takes only the first 30 (50 when searching) that are not listed
-    # above and that the search matches.
-    if ($null -eq $C.Pool -or $C.PoolStamp -ne $C.IndexStamp) {
-        $C.Pool = @($C.Index | Where-Object { $_.Provider -in 'claude', 'codex' -and -not $_.Hidden -and $_.Title -and $_.Title -ne '(empty)' } |
-                ForEach-Object { [pscustomobject]@{ Row = $_; When = (ConvertTo-ChatqDate $_.When); Hay = ([string]$_.Title).ToLowerInvariant() } } |
-                Sort-Object { if ($_.When) { $_.When } else { [datetime]::MinValue } } -Descending)
-        $C.PoolStamp = $C.IndexStamp
-    }
-    $words = @(([string]$C.Search).ToLowerInvariant() -split '\s+' | Where-Object { $_ })
+    # Each pass takes only the first 30 (50 when searching) of the pool that
+    # are not listed above and that the search matches.
+    $words = @(([string]$Search).ToLowerInvariant() -split '\s+' | Where-Object { $_ })
     $max = if ($words) { 50 } else { 30 }
     $recent = [System.Collections.Generic.List[object]]::new()
-    foreach ($x in $C.Pool) {
+    foreach ($x in $Pool) {
         if ($recent.Count -ge $max) { break }
         $r = $x.Row
         if ($seen[[string]$r.Id]) { continue }
@@ -1317,9 +1339,17 @@ function Get-ChatConsoleBlock {
     transcripts, which stalled the window for half a second each minute.
     #>
     param($H, [string]$Provider)
+    return (Get-ChatConsoleBlockFrom -Blocks $H.Ctx.Blocks -Usage $H.Snap.header.usage -CutOff $H.Ctx.CutOff -Provider $Provider -Now (Get-Date))
+}
+
+function Get-ChatConsoleBlockFrom {
+    # Get-ChatConsoleBlock's reading, from what it was handed: the watcher's
+    # blocks (a hashtable), the snapshot's usage, the collector's cut-off
+    # chats and the clock. Pure, for the Slint console (vector kind block).
+    param($Blocks, $Usage, $CutOff, [string]$Provider, [datetime]$Now)
     $p = if ($Provider) { $Provider } else { 'claude' }
-    $now = Get-Date
-    $b = $H.Ctx.Blocks
+    $now = $Now
+    $b = $Blocks
     if ($b -and $b.Count) {
         foreach ($k in @($b.Keys)) {
             # Why: what the watcher kept of it - for a refused login, the CLI's words
@@ -1327,7 +1357,7 @@ function Get-ChatConsoleBlock {
         }
     }
     $name = if ($p -eq 'codex') { 'Codex' } else { 'Claude' }
-    $u = @($H.Snap.header.usage | Where-Object { $_ -and $_.provider -eq $name })[0]
+    $u = @($Usage | Where-Object { $_ -and $_.provider -eq $name })[0]
     foreach ($w in @($u.windows)) {
         if (-not $w -or -not $w.limited -or -not $w.resetsAt) { continue }
         $until = [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$w.resetsAt).LocalDateTime
@@ -1335,7 +1365,7 @@ function Get-ChatConsoleBlock {
     }
     if ($p -eq 'claude') {
         # one account, one limit: the chats it stopped wait for its latest reset
-        $cut = @($H.Ctx.CutOff | Where-Object { $_.Why -eq 'limit' -and $_.ResetsAt -and $_.ResetsAt -gt $now } | Sort-Object ResetsAt -Descending)[0]
+        $cut = @($CutOff | Where-Object { $_.Why -eq 'limit' -and $_.ResetsAt -and $_.ResetsAt -gt $now } | Sort-Object ResetsAt -Descending)[0]
         if ($cut) { return [pscustomobject]@{ Until = $cut.ResetsAt; Type = 'limit' } }
     }
     return $null
@@ -1371,7 +1401,18 @@ function Update-ChatConsoleWatcher {
             'failed' { $C.Request = $null; Set-ChatConsoleStatus $H 'the watcher did not start - chatqrun -Foreground in a shell shows why' 'warn' }
         }
     }
-    $C.WatchText.Text = if ($C.Request) { 'starting the watcher...' } elseif ($H.Ctx.Watcher) { 'watcher running' } elseif ($queued) { 'watcher stopped - jobs wait' } else { 'watcher idle' }
+    $C.WatchText.Text = Get-ChatConsoleWatchWord -Requesting ([bool]$C.Request) -Watcher ([bool]$H.Ctx.Watcher) -Queued $queued
+}
+
+function Get-ChatConsoleWatchWord {
+    # the watcher line's word: a start asked for, a watcher up, jobs waiting
+    # with none, or nothing to do. Pure, for the Slint console (vector kind
+    # watcher).
+    param([bool]$Requesting, [bool]$Watcher, [bool]$Queued)
+    if ($Requesting) { return 'starting the watcher...' }
+    if ($Watcher) { return 'watcher running' }
+    if ($Queued) { return 'watcher stopped - jobs wait' }
+    return 'watcher idle'
 }
 
 function Get-ChatConsoleClipboard {
@@ -1609,9 +1650,11 @@ function Invoke-ChatConsoleSend {
 
 function Get-ChatConsoleMissingSay {
     # why a chat picked has no row to send to: a new chat not made yet - its
-    # first run makes it - or one the index has not seen
-    param($Target)
-    $first = @(Get-ChatqJobs | Where-Object { $_.kind -eq 'new' -and $_.sessionId -eq $Target.Id -and $_.state -in 'queued', 'running' })[0]
+    # first run makes it - or one the index has not seen. -Jobs: the jobs to
+    # look in; left out, the queue's own (the vector hands them in).
+    param($Target, $Jobs)
+    if (-not $PSBoundParameters.ContainsKey('Jobs')) { $Jobs = Get-ChatqJobs }
+    $first = @($Jobs | Where-Object { $_.kind -eq 'new' -and $_.sessionId -eq $Target.Id -and $_.state -in 'queued', 'running' })[0]
     if ($first) { return "this chat is made when #$($first.seq) runs - write to it after that" }
     return "that chat is not in the index yet - chatindex in a shell, or wait for the console's own sync"
 }

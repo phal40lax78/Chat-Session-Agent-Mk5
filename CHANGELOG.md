@@ -1,5 +1,186 @@
 # Changelog
 
+## 1.3.17 — A chat's open from the panel with no PowerShell, opt-in
+
+- **The phone's page keeps Claude's answer open while you type.** With
+  the keyboard up the answer folded to one line, `Claude's answer - tap
+  to read`, and the tap closed the keyboard. It now stays, in a box of
+  its own that scrolls, so Send still fits above the keys
+  ([docs/reply.html](docs/reply.html)).
+- **The logs say where a chat's open from the panel waits.** Each part
+  of the open now logs how many milliseconds it took, so a slow open can
+  be traced to its step before anything is made faster:
+  - overlay.log: the open's script `ended <code> after N ms`, and the
+    window brought forward `N ms after the click`
+    (App::open_tick).
+  - watcher.log: the `show (chip)` line ends `in N ms`, then each step:
+    `start` (the hidden PowerShell's start and load), `find`, `live`,
+    `jobs`, `judge`, `request`, `windows`, `code` (the `code` command
+    run for the window) and `head`
+    ([Show-ChatFresh](src/live-chats.ps1)).
+  - The extension's log: a second `open <id>: ms -` line, how long after
+    the request the window began the open, then `listed`, `editor.open`,
+    `tab`, `front` and `unlock` (openCore).
+- **A chat's open from the panel with no PowerShell, opt-in.** A click on
+  a chat's tile used to start a hidden PowerShell that loaded the whole
+  tool, which took 5 to 6.5 s. Set the environment variable
+  `CHATQ_OPEN=native` before the overlay starts and the click runs the
+  same open inside the overlay's own program: the same exit codes, the
+  same request file and the same `show (chip)` line in watcher.log
+  (chip::show). The window is
+  brought forward as soon as the request is written, not after the
+  whole open ends, and a new VS Code window the open starts is brought
+  to the front too. Without the variable, nothing changes: the
+  PowerShell child still opens the chat. If the native open cannot
+  answer as PowerShell would (it finds no transcript by the chat's
+  folder, the process table will not read, or it panics) before
+  anything is written, the overlay logs `native fell back` and starts
+  the PowerShell child instead; once the request is written it never
+  does, so a chat is never opened twice. The console's Open and the
+  extension's buttons still use PowerShell. The plan is in
+  docs/open-native-spec.md.
+
+## 1.3.16 — Lines in a card beside the panel in Panel view and folded, opt-in
+
+- **The skin's lines can be read in Panel view and on the folded
+  panel.** Before, a line there was only a small marker at the panel's
+  foot. Turn on Settings → **Show lines in Panel view and folded** and
+  the line shows in a card of its own beside the panel, not at its foot:
+  the panel's frame, its words only, 300 units wide and as tall as the
+  words. An urgent line draws the frame in the warning colour. The card
+  sits on the side toward the screen's middle, its bottom level with the
+  panel's, and takes the other side where there is no room
+  (aside::corner). While it shows, the
+  line's marker at the foot steps aside and its room stays blank, so the
+  panel does not jump in height as lines come and go
+  (panel::Input `held`); with the option
+  off, or for what the host says (OPENED, DELETED), the marker is as
+  before (App::foot_said). Off by default.
+- **A line of several turns shows one turn at a time, a dot a turn.** A
+  click shows the next turn and, on the last, puts the line away, as on
+  Character view's speech box. The card fades in, and out when the line's
+  read time is up, and cross-fades a turn; with Animations off it comes
+  and goes at once (aside::Up). It never
+  takes focus, and it goes while a dialog or a scene's box is up, when the
+  panel hides, when Character view opens out (its speech box speaks as
+  before) and when the option goes off.
+- **In Panel view the lines are your picked skin's.** Panel view wears
+  the built-in skin, so its lines would have been the built-in's, said
+  as OVERLAY. With the option on they are picked and voiced from the
+  skin you picked instead, under its own voice name, while the look, the
+  tray, the dialog and the rest of Panel view stay the built-in's. With
+  it off, nothing changes
+  (App::sync_speaker).
+- Lines can name your chats, which Panel view's tiles do not: leave it
+  off if someone else can see your screen.
+- **The tray's crash choice is now Settings → Crashed chats, beside
+  Cut-off chats.** It was a tick named "Continue chats a VS Code crash
+  cut off"; it is now a submenu of the same shape: **Continue** sends a
+  chat a VS Code crash cut off its prompt with no ask, **Ask** leaves
+  it to the panel's ask. The setting is still config.json's
+  `autoContinueCrash`, so there is no Leave
+  (trayicon::settings_menu).
+
+## 1.3.15 — Settings save again once a phone is paired
+
+- **Opacity, theme and the other overlay settings save with a phone
+  paired.** Pairing writes the time it paired into config.json
+  (`reply.pairedAt`), and since 1.1.3 the overlay's Rust host left any
+  config.json holding a date as it was, so every setting from the panel
+  or the console looked applied, then went back. The date is now kept
+  exactly as written (actions::read_cfg).
+- The queue's auto-continue check no longer starts PowerShell for such
+  a config either.
+- **A "queued #14" push has no link any more.** When you queue a prompt,
+  a new chat or a continue from the phone, the 💬 `reply` push only
+  confirms it. Tapping it opened a page you already had open, and each
+  such push kept the watcher listening for `reply.hours`. The run's
+  `started` alert still has a link, so you can Stop or queue the next
+  prompt from there ([Invoke-ChatqReply](src/phone.ps1),
+  [Invoke-ChatqCompose](src/phone-board.ps1)).
+- **`chatuninstall` in a terminal takes the line out of both
+  PowerShells' profiles on Windows.** Run from Windows PowerShell, it
+  used to leave PowerShell 7's line, and the reverse, so the other one
+  still loaded the commands. Each profile changed gets its own `.bak`
+  ([Get-ChatUninstallProfiles](src/discoverability.ps1)).
+- **Uninstall everything no longer removes the question hook before it
+  knows it can go on.** Its first check removed the Claude Code plugin
+  `chatq-ask` already, so an uninstall that then stopped left you without
+  answers from the phone. The check now changes nothing; with no `claude`
+  to remove the plugin with, it stops there.
+
+## 1.3.14 — The new console types where you expect, and its tips show
+
+These fixes are in the opt-in console that `CHATQ_CONSOLE=native` turns on.
+
+- **The prompt has the keys when the console opens.** Before, no box
+  had them, so the first thing typed went nowhere. If you switch away
+  and come back with Alt+Tab, the keys stay where you left them.
+- **Every tooltip shows.** Before, only the header's "Drag to move" did.
+  Each button covered Slint's tooltip with its own pointer area
+  (Tipped).
+
+## 1.3.13 — The chat console in the overlay itself, opt-in
+
+- **A new chat console, off by default.** The chat console is rebuilt
+  inside the overlay's own program (chatq-overlay.exe), with no
+  PowerShell window behind it. It covers the chat list, the queue, the
+  job details and log, Send with pasted and dropped files, the job
+  buttons and the auto chips. To try it, set the environment variable
+  `CHATQ_CONSOLE=native` before the overlay starts. Without it, nothing
+  changes: the WPF console still opens.
+  - If the new console fails to start, the overlay says so once and
+    opens the WPF console instead.
+  - A draft is kept the same way in both consoles, so it carries over
+    either way.
+  - Its When choices are Next, In turn and In. An At draft opens as In,
+    with its text kept.
+  - The plan and what is left to do are in docs/console-slint-spec.md.
+- **Continue from the new console goes through the overlay.** The
+  overlay starts the continue, tells the chat watcher and answers with
+  the same words as before (the host's `continue` command).
+
+## 1.3.12 — A trusted pairing no longer waits on a watcher that stopped
+
+- **`chatnotify -Pair` finishes a trusted pairing itself.** With
+  `reply.trustJoin` on and the link sent through Join alone, the
+  watcher pairs the phone's first answer. If the watcher saved that
+  answer and stopped before pairing it, `chatnotify -Pair` sat waiting
+  until the pairing ran out. It now pairs a saved answer itself after
+  10 seconds ([Wait-ChatqPairCandidates](src/commands.ps1)).
+- **One stray line on a test child's stderr no longer ends the test
+  run.** Invoke-Sta fails that one check, named,
+  and goes on. See FUTURE_WORK.md, "A run that stops at the reset ask's
+  panel".
+
+## 1.3.11 — A crash continue says mid-turn only when it was
+
+- **A crash continue tells the chat the truth about its turn.** On the
+  Windows overlay, every chat continued after VS Code crashed or ran out
+  of memory was told the crash "ended its process mid-turn", even one
+  that had finished its turn. The host's row sent `mid` as a bool, and
+  the PowerShell step made it the text `"False"`, which reads as true
+  ([ConvertFrom-ChatOverlayStepCutOff](src/overlay-host.ps1)). The
+  prompt now says mid-turn only for a chat that was mid-turn.
+- **The overlay continues a chat without starting PowerShell.** The
+  crash continue, auto-continue's queued continue and a row's
+  auto-continue chip (**Don't continue** / **Continue**) used to start a
+  PowerShell for each, about a second for pwsh 7 and more for a cold
+  Windows PowerShell. The Rust host now writes and removes those jobs
+  itself (jobstore,
+  lookstep,
+  autochip), with the same
+  jobs, prompts, markers, log lines and balloons as before. PowerShell
+  still answers where the config or the jobs folder will not read. See
+  native/SPEC.md §2.12.
+- **An ask answer or queue the overlay dropped is taken back.** When
+  PowerShell would not start, the act lane dropped a waiting `ask-answer`
+  or `look-queue` step without telling the host, so the reset ask it had
+  taken off the panel stayed off, and the same continue was held back 5
+  minutes. A dropped one is now handled as a failed one: the ask is put
+  back and the continue can be sent again
+  (Lanes).
+
 ## 1.3.10 — An open hover card no longer reads its chat again and again
 
 - **Pairing through Join alone can skip the code.** Off by default:

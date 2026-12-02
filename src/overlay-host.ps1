@@ -732,6 +732,20 @@ function Invoke-ChatOverlayActStep {
       ask-watch the watcher the console's answer asked for ($H.AskRequest,
                 args.alive and args.spawned), watched here as ask-answer
                 watches its own. Done: always. request {watcher}
+      console-index
+                the Slint console's index sync (K51; the WPF console's is
+                Start-ChatConsoleIndexSync): Sync-ChatIndex for claude and
+                codex, as the console's own hidden Windows PowerShell ran
+                it. The console asks it for when the index file is 10 minutes
+                old, and never more than once in 10 minutes. Done: always.
+      console-send, console-job, console-auto
+                the Slint console's writes that its own process leaves to
+                PowerShell (K39, K42-K47, K29): Invoke-ChatOverlayConsoleSend,
+                -ConsoleJob and -ConsoleAuto, each answering with the words
+                the WPF console's status line shows, as one said event
+                (text, tone). The watcher is not asked here: request.wake
+                (now, poke or none) says which the console should ask for.
+                Done: the act happened. request: each function's own
       startup   the Rust host's start: Start-ChatqReplyStanding, the
                 watcher asked for when it stands, and the switch's notice
                 (Show-ChatOverlayAutoNotice). Done: always. request
@@ -871,6 +885,20 @@ function Invoke-ChatOverlayActStep {
         $done = $true
         $request = [ordered]@{ watcher = [string]$up }
     }
+    elseif ($Op -ceq 'console-index') {
+        $null = Sync-ChatIndex -Provider claude, codex
+        $done = $true
+    }
+    elseif ($Op -cin 'console-send', 'console-job', 'console-auto') {
+        $r = switch -CaseSensitive ($Op) {
+            'console-send' { Invoke-ChatOverlayConsoleSend $A }
+            'console-job' { Invoke-ChatOverlayConsoleJob $A }
+            default { Invoke-ChatOverlayConsoleAuto $A }
+        }
+        Add-ChatOverlayEvent $H 'said' @{ text = [string]$r.Text; tone = [string]$r.Tone }
+        $done = [bool]$r.Done
+        $request = $r.Request
+    }
     elseif ($Op -ceq 'startup') {
         $standing = $false
         try { $standing = [bool](Start-ChatqReplyStanding); if ($standing) { $null = Request-ChatqWatcher } } catch {}
@@ -884,6 +912,138 @@ function Invoke-ChatOverlayActStep {
             $o
         })
     return [ordered]@{ done = [bool]$done; say = $say; request = $request }
+}
+
+function New-ChatOverlayConsoleAnswer {
+    # what a console step answers with, for Invoke-ChatOverlayActStep to say
+    # as a said event and carry back: the words, their tone (dim or warn),
+    # whether the act happened, and the data the Slint console follows up on
+    param([string]$Text, [string]$Tone = 'dim', [bool]$Done = $false, $Request = $null)
+    [pscustomobject]@{ Text = $Text; Tone = $Tone; Done = $Done; Request = $Request }
+}
+
+function Invoke-ChatOverlayConsoleSend {
+    <#
+    The Slint console's Send where its own process may not write the job
+    (native/overlay/src/console/send.rs): Invoke-ChatConsoleSend's
+    New-ChatqJob and the words of its status line, with the screen left out -
+    the staged files go in (-MoveSources), the box and the staged dirs are
+    the console's to empty. args.kind chat or new; for a chat args.id,
+    provider, path and cwd, for a new one args.cwd and args.title (its name);
+    args.prompt, mode, model (the chat kind's own: a Codex chat's mode is
+    its sandbox, its model empty), notBefore (a stamp or null), first,
+    sendNow and files (the staged paths). The watcher is not asked: the
+    answer's request.wake says to, and the console does it. Done: queued.
+    request {error, wake, files, missed, job {id, seq, sessionId, title,
+    cwd, path, provider}}.
+    #>
+    param($A)
+    $how = @{
+        Prompt = [string]$A.prompt; Mode = [string]$A.mode; Model = [string]$A.model
+        NotBefore = (ConvertTo-ChatqDate $A.notBefore); First = [bool]$A.first; SendNow = [bool]$A.sendNow
+        Sources = @{ Files = @(@($A.files) | Where-Object { $_ } | ForEach-Object { [string]$_ }) }; MoveSources = $true
+    }
+    if ([string]$A.kind -ceq 'new') {
+        $made = New-ChatqJob -Kind new -Cwd ([string]$A.cwd) -Title ([string]$A.title) @how
+    }
+    else {
+        $row = Get-ChatqRowById ([string]$A.id) ([string]$A.provider) ([string]$A.path) ([string]$A.cwd)
+        if (-not $row) {
+            # Get-ChatConsoleMissingSay: a new chat not made yet, or one the
+            # index has not seen
+            $first = @(Get-ChatqJobs | Where-Object { $_.kind -eq 'new' -and $_.sessionId -eq [string]$A.id -and $_.state -in 'queued', 'running' })[0]
+            $text = if ($first) { "this chat is made when #$($first.seq) runs - write to it after that" }
+            else { "that chat is not in the index yet - chatindex in a shell, or wait for the console's own sync" }
+            return New-ChatOverlayConsoleAnswer $text 'warn' $false ([ordered]@{ error = 'row'; wake = $null })
+        }
+        $made = New-ChatqJob -Row $row -Info (Get-ChatqJobInfo $row) -Rule 'picked' @how
+    }
+    if ($made.Error) { return New-ChatOverlayConsoleAnswer ([string]$made.Error) 'warn' $false ([ordered]@{ error = [string]$made.Code; wake = $null }) }
+    $j = $made.Job
+    $miss = if (@($made.Missed).Count) { " - could not take in $(@($made.Missed).Count) file(s)" } else { '' }
+    $text = "queued #$($j.seq) for '$($j.title)'$(if (@($made.Files).Count) { " with $(Format-ChatqAttachSummary @($made.Files))" })$miss"
+    $req = [ordered]@{
+        error = $null; wake = 'poke'; files = @($made.Files).Count; missed = @($made.Missed).Count
+        job = [ordered]@{ id = [string]$j.id; seq = [int]$j.seq; sessionId = [string]$j.sessionId; title = [string]$j.title; cwd = [string]$j.cwd; path = [string]$j.path; provider = [string]$j.provider }
+    }
+    return New-ChatOverlayConsoleAnswer $text $(if ($miss) { 'warn' } else { 'dim' }) $true $req
+}
+
+function Invoke-ChatOverlayConsoleJob {
+    <#
+    A job button of the Slint console's details pane
+    (native/overlay/src/console/send.rs), Invoke-ChatConsoleJobAction's own
+    words: args.id the job's id (Find-ChatqJob -Exact), args.act now, first,
+    cancel, requeue, mode, model or save; args.value the chip's mode or
+    model, '' for the chat's own; args.text the edited prompt. Done: the act
+    happened. request {job, seq, wake}: wake now (Try now) or poke (First,
+    Requeue) for the console to ask the watcher with; none otherwise.
+    #>
+    param($A)
+    $j = Find-ChatqJob ([string]$A.id) -Exact
+    if (-not $j) { return New-ChatOverlayConsoleAnswer 'that job is gone' 'warn' $false ([ordered]@{ job = [string]$A.id; seq = $null; wake = $null }) }
+    $act = [string]$A.act
+    $say = ''
+    $tone = 'dim'
+    $done = $true
+    $wake = $null
+    switch -CaseSensitive ($act) {
+        'now' { Set-ChatqJobFirst $j; $wake = 'now'; $say = "#$($j.seq) tried now - it sends if nothing holds it" }
+        'first' { Set-ChatqJobFirst $j; $wake = 'poke'; $say = "#$($j.seq) moved to the front" }
+        { $_ -cin 'mode', 'model' } {
+            $value = [string]$A.value
+            $no = Set-ChatqJobRunAs $j $act $value
+            if ($no) { $say = $no; $tone = 'warn'; $done = $false; break }
+            $kindOf = if ($act -ceq 'model') { 'model' } elseif ($j.provider -eq 'codex') { 'sandbox' } else { 'mode' }
+            $say = "#$($j.seq) runs $(if ($value) { "$(if ($act -ceq 'mode') { 'in' } else { 'on' }) $value" } else { "$(if ($act -ceq 'mode') { 'in the' } else { 'on the' }) $kindOf its chat has" })"
+            # a sandbox other than the chat's stays with it after the run
+            if ($j.provider -eq 'codex' -and $act -ceq 'mode' -and (Get-ChatqCodexStickSay (ConvertTo-ChatqCodexSandbox ([string]$j.sandbox)).Sandbox $value)) { $say += ' - and the chat keeps it for later jobs' }
+        }
+        'cancel' {
+            $say = switch (Stop-ChatqJobRun $j) {
+                'cancelling' { "#$($j.seq) cancelling - stopped within a few seconds" }
+                'not running' { $done = $false; "#$($j.seq) had already ended - $($j.state)" }
+                default { "#$($j.seq) was left running by a watcher that stopped - marked failed" }
+            }
+        }
+        'requeue' {
+            $r = Reset-ChatqJob $j
+            if ($r.Error) { $say = $r.Error; $done = $false }
+            else { $wake = 'poke'; $say = "#$($j.seq) queued again$(if ($r.Landed) { ', as "continue" - the prompt already reached the chat' })" }
+        }
+        'save' {
+            if ($j.state -ne 'queued') { $say = "#$($j.seq) is $($j.state) - an edit now changes nothing"; $done = $false; break }
+            $p = Get-ChatqPromptPath $j
+            $old = if (Test-Path -LiteralPath $p -PathType Leaf) { [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8) } else { '' }
+            # the head the queue wrote stays: a prompt without it is no job's
+            $head = [regex]::Match($old, '^\s*<!--\s*chatq:.*?-->\s*', [System.Text.RegularExpressions.RegexOptions]::Singleline).Value
+            Save-ChatqText $p ($head + [string]$A.text)
+            $say = "#$($j.seq) prompt saved"
+        }
+        default { $say = "no job button $act"; $tone = 'warn'; $done = $false }
+    }
+    return New-ChatOverlayConsoleAnswer $say $tone $done ([ordered]@{ job = [string]$j.id; seq = [int]$j.seq; wake = $wake })
+}
+
+function Invoke-ChatOverlayConsoleAuto {
+    <#
+    The Slint console's per-chat auto-continue chips
+    (native/overlay/src/console/send.rs): Set-ChatConsoleAutoChat's
+    Set-ChatqAutoChat by 'the console', and the line it says - the messages
+    joined, none naming the continue it removed. args.id and args.title the
+    chat's, args.value default, always or never. Done: set.
+    #>
+    param($A)
+    $id = [string]$A.id
+    $value = [string]$A.value
+    if (-not $id) { return New-ChatOverlayConsoleAnswer 'pick a Claude chat first' 'warn' }
+    if ($value -cnotin 'default', 'always', 'never') { return New-ChatOverlayConsoleAnswer "no such choice: $value" 'warn' }
+    try {
+        $r = Set-ChatqAutoChat -Id $id -Title ([string]$A.title) -Value $value -By 'the console'
+        $say = @($r.Messages | ForEach-Object { $_.Text.Trim() }) -join ' - '
+        return New-ChatOverlayConsoleAnswer $say 'dim' $true ([ordered]@{ id = $id; value = $value; removed = @($r.Removed).Count })
+    }
+    catch { return New-ChatOverlayConsoleAnswer "auto-continue: $($_.Exception.Message)" 'warn' }
 }
 
 function Wait-ChatOverlayAskWatcher {
@@ -925,7 +1085,8 @@ function ConvertFrom-ChatOverlayStepCutOff {
         LimitUuid = [string]$R.limitUuid
     }
     if ([string]$R.why -ceq 'restart') {
-        $o['Mid'] = [string]$R.mid
+        # a bool, not [string]: "False" reads as true in Get-ChatqRestartPrompt
+        $o['Mid'] = ($R.mid -eq $true)
         $o['HostPid'] = $(if ($null -ne $R.hostPid) { [int]$R.hostPid } else { 0 })
         $o['Cause'] = [string]$R.cause
         $o['Tasks'] = @(@($R.tasks) | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ Kind = [string]$_.kind; Id = [string]$_.id; Note = [string]$_.note } })

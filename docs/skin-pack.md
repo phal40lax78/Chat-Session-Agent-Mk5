@@ -674,10 +674,15 @@ Four pieces, each pure where it can be and tested with vectors in
    hud.rs; 0.11.10 put it under the tile
    panel's mascot, which 0.11.11 took out): the `voice` as its `Name:`,
    in section 1's Character view `colours`; in Panel view or folded, the
-   tile panel says it at its foot. The line is split at its line
-   breaks, one part a box, typed at 18 ms a character, each part but the
+   tile panel says it at its foot: a marker, or with Settings → Show
+   lines in Panel view and folded on, a card beside the panel with the
+   turn in words only, no voice name - in Panel view too the picked
+   skin's, though it wears the built-in. The line is split at its line
+   breaks, one part a box, typed at 18 ms a character (Character view's
+   box; the panel's card shows the whole part at once), each part but the
    last held 1.2 s and 40 ms a character, 4 s at most; a click on it
-   finishes the typing, then turns, then dismisses. `poke`
+   finishes the typing (Character view only), then turns, then
+   dismisses. `poke`
    (a 1.5 s rest on the character with no bar, chip, card or menu over it
    there, 15 s apart at most and forced past the gates (0.11.35: a hover
    always gets a line, unless muted or a P1 or host's said is on show;

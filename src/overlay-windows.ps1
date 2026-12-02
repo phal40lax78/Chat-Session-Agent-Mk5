@@ -1699,7 +1699,7 @@ function Set-ChatOverlayAutoChoice {
 }
 
 function Set-ChatOverlayCrashChoice {
-    # The tray's Continue chats a VS Code crash cut off, through
+    # The tray's Crashed chats (Continue or Ask), through
     # Invoke-ChatOverlayVerb: config.json's top-level autoContinueCrash
     # (Set-ChatqAutoContinueCrash), read back, and a fresh look at what was
     # cut off on the next pass
@@ -5574,7 +5574,7 @@ function Invoke-ChatOverlayVerb {
             if ($busy -and $H.Mode -eq 'console') { $H.Held += @($Verb); return }
             Set-ChatOverlayAutoChoice $H $(switch ($Verb) { 'auto-on' { 'continue' } 'auto-off' { 'leave' } default { 'ask' } })
         }
-        # The tray's Continue chats a VS Code crash cut off, held the same way
+        # The tray's Crashed chats (Continue or Ask), held the same way
         { $_ -in 'crash-on', 'crash-off' } {
             if ($busy -and $H.Mode -eq 'console') { $H.Held += @($Verb); return }
             Set-ChatOverlayCrashChoice $H ($Verb -eq 'crash-on')

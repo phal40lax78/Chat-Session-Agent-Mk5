@@ -373,7 +373,6 @@ button:disabled { opacity: .45; cursor: default; }
 .abody .note { margin: 0 0 8px; color: var(--warn); font-weight: 600; }
 .astate { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; font-size: 14px; color: var(--muted); }
 .astate button { min-height: 36px; padding: 4px 12px; border-radius: 10px; border: 1px solid var(--accent); background: transparent; color: var(--accent); font: inherit; font-weight: 600; }
-.aone { display: none; width: 100%; min-height: 40px; padding: 8px 12px; border: 0; background: transparent; color: var(--fg); font: inherit; font-size: 14px; font-weight: 600; text-align: left; }
 /* the question the chat waits on (docs/phone-ask-spec.md): above the whole
    answer and the box, since it is what the chat is stopped at */
 .ask {
@@ -409,8 +408,9 @@ button:disabled { opacity: .45; cursor: default; }
 .asend { min-height: 48px; font-size: 17px; }
 @media (max-height: 520px) {
     .ask { max-height: 30vh; }
-    .answer .ahead, .answer .abody, .answer .acut, .answer .astate { display: none; }
-    .answer .aone { display: block; }
+    /* the answer stays while you type, in a box of its own that scrolls,
+       so the box and Send still fit above the keys */
+    .chat .answer .abody { max-height: 40vh; }
     .bhead .usage, .bfoot .blisten { display: none; }
 }
 /* The dark look is the game's HUD, as the overlay's quest tracker and its
@@ -3508,10 +3508,6 @@ var ChatqBoard = (function () {
         box.classList.toggle('full', !!p.full);
         if (state === 'shown' && p.payload) {
             var pl = p.payload;
-            var one = el('button', 'aone', 'Claude\'s answer - tap to read');
-            one.type = 'button';
-            one.addEventListener('click', function () { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); });
-            box.appendChild(one);
             var head = el('div', 'ahead');
             head.appendChild(el('span', 'al', B.answerHead(pl)));
             var all = el('button', '', p.full ? 'Show less' : 'Show all');

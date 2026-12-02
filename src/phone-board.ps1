@@ -494,8 +494,9 @@ function Invoke-ChatqCompose {
     if (($ok -and $act -ne 'status') -or (-not $ok -and "$say" -like '*out of date*')) { $script:ChatqBoardCache = $null }
     if (-not $NoAck) { $null = Send-ChatqComposeAck $Rc $Cid $act $ok $say $seq }
     # a change to the queue gets the usual push too: about the job, so its
-    # link answers it
-    if ($ok -and $act -notin 'status', 'answer') { [void](Send-ChatqAlert 'reply' $(if ($push) { $push } else { $say }) 1 -Loud -Job $job -Quick:$Quick) }
+    # link answers it. A job queued (send, new, continue) gets no link: the
+    # push only confirms what the board page, still open, just sent
+    if ($ok -and $act -notin 'status', 'answer') { [void](Send-ChatqAlert 'reply' $(if ($push) { $push } else { $say }) 1 -Loud -Job $job -NoReply:($act -in 'send', 'new', 'continue') -Quick:$Quick) }
     return [pscustomobject]@{ Act = $act; Ok = $ok; Say = $say; Job = $job }
 }
 

@@ -756,6 +756,15 @@ function Get-ChatqAutoJobNote {
     if (-not (Get-ChatField $Job 'auto')) { return $null }
     $p = Get-ChatqAutoMarkerPath $Job
     $m = if ($p) { Read-ChatqJson $p } else { $null }
+    return (Format-ChatqAutoJobNote $m)
+}
+
+function Format-ChatqAutoJobNote {
+    # the words of Get-ChatqAutoJobNote from the marker it read ($null when
+    # there is none): the part with no file in it, so the console's port
+    # can be checked against it. Pure.
+    param($Marker)
+    $m = $Marker
     $cutAt = if ($m) { ConvertTo-ChatqDate (Get-ChatField $m 'cutAt') } else { $null }
     $reset = if ($m) { ConvertTo-ChatqDate (Get-ChatField $m 'resetsAt') } else { $null }
     $t = 'queued by auto-continue'

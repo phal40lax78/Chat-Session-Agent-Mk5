@@ -1417,6 +1417,7 @@ function Wait-ChatqPairCandidates {
     #>
     param([datetime]$Until)
     $asked = @{}
+    $trustedSeen = $null
     Write-Host '  waiting for the phone (Ctrl+C stops waiting; the pairing stays open)' -ForegroundColor DarkGray
     while ((Get-Date) -lt $Until) {
         $cfg = Get-ChatqConfig
@@ -1429,6 +1430,12 @@ function Wait-ChatqPairCandidates {
         # a trusted pairing (reply.trustJoin) is paired by the watcher: no y/n
         # here - if it is demoted to the code flow, the question comes back
         if ($rc.PairTrusted) {
+            # an answer the watcher saved but never paired (it died between
+            # the two) would wait here unseen: after 10 s this pairs it
+            if (@(Get-ChatqPairCandidates $cfg).Count) {
+                if (-not $trustedSeen) { $trustedSeen = Get-Date }
+                elseif (((Get-Date) - $trustedSeen).TotalSeconds -ge 10) { $null = Confirm-ChatqTrustedPairing; $trustedSeen = $null }
+            }
             if ($script:ChatqPairWaitSeam) { & $script:ChatqPairWaitSeam } else { Start-Sleep -Seconds 1 }   # tests
             continue
         }

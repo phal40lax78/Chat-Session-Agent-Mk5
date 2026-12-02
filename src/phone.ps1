@@ -2360,6 +2360,8 @@ function Invoke-ChatqReply {
     $about = $job
     $n = if ($job) { "#$($job.seq)" } elseif ($Entry.seq) { "#$($Entry.seq)" } else { 'that job' }
     $say = $null
+    # a prompt queued: its push only confirms it, so it carries no link
+    $queued = $false
     $live = [bool](Get-ChatField $Entry 'live')
     # A prompt lets its job run on (-Loose); skip and stop send nothing into
     # the chat, so only their job counts (-JobOnly). The chat's transcript is
@@ -2425,6 +2427,7 @@ function Invoke-ChatqReply {
                 Complete-ChatqJob $job 'skipped' ([pscustomobject]@{ kind = 'skipped'; reason = "answered from the phone with #$($new.seq)" }) 'answered from the phone'
             }
             $about = $new
+            $queued = $true
             $say = "queued #$($new.seq) for $($new.title)$note"
             # a chat you run yourself, still on a permission prompt or a
             # question: the text cannot answer that, and the job waits (defer)
@@ -2501,9 +2504,10 @@ function Invoke-ChatqReply {
     Write-ChatqReplyLog "-> $say"
     # nothing queued for a chat you run yourself, or for one that moved on
     # with its job gone: the answer is about that chat still, so its link
-    # can take the prompt that was meant
+    # can take the prompt that was meant. A prompt queued gets no link: the
+    # push only confirms what the page, still open, just sent
     $pushAbout = if (-not $about -and ($live -or ($pick -eq 'moved-on' -and $Entry.sessionId))) { ConvertTo-ChatqLiveJob $Entry } else { $about }
-    [void](Send-ChatqAlert 'reply' $say 1 -Loud -Job $pushAbout -Quick:$Quick)
+    [void](Send-ChatqAlert 'reply' $say 1 -Loud -Job $pushAbout -NoReply:$queued -Quick:$Quick)
     return [pscustomobject]@{ Act = $act; Feedback = $say; Job = $about }
 }
 

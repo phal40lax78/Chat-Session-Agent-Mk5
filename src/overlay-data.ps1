@@ -116,6 +116,7 @@ function Get-ChatOverlayConfig {
     $clamp = { param($v, $lo, $hi) [Math]::Max($lo, [Math]::Min($hi, $v)) }
     $theme = ([string](& $get 'theme' 'dark')).ToLowerInvariant()
     $anim = ([string](& $get 'animations' 'on')).ToLowerInvariant()
+    $lines = ([string](& $get 'panelLines' 'off')).ToLowerInvariant()
     $view = ([string](& $get 'usageView' 'lines')).ToLowerInvariant()
     $panel = ([string](& $get 'panel' '')).ToLowerInvariant()
     # not $host: that is PowerShell's own
@@ -132,6 +133,8 @@ function Get-ChatOverlayConfig {
         # the native panel's motion: on, off, or windows - Windows' own
         # "Animation effects", which the panel otherwise ignores
         animations   = $(if ($anim -in 'on', 'off', 'windows') { $anim } else { 'on' })
+        # the native panel's foot: on writes the skin's line out, folded or in Panel view
+        panelLines   = $(if ($lines -in 'on', 'off') { $lines } else { 'off' })
         # dark, light, or system - Windows' own app mode, or macOS's
         theme        = $(if ($theme -in 'dark', 'light', 'system') { $theme } else { 'dark' })
         # false: compact rows, one line a chat with no prompt under it
@@ -3674,7 +3677,7 @@ function Test-ChatOverlayVerbArg {
     "delete <key>", "card <key>", "skin <id>" (a pack's id, written by
     chatq-overlay --skin-import for the panel), "reload-answer <pid>:<id> reload|later",
     "auto-chip <key> dont|continue", and a setting of its box, "config
-    opacity|maxRows|theme|recent|hudSize|characterSize|animations <value>" - a key as a row's (s:<id>,
+    opacity|maxRows|theme|recent|hudSize|characterSize|animations|panelLines <value>" - a key as a row's (s:<id>,
     c:<id>, j:<id>, recent:<id>). No other verb takes any. Pure.
     #>
     param([string]$Verb, [string]$Arg)
@@ -3685,7 +3688,7 @@ function Test-ChatOverlayVerbArg {
         { $_ -cin 'delete', 'card', 'skin' } { return ($Arg -cmatch "^$key$") }
         'reload-answer' { return ($Arg -cmatch "^$key (reload|later)$") }
         'auto-chip' { return ($Arg -cmatch "^$key (dont|continue)$") }
-        'config' { return ($Arg -cmatch '^(opacity [0-9.]{1,6}|maxRows [0-9]{1,2}|theme (dark|light|system)|recent [0-9]{1,2}|hudSize (50|100|150|200)|characterSize (50|100|150|200)|animations (on|off|windows))$') }
+        'config' { return ($Arg -cmatch '^(opacity [0-9.]{1,6}|maxRows [0-9]{1,2}|theme (dark|light|system)|recent [0-9]{1,2}|hudSize (50|100|150|200)|characterSize (50|100|150|200)|animations (on|off|windows)|panelLines (on|off))$') }
     }
     return $false
 }
@@ -4692,7 +4695,7 @@ function Invoke-ChatOverlayStep {
       delete, archive, reload-answer, config, card, auto-on, auto-ask, auto-off,
       auto-notice, crash-on, crash-off, answered-jobs, auto-chip,
       live-alert, phone-extras, act-look, look-queue, ask-answer, ask-phone, ask-watch,
-      startup
+      startup, console-index, console-send, console-job, console-auto
              the Rust host's acting verbs and its own acts: -Act's, the step's load having
              the parts they reach (src/overlay-step.ps1 names it
              Invoke-ChatOverlayActStep), given the op and args; {done, say,
@@ -4702,7 +4705,7 @@ function Invoke-ChatOverlayStep {
     $r = [ordered]@{ v = 1; ok = $false; error = 'bad step input'; w = $null; result = $null }
     $q = Read-ChatqJson $In
     $op = if ($q) { ConvertFrom-ChatqStepText $q.op } else { $null }
-    $acts = 'delete', 'archive', 'reload-answer', 'config', 'auto-on', 'auto-ask', 'auto-off', 'auto-notice', 'crash-on', 'crash-off', 'answered-jobs', 'auto-chip', 'live-alert', 'phone-extras', 'act-look', 'look-queue', 'ask-answer', 'ask-phone', 'ask-watch', 'startup'
+    $acts = 'delete', 'archive', 'reload-answer', 'config', 'auto-on', 'auto-ask', 'auto-off', 'auto-notice', 'crash-on', 'crash-off', 'answered-jobs', 'auto-chip', 'live-alert', 'phone-extras', 'act-look', 'look-queue', 'ask-answer', 'ask-phone', 'ask-watch', 'startup', 'console-index', 'console-send', 'console-job', 'console-auto'
     if (-not $q -or (Get-ChatqNativeInt $q.v) -ne 1 -or $op -isnot [string] -or ($op -cnotin 'ping', 'look' -and ($op -cnotin $acts -or -not $Act))) {
         Save-ChatqText $Out ($r | ConvertTo-Json -Depth 6); return
     }
