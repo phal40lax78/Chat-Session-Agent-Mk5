@@ -113,6 +113,20 @@ copy after its current job, and a running overlay restarts on it at once. The
 extension never writes into a folder that is a git checkout; it says when the
 scripts there are another version than itself.
 
+### Checking the install
+
+```powershell
+chatdoctor
+```
+
+One line per check, `ok`, `warn` or `fail`: the profile line, the
+watcher, the native watcher, the overlay, the `claude` and `codex` CLIs,
+a saved Claude login, the phone channel, `data/`, the chat index, the
+queue and the VS Code extension. Under each warn or fail is the command
+that mends it. It only looks: no network, no CLI is run, and no phone
+topic, key or login is printed, only whether it is there
+([Get-ChatDoctorChecks](src/discoverability.ps1)).
+
 ## Contents
 
 - [Commands](#commands)
@@ -134,13 +148,18 @@ scripts there are another version than itself.
 | | |
 |---|---|
 | `chatfind "text"` | find chats by title or message; emits objects |
+| `chatdigest [-Since 12h] [-AllProjects]` | what each chat did since then: working, waiting, idle, the last prompt, the queue's jobs ([a digest of the day](#a-digest-of-the-day)) |
+| `chatdoctor` | check the install, one line per check, and the command that mends each warn or fail ([checking the install](#checking-the-install)) |
 | `chatrm <id>` / `chatrm "title"` | delete a chat, permanently |
 | `chatarchive <id>` / `chatarchive "title"` / `chatrestore [<title>]` | put a chat away / list the archive, bring one back |
+| `chatarchive -OlderThan <days> [-WhatIf]` | put away the Claude chats idle that long, before Claude Code's own cleanup deletes them |
 | `chatclean [-Provider claude\|copilot\|codex] [-Force]` | delete ghost chats left behind by the VS Code list (`-Force`: no checkbox list, delete every ghost found); list again chats Claude Code hid |
 | `chatq <title\|id> [-Prompt s]` | queue a prompt for that chat; without `-Prompt` an editor tab opens |
 | `chatq <title> -Continue` | queue *"Continue from where you left off."* for a chat the limit cut off |
 | `chatq -New <folder> [<name>] [-Prompt s]` | queue a prompt for a [new chat](#a-new-chat) in that folder |
 | `chatq -AutoContinue ask\|on\|off` | once the limit is over, ask to continue what it cut off (the default); [continue each by itself](#auto-continue); or only mark them |
+| `chatq -Reserve '5h=20,week=15'` / `off` | keep that much of each usage window free: queued jobs wait past it ([a usage reserve](#a-usage-reserve)) |
+| `chatq <title> -Prompt s -Every 'weekdays 09:00'` | send the prompt again on a schedule: `2h`, `daily 09:00`, `mon,thu 09:00` ([a prompt that repeats](#a-prompt-that-repeats)) |
 | `chatq <title> -AutoContinue always\|never\|default` | one chat's own [auto-continue](#auto-continue) |
 | `chatq <title> -Attach a.png, b.pdf` / `-Paste` | send files, a screenshot or the clipboard with the prompt |
 | `chatq <n>` | open queued prompt *n* in the editor — edits count until it is sent |
@@ -355,13 +374,40 @@ right before it reloads the window, for a queued run or for a new version
 of itself ([When chatq itself
 updates](#chats-open-in-vs-code-and-the-extension)).
 
+### A digest of the day
+
+```powershell
+chatdigest                  # the chats that moved in the last day
+chatdigest -Since 12h       # or 90m, or a time like 09:00
+```
+
+The chats that did anything since then, newest first: their project,
+whether each is working, waits on you or is idle, the last prompt typed
+and what the queue's jobs for it did (from `data/logs/jobs.log`). One
+screen, eight chats; a count says how many more there were.
+`-AllProjects` and `-Provider` work as `chatfind`'s do
+([Get-ChatDigest](src/chatrm.ps1)).
+
 ## Archive and restore
 
 ```powershell
 chatarchive 'Old experiment'         # out of the way, not gone
 chatrestore                          # what is archived
 chatrestore 'Old experiment'         # back where it was
+chatarchive -OlderThan 25 -WhatIf    # which chats have sat idle over 25 days
+chatarchive -OlderThan 25            # put those away, asked once
 ```
+
+- **Before Claude Code's own cleanup:** Claude Code deletes a chat left
+  idle longer than `cleanupPeriodDays` in its `settings.json`, 30 days
+  unless set. `chatarchive -OlderThan <days>` puts away every Claude chat
+  of this project (all projects with `-AllProjects`) whose transcript has
+  not been written in that many days. Claude Code's cleanup never looks
+  in `data/archive`. It says the cleanup's days first, lists the chats
+  oldest first, and asks once for the whole list; `-Force` skips the
+  question and `-WhatIf` only lists them. A title narrows the list. Each
+  chat goes as `chatarchive` would put it away alone, so one open in a
+  window or with a job queued is kept, saying why. Claude chats only.
 
 - **Claude:** the transcript and its leftovers move into
   `data/archive/claude/<id>/`, with a manifest of where each came from.
@@ -606,6 +652,47 @@ overlay [asks](#when-the-limit-is-over), or with
 [auto-continue](#auto-continue) on it is done by itself. A continue chatq
 queued itself is dropped if the chat moved on meanwhile, and so is a
 `-Continue`; one you ask for again with `chatqrun <n>` is always sent.
+
+### A usage reserve
+
+```powershell
+chatq -Reserve '5h=20,week=15'    # keep 20% of the 5h window and 15% of the week free
+chatq -Reserve off
+```
+
+A reset can let several queued prompts and auto-continues go at once,
+and they can spend a new window before you sit down. With a reserve,
+queued jobs, auto-continues among them, wait while a window has used
+its share: with `5h=20`, a job waits once the 5-hour window is at 80% or
+more, until a minute after that window resets. `chatqlist` says why:
+`17:01 (keeps 20% of 5h)`. Only the 5-hour and the weekly window count,
+not a model's own week. A job sent now from the console or the panel
+still goes; `chatqrun -Now` does not lift the reserve, but
+`chatq -Reserve off` does.
+
+The figure is the overlay's live usage. With the overlay closed, or its
+figure stale or over 30 minutes old, nothing is held and the queue
+works as without a reserve. The setting is `usage.reserve` in
+`data/config.json`.
+
+### A prompt that repeats
+
+```powershell
+chatq 'card redesign' -Prompt 'weekly digest' -Every 'weekdays 09:00'
+chatq 'card redesign' -Prompt 'check the build' -Every 2h -In 10m
+```
+
+The schedule is `2h` or `90m` (15 minutes or more), `daily 09:00`,
+`weekdays 09:00` or `mon,thu 09:00`, on the local clock. `-In` or `-At`
+set the first run. Each run that ends done or failed queues the next
+copy, the same prompt for the same chat
+([Add-ChatqRepeat](src/commands.ps1)). A run that came late (the PC
+slept) queues one copy for the next slot, not one per slot missed.
+
+Cancelling a run, `chatqrm` on the waiting copy, or the chat going away
+ends the series. Each new copy is a line in `jobs.log`, and `chatqlist`
+shows `repeats every 2h` under it. Not with `-New`, `-Continue`,
+`-Attach` or `-Paste`.
 
 ### When the limit is over
 
@@ -876,6 +963,12 @@ one again.
   caches only refresh when the tool itself runs, so a reading over an hour old
   is marked `stale`, and the window that is blocked reads `limited`
   (`5h limited`) rather than a percentage from before the limit.
+  A window used fast enough to run out before it resets says when:
+  `5h 62% - runs out ~14:20`, `week 71% - runs out ~Thu 18:00`. The
+  pace is the average since the window opened (its reset less 5 hours,
+  or less 7 days), taken from the reading's own time, so a stale reading
+  says nothing; nor does a window under 10%, one open under 15 minutes,
+  or one already limited.
 - **Job numbers** start again at #1 once no open job holds one. A failed job
   holds its number for 12 hours after it ended; after that a new job may
   take it. A finished job keeps its old number, so `chatq <n>` opens the
@@ -2191,7 +2284,8 @@ across brings up nothing, and it shows once per visit to a row. Where it
 came up under the pointer, a click in its first 300 ms does not count - it
 was on its way to what is under the panel before the chip could be seen -
 and **click again** shows (beside the bin on the PowerShell panel, on the tile's right part on the Rust host); one after that counts, as does
-any once the pointer has been off it. From the click on, the chip says `opening` there, and a
+any once the pointer has been off it. From the click on, till the open ends, the row's mark (a
+Recent line's dot) is a turning wheel in Panel view, hovered or not, and a
 marker at the foot of the panel, under every row, says on its card - and
 the chat's own card says too -
 `opening '<title>'`, then `now tracking '<title>'` for 5 s, or
@@ -2413,7 +2507,13 @@ character go on moving while it is open. From the top:
 - the two views, the one on show dotted, with the chord
   **Ctrl+Alt+Shift+D** beside them (the chord switches between them from
   anywhere);
-- **Skin**;
+- **Skin**: the packs, then the skin's own choices - **Show lines in
+  Panel view and folded** (off by default), which shows your skin's
+  line in a card beside the panel instead of only a marker, **Character
+  size** (50, 100, 150 or 200 %, default 150), which scales the
+  character, its tags and the bar over it, and **HUD size** (the same
+  four), which scales Character view's speech box, card, gauges and
+  quests - then Refresh, Import pack... and Export pack;
 - **Demo mode**, in a checkout only. A console of its own lists
   triggers, a key each, on this overlay as it is, with your real
   settings and skin (`tools/overlay_scene.py --menu --live`); **P**
@@ -2429,13 +2529,9 @@ character go on moving while it is open. From the top:
   console and no mouse. The manual is [docs/overlay-demo.md](docs/overlay-demo.md);
 - **Settings**: Theme, Recent chats, Cut-off chats and **Crashed chats** (Continue or Ask), and the
   panel's opacity (100 to 50 %) and rows (3 to 20) in steps, and
-  **HUD size** (50, 100, 150 or 200 %, default 150), which scales
-  Character view's speech box, card, gauges and quests, **Character
-  size** (the same four), which scales the character, its tags and the
-  bar over it, and **Animations** (On, the default; Off; or As
-  Windows, which follows Windows' own Animation effects), and **Show
-  lines in Panel view and folded** (off by default), which shows your
-  skin's line in a card beside the panel instead of only a marker;
+  **Animations** (On, the default; Off; or As Windows, which follows
+  Windows' own Animation effects): the panel and your chats, where the
+  Skin menu is the character's;
 - the version and the hotkey.
 
 Hide, collapse and Quit are the bar's buttons, a click on a gauge
@@ -2460,13 +2556,13 @@ palette (Windows only).
 **Panel view** - the view the first time the panel starts,
 for when someone else can see your screen - is the tile panel alone, no
 character, and the panel and the tray look and speak as the plain
-built-in skin whatever skin you picked (its lines too, unless Settings →
+built-in skin whatever skin you picked (its lines too, unless Skin →
 Show lines in Panel view and folded is on, below). **Character view** is the HUD
 below with your skin, the built-in one included, and the skin says how
 long Panel view was on. Both work with every skin, the view stays as
 you left it across restarts, and picking a skin from the Skin menu
 switches to Character view so the pick shows.
-Its lines are a marker at the foot unless Settings → Show lines in
+Its lines are a marker at the foot unless Skin → Show lines in
 Panel view and folded is on; then the line shows in a card beside the
 panel, toward the screen's middle, in the panel's frame with its words
 only, one turn at a time (a click shows the next turn, and on the last
@@ -2856,10 +2952,10 @@ chatoverlay -Recent 10            # ten chats not open under the rest; 0 for non
 | `width` | 380 | macOS: pixels at 100% scaling, 260–800; `chatoverlay -Width 460`. The Windows panel is as wide as a tile, whatever this says |
 | `maxRows` | 8 | 1–30; the rest become `+3 more · 2 idle`, and so do the rows that would run past the screen's bottom from wherever the panel sits. The panel's top or bottom edge (kept as you let go), the settings box or the native menu's Settings, or `chatoverlay -Rows 12` |
 | `opacity` | 0.94 | 0.3–1; the settings box's slider, the native menu's Settings (steps), or `chatoverlay -Opacity 85`. In Character view it fades the gauge and quest windows, the tags and the bar, never the character |
-| `hudSize` | 150 | 50–200 (%); the native menu's Settings → HUD size offers 50, 100, 150 and 200. Scales Character view's HUD (card, speech box, gauges, quests, QUEST COMPLETE, NEW QUEST and QUEST FAILED banners) against the monitor's scale; 150 is the game's size. Panel view, menus and chips are not scaled |
-| `characterSize` | 150 | 50–200 (%); Settings → Character size, the same four. Scales Character view's stage (the character and its tags), as `hudSize` does the HUD; the bar over it stays at the default size |
+| `hudSize` | 150 | 50–200 (%); the native menu's Skin → HUD size offers 50, 100, 150 and 200. Scales Character view's HUD (card, speech box, gauges, quests, QUEST COMPLETE, NEW QUEST and QUEST FAILED banners) against the monitor's scale; 150 is the game's size. Panel view, menus and chips are not scaled |
+| `characterSize` | 150 | 50–200 (%); Skin → Character size, the same four. Scales Character view's stage (the character and its tags), as `hudSize` does the HUD; the bar over it stays at the default size |
 | `animations` | `on` | `on`, `off` or `windows`; the native menu's Settings → Animations. Whether the native panel moves: `on` whatever Windows says, `off` never, `windows` as Windows' own Animation effects. The look switch's short fade plays either way |
-| `panelLines` | `off` | `on` or `off`; the native menu's Settings → Show lines in Panel view and folded. `on` shows your picked skin's line (in Panel view too, where the rest stays the built-in's) in a card beside the tile panel, folded or in Panel view; a click on it shows the next part or puts it away. Character view opened out is not changed. Lines can name your chats |
+| `panelLines` | `off` | `on` or `off`; the native menu's Skin → Show lines in Panel view and folded (Settings in a panel-only build, which has no Skin menu). `on` shows your picked skin's line (in Panel view too, where the rest stays the built-in's) in a card beside the tile panel, folded or in Panel view; a click on it shows the next part or puts it away. Character view opened out is not changed. Lines can name your chats |
 | `theme` | `dark` | `dark` is the cyber look: blue-black with cyan lines, project names and accent (a faint cyan under the pointer), warm white text, gold for what waits on you and warns, red for cut off and errors, mint green for work in Panel view (cyan in Character view), the chats' titles in a condensed face (Bahnschrift) in the console; `light` is the plain one, and `system` follows the OS; `chatoverlay -Theme system` |
 | `prompts` | `true` | `false`: compact rows - on macOS and in `-Print` no prompt lines, one line a chat, good for screen sharing. The Windows panel's row is its tile alone either way. Named from when every full row showed its prompt. `chatoverlay -Compact on` |
 | `chipDelayMs` | 400 | 100–3000; how long the pointer rests on a row before its open chip and card come (the short card; it expands when the pointer moves onto it); `chatoverlay -ChipDelay 250` |

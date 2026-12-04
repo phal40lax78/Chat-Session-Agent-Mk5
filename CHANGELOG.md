@@ -1,5 +1,90 @@
 # Changelog
 
+## 1.3.20 — A prompt that repeats, a check of the install, and a digest of the day
+
+- **`chatq -Every` sends the same prompt to a chat on a schedule.**
+  `chatq 'card redesign' -Prompt 'weekly digest' -Every 'weekdays 09:00'`
+  queues the prompt, and each run that ends done or failed queues the
+  next one ([Add-ChatqRepeat](src/commands.ps1)). The schedule is `2h`
+  or `90m` (15 minutes or more), `daily 09:00`, `weekdays 09:00` or
+  `mon,thu 09:00`, on the local clock; `-In` or `-At` set the first run.
+  A run that came late (the PC slept) queues one copy for the next slot,
+  not one per slot missed. Cancelling a run, `chatqrm` on the waiting
+  copy, or the chat going away ends the series; each new copy is a line
+  in `jobs.log`, and `chatqlist` shows `repeats every 2h` under it. Not
+  with `-New`, `-Continue`, `-Attach` or `-Paste`.
+- **`chatdoctor` checks the install and says what to run.** One line per
+  check, `ok`, `warn` or `fail`, for the profile line, the watcher, the
+  native watcher, the overlay, the claude and codex CLIs, a saved Claude
+  login, the phone channel, `data/`, the chat index, the queue and the
+  VS Code extension; under each warn or fail the command that mends it
+  ([Get-ChatDoctorChecks](src/discoverability.ps1)). It only looks: no
+  network, no CLI run, and no topic, key or login is printed.
+- **`chatdigest` says what each chat did since a time.** `chatdigest`
+  (the last day), `-Since 12h`, `90m` or `09:00`: the chats that moved,
+  newest first, with their project, whether each is working, waits on
+  you or is idle, the last prompt typed and what the queue's jobs for it
+  did ([Get-ChatDigest](src/chatrm.ps1)). `-AllProjects` and `-Provider`
+  as `chatfind`'s.
+
+## 1.3.19 — A turning wheel while a chat opens
+
+- **A chat being opened shows a turning wheel, hovered or not.** The
+  chip's `opening` word showed only while the pointer was on the row. In
+  Panel view the row's mark, or a Recent line's dot, is now a wheel that
+  turns from the click till the open ends
+  (panel::build,
+  App::frame); the chip says
+  nothing. Character view has no wheel.
+
+## 1.3.18 — A usage reserve, a window's pace, and old chats put away in one go
+
+- **A usage reserve keeps part of each window free for you.**
+  `chatq -Reserve '5h=20,week=15'` makes queued jobs, auto-continues
+  among them, wait while the 5-hour window is at 80% or more, or the
+  week at 85%, until a minute after that window resets; `off` clears
+  it. Without it a reset can let several queued chats spend a new
+  window before you sit down. `chatqlist` and the board say why a job
+  waits, `17:01 (keeps 20% of 5h)`. A job sent now from the console or
+  the panel still goes, and a model's own week does not count. The
+  figure is the overlay's live usage: with the overlay closed, or its
+  figure stale or over 30 minutes old, nothing is held. Both watchers
+  hold alike ([Get-ChatqReserveHold](src/queue.ps1),
+  reserve::hold). Off by
+  default; the setting is `usage.reserve` in `data/config.json`. The
+  panel's rows do not say why yet.
+- **`chatqlist` says when a window runs out at its pace.** A window used
+  fast enough to run out before it resets reads `5h 62% - runs out
+  ~14:20` or `week 71% - runs out ~Thu 18:00`: the average pace since
+  the window opened, from the reading's own time
+  ([Get-ChatqUsagePace](src/alerts.ps1)). Nothing for a stale reading, a
+  window under 10% or open under 15 minutes, or one already limited.
+- **`chatarchive -OlderThan <days>` puts away old chats in one go,
+  before Claude Code's own cleanup deletes them.** Claude Code deletes a
+  chat idle longer than `cleanupPeriodDays` (30 days unless set). The
+  command says that number, lists this project's Claude chats whose
+  transcript has not been written in the days given, oldest first, and
+  asks once; `-Force` skips the question, `-WhatIf` only lists, and
+  `-AllProjects` widens it. Each chat goes as `chatarchive` would put it
+  away alone, so one open in a window or with a job queued is kept
+  ([Invoke-ChatTake](src/chatrm.ps1)). `chatarchive -WhatIf` without
+  `-OlderThan` refuses rather than archive.
+- **Publish uploads to the Marketplace itself.** When the Marketplace
+  does not list the version yet, the Publish task runs `vsce publish
+  --azure-credential` signed in as the account `az login` last used - the
+  publisher's owner, so no token (Publish-Marketplace).
+  Only when that fails does it open the manage page for the upload by hand,
+  as before; `s` still skips the Marketplace. Sign in once with `az login
+  --tenant <the Default Directory's ID> --allow-no-subscriptions`
+  (docs/marketplace-spec.md, "Publishing from this PC").
+- **The tray menu's Skin holds the character's choices.** Show lines in
+  Panel view and folded, Character size and HUD size moved from Settings
+  to Skin, between the packs and Refresh; Settings keeps the panel's and
+  the chats' (Theme, Recent chats, Cut-off and Crashed chats, Panel
+  opacity and rows, Animations) (trayicon.skin_menu).
+  A panel-only build has no Skin menu, so its Show lines stays in
+  Settings. The settings and their config.json keys are unchanged.
+
 ## 1.3.17 — A chat's open from the panel with no PowerShell, opt-in
 
 - **The phone's page keeps Claude's answer open while you type.** With

@@ -370,7 +370,8 @@ function Repair-ChatqInterrupted {
     foreach ($j in @(Get-ChatqJobs | Where-Object { $_.state -eq 'running' })) {
         if ($j.runnerPid -eq (Get-ChatqRunnerPid)) { continue }
         $cancel = Join-Path $script:ChatqQueueDir "$($j.id).cancel"
-        if (Test-Path -LiteralPath $cancel) { Remove-Item -LiteralPath $cancel -Force -EA SilentlyContinue }
+        $wasStopped = Test-Path -LiteralPath $cancel
+        if ($wasStopped) { Remove-Item -LiteralPath $cancel -Force -EA SilentlyContinue }
         if ($j.path -and (Test-ChatqPromptLanded $j.path ([string](Read-ChatqPrompt $j)) $j.startedAt $j.provider)) {
             Set-ChatqProp $j 'retryAs' 'continue'
         }
@@ -378,6 +379,9 @@ function Repair-ChatqInterrupted {
         Set-ChatqProp $j 'result' ([pscustomobject]@{ kind = 'failed'; reason = "interrupted - the watcher stopped mid-run; chatqrun $($j.seq) sends it again" })
         Set-ChatqProp $j 'endedAt' (Get-ChatqStamp)
         Set-ChatqJobState $j 'failed' 'interrupted'
+        # a repeating series goes on past a watcher that died mid-run - not
+        # one chatqrun -Stop had asked to stop
+        if (-not $wasStopped -and (Get-ChatField $j 'every')) { try { Add-ChatqRepeat $j 'interrupted' } catch {} }
         [void](Send-ChatqAlert 'failed' "$($j.title) $($script:ChatqDot) interrupted mid-run" 2 -Job $j)
         # the run-state it left still says it goes on: ended, so a window
         # takes back the tab its handover closed. Its handover's id kept as
@@ -427,8 +431,18 @@ function Complete-ChatqJob {
     if ($endPath) { try { $fi = [System.IO.FileInfo]::new($endPath); if ($fi.Exists) { $endLen = [int64]$fi.Length } } catch {} }
     Set-ChatqProp $Job 'endLen' $endLen
     Set-ChatqProp $Job 'runnerPid' $null
-    if ($Existing) { return (Set-ChatqJobState $Job $State $Why -Existing) }
+    # a repeating job's next copy (Add-ChatqRepeat): here, so both watchers
+    # have it - chatqd's pick step and its job-write complete end a job
+    # through this function. The catch: a job already ended must not throw
+    # for want of its next copy (a part set without commands.ps1, say).
+    $again = { if ($State -in 'done', 'failed' -and (Get-ChatField $Job 'every')) { try { Add-ChatqRepeat $Job $Why } catch {} } }
+    if ($Existing) {
+        $moved = Set-ChatqJobState $Job $State $Why -Existing
+        if ($moved) { & $again }
+        return $moved
+    }
     Set-ChatqJobState $Job $State $Why
+    & $again
 }
 
 function Set-ChatqJobDeferred {
@@ -1283,8 +1297,9 @@ function Test-ChatqJobFound {
 
 function Get-ChatqDueTime {
     # when the watcher may next pick this job: the latest of its lane's limit
-    # (a minute after the reset), its lane's next overload check, -At/-In, and
-    # a busy chat's deferral. $null means now.
+    # (a minute after the reset), its lane's next overload check, its lane's
+    # usage reserve ($W.reserve, set once a pass; not for a job sent now),
+    # -At/-In, and a busy chat's deferral. $null means now.
     param($W, $Job, [datetime]$Now)
     $lane = Get-ChatqLane $Job
     $times = @()
@@ -1292,6 +1307,8 @@ function Get-ChatqDueTime {
     if ($b -and $b.Until -gt $Now) { $times += $b.Until.AddSeconds(60) }
     $o = $W.outage[$lane]
     if ($o -and $o.NextCheck -gt $Now) { $times += $o.NextCheck }
+    $rv = if ($W.reserve -and -not (Get-ChatField $Job 'sendNow')) { $W.reserve[$lane] }
+    if ($rv -and $rv.Until -gt $Now) { $times += $rv.Until }
     $nb = ConvertTo-ChatqDate $Job.notBefore
     if ($nb -and $nb -gt $Now) { $times += $nb }
     $du = ConvertTo-ChatqDate $Job.deferUntil
@@ -1485,6 +1502,9 @@ function Invoke-ChatqWatchLoop {
             # whether a job waits for its own -At, the time the user chose
             $dueAt = $null
             $atHeld = $false
+            # the usage reserve's hold on each lane (Get-ChatqDueTime); a
+            # figure that cannot be read holds nothing, never the watcher
+            $W.reserve = try { Get-ChatqReserveHolds $queued $now } catch { @{} }
             foreach ($j in $queued) {
                 # A job its own id does not find is passed over, as a job
                 # file that does not read is: left queued and unwritten - a

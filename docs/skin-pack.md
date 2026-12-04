@@ -381,7 +381,7 @@ what the user just did and must not vanish.
 - At start and on Skin > Refresh the overlay reads
   `data/skins/*/skin.json`; `data` is the folder `chatq-overlay.exe <data folder>`
   is given (the same one the Brain uses as `data/brain/`).
-- Right-click menu (tray and panel): `Skin > Default, My Pack, ..., Refresh, Import pack..., Export pack >`.
+- Right-click menu (tray and panel): `Skin > Default, My Pack, ..., Show lines in Panel view and folded, Character size >, HUD size >, Refresh, Import pack..., Export pack >`.
   The list is `name` per valid manifest, sorted, `Default` first. A tick on
   the one on show.
 - The choice is `skin: "<id>"` in `data/overlay-state.json`, next to lock,
@@ -674,7 +674,7 @@ Four pieces, each pure where it can be and tested with vectors in
    hud.rs; 0.11.10 put it under the tile
    panel's mascot, which 0.11.11 took out): the `voice` as its `Name:`,
    in section 1's Character view `colours`; in Panel view or folded, the
-   tile panel says it at its foot: a marker, or with Settings → Show
+   tile panel says it at its foot: a marker, or with Skin → Show
    lines in Panel view and folded on, a card beside the panel with the
    turn in words only, no voice name - in Panel view too the picked
    skin's, though it wears the built-in. The line is split at its line

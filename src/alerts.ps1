@@ -701,9 +701,13 @@ function Get-ChatqEta {
     # whose words are that clock time - none tied behind another, none
     # waiting on words. The overlay's row clocks count down to it. Never -At:
     # names are case-blind, and a typed $At would be the loop's $at.
-    param([object[]]$Jobs, [hashtable]$Blocks, [hashtable]$SendAt)
+    # -Reserve: each lane's usage reserve hold (Get-ChatqReserveHolds), the
+    # time a job not sent now waits for and "keeps 20% of 5h" for its words;
+    # read as the watcher reads it when not given.
+    param([object[]]$Jobs, [hashtable]$Blocks, [hashtable]$SendAt, [hashtable]$Reserve)
     $eta = @{}
     $now = Get-Date
+    if ($null -eq $Reserve) { $Reserve = Get-ChatqReserveHolds @($Jobs | Where-Object { $_.state -eq 'queued' }) $now }
     $running = @($Jobs | Where-Object { $_.state -eq 'running' }) | Select-Object -First 1
     $ahead = $running
     $tied = @{}
@@ -729,7 +733,11 @@ function Get-ChatqEta {
         }
         $ra = ConvertTo-ChatqDate $j.retryAt
         if ($ra -and $ra -gt $now) { $times += $ra; if (-not $why) { $why = 'retry' } }
+        $rv = if (-not (Get-ChatField $j 'sendNow')) { $Reserve[$lane] }
+        if ($rv -and $rv.Until -gt $now) { $times += $rv.Until }
         $at = $times | Where-Object { $_ -gt $now } | Sort-Object -Descending | Select-Object -First 1
+        # the reserve's words only when it is what the job waits for last
+        if ($rv -and $at -eq $rv.Until -and $why -ne 'overloaded') { $why = $rv.Why }
         $eta[$j.id] = if ($why -eq 'overloaded') { "when $(Format-ChatqProvider $lane) is back" }
         elseif ($words -and $why -eq $words -and $at -eq $du) { $words }
         elseif ($at) {
@@ -789,6 +797,23 @@ function Get-ChatqStatusLine {
     return 'chatq ' + $script:ChatqDot + ' ' + ($parts -join " $($script:ChatqDot) ")
 }
 
+function Get-ChatqUsagePace {
+    # When a window runs out, if it keeps the pace it has had since it
+    # opened (the average, like ccusage's block burn rate - there is no
+    # sample history): the local time, or $null when that is after the
+    # reset, there is too little to go on, or the window is full. -AsOf is
+    # when the figure was read, not now: an old figure must not invent pace.
+    param([string]$Label, [double]$Percent, $ResetsAt, [datetime]$AsOf, [switch]$Limited, [datetime]$Now = (Get-Date))
+    if ($Limited -or $Percent -lt 10 -or $Percent -ge 100 -or -not $ResetsAt -or $ResetsAt -le $Now) { return $null }
+    $len = if ($Label -eq '5h') { [TimeSpan]::FromHours(5) } else { [TimeSpan]::FromDays(7) }
+    $elapsed = $AsOf - ($ResetsAt - $len)
+    if ($elapsed.TotalMinutes -lt 15) { return $null }
+    $out = $AsOf.AddTicks([long]($elapsed.Ticks * (100 - $Percent) / $Percent))
+    # one already past would be a figure the real state has moved on from
+    if ($out -lt $ResetsAt -and $out -gt $Now) { return $out }
+    return $null
+}
+
 function Get-ChatqUsage {
     # How much of each window is used. Claude's comes from the utilisation it
     # caches in .claude.json, Codex's from the newest rollout's rate_limits -
@@ -799,13 +824,17 @@ function Get-ChatqUsage {
     # Codex's is -CodexHome's: by default the home chatq lists Codex chats
     # from, the overlay's too - not $env:CODEX_HOME as it reads now, which a
     # shell can point at another account after chatq loaded.
+    # Each entry also has Windows: the numbers behind each part (Text is the
+    # part itself), for the pace chatqlist adds (Get-ChatqUsagePace).
     param([string]$CodexHome = $script:ChatCodexHome)
     $out = [System.Collections.Generic.List[object]]::new()
+    $win = { param($t, $l, $p, $r, $lim) [pscustomobject]@{ Text = $t; Label = $l; Percent = [double]$p; ResetsAt = $r; Limited = [bool]$lim } }
     $label = { param($d) if ($d.Date -eq (Get-Date).Date) { $d.ToString('HH:mm') } else { $d.ToString('ddd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture) } }
     try {
         $path = if ($env:CLAUDE_CONFIG_DIR) { Join-Path $env:CLAUDE_CONFIG_DIR '.claude.json' } else { Join-Path $HOME '.claude.json' }
         $u = Read-ChatqCachedUtilization $path
         if ($u) {
+            $wins = [System.Collections.Generic.List[object]]::new()
             $parts = @(foreach ($l in @($u.utilization.limits)) {
                     if (-not $l) { continue }
                     $p = [int][Math]::Round([double]$l.percent)
@@ -813,7 +842,7 @@ function Get-ChatqUsage {
                     $rs = if ($l.resets_at) { ConvertTo-ChatqResetDate $l.resets_at } else { $null }
                     if ($rs -and $rs -le (Get-Date)) { $p = 0 }
                     $scoped = $l.PSObject.Properties['scope'] -and $l.scope
-                    switch ([string]$l.kind) {
+                    $txt = switch ([string]$l.kind) {
                         'session' { "5h $p%" }
                         'five_hour' { "5h $p%" }
                         { $_ -in 'weekly_all', 'seven_day', 'weekly' } { "week $p%" }
@@ -825,10 +854,14 @@ function Get-ChatqUsage {
                             }
                         }
                     }
+                    if ($txt) {
+                        $wins.Add((& $win $txt ($txt -replace ' \d+%$') $p $rs ($p -ge 100)))
+                        $txt
+                    }
                 })
             if ($parts) {
                 $at = [System.DateTimeOffset]::FromUnixTimeMilliseconds([int64]$u.fetchedAtMs).LocalDateTime
-                $out.Add([pscustomobject]@{ Provider = 'Claude'; Parts = $parts; AsOf = & $label $at; AsOfAt = $at })
+                $out.Add([pscustomobject]@{ Provider = 'Claude'; Parts = $parts; Windows = $wins.ToArray(); AsOf = & $label $at; AsOfAt = $at })
             }
         }
     }
@@ -844,12 +877,17 @@ function Get-ChatqUsage {
         $lu = if ($h -and $h.PSObject.Properties['usage']) {
             @($h.usage | Where-Object { $_ -and $_.provider -eq 'Claude' -and $_.source -eq 'live' -and $_.at })[0]
         }
-        $parts = if ($lu -and $lu.PSObject.Properties['windows']) {
-            @($lu.windows | Where-Object { $_ -and $_.label } | ForEach-Object { "$($_.label) $([int][Math]::Round([double]$_.percent))%" })
+        $wins = if ($lu -and $lu.PSObject.Properties['windows']) {
+            @($lu.windows | Where-Object { $_ -and $_.label } | ForEach-Object {
+                    $p = [int][Math]::Round([double]$_.percent)
+                    $rs = if ($_.PSObject.Properties['resetsAt'] -and $_.resetsAt) { [System.DateTimeOffset]::FromUnixTimeMilliseconds([int64]$_.resetsAt).LocalDateTime } else { $null }
+                    & $win "$($_.label) $p%" ([string]$_.label) $p $rs ($_.PSObject.Properties['limited'] -and $_.limited)
+                })
         }
+        $parts = @($wins | ForEach-Object { $_.Text })
         if ($parts) {
             $at = [System.DateTimeOffset]::FromUnixTimeMilliseconds([int64]$lu.at).LocalDateTime
-            $live = [pscustomobject]@{ Provider = 'Claude'; Parts = $parts; AsOf = & $label $at; AsOfAt = $at }
+            $live = [pscustomobject]@{ Provider = 'Claude'; Parts = $parts; Windows = @($wins); AsOf = & $label $at; AsOfAt = $at }
             $old = @($out | Where-Object { $_.Provider -eq 'Claude' })[0]
             if (-not $old) { $out.Insert(0, $live) }
             elseif ($at -gt $old.AsOfAt) { $out[$out.IndexOf($old)] = $live }
@@ -860,17 +898,19 @@ function Get-ChatqUsage {
         # the newest snapshot, read as the overlay and the limit check read it
         $cs = Find-ChatqCodexLimitSnapshot -HomeDir (Get-ChatqHomeDir 'codex' $CodexHome)
         if ($cs) {
+            $wins = [System.Collections.Generic.List[object]]::new()
             $parts = @(foreach ($w in @($cs.Limits)) {
                     # a window whose reset passed is empty, as the overlay
                     # reads it (ConvertTo-ChatOverlayUsage): the last
                     # rollout can be days old, and its 3% long gone
-                    if ($w.ResetsAt -and $w.ResetsAt -le (Get-Date)) { "$($w.Label) 0%"; continue }
+                    if ($w.ResetsAt -and $w.ResetsAt -le (Get-Date)) { $wins.Add((& $win "$($w.Label) 0%" $w.Label 0 $w.ResetsAt $false)); "$($w.Label) 0%"; continue }
                     $p = "$($w.Label) $([int][Math]::Round($w.Percent))%"
+                    $wins.Add((& $win $p $w.Label $w.Percent $w.ResetsAt ($w.Percent -ge 100)))
                     if ($w.Percent -ge 100 -and $w.ResetsAt) { $p += ", resets $(& $label $w.ResetsAt)" }
                     $p
                 })
             $at = $cs.At
-            if ($parts) { $out.Add([pscustomobject]@{ Provider = 'Codex'; Parts = $parts; AsOf = if ($at) { & $label $at } else { $null }; AsOfAt = $at }) }
+            if ($parts) { $out.Add([pscustomobject]@{ Provider = 'Codex'; Parts = $parts; Windows = $wins.ToArray(); AsOf = if ($at) { & $label $at } else { $null }; AsOfAt = $at }) }
         }
     }
     catch {}
@@ -890,19 +930,21 @@ function Get-ChatqUsage {
         }
         $theirs = if ($lu) { [string](Get-ChatField $lu 'home') } else { '' }
         if ($mine -and $theirs -and (Get-ChatqFolderKey $mine) -eq (Get-ChatqFolderKey $theirs)) {
+            $wins = [System.Collections.Generic.List[object]]::new()
             $parts = if ($lu -and $lu.PSObject.Properties['windows']) {
                 @(foreach ($w in @($lu.windows)) {
                         if (-not $w -or -not $w.label) { continue }
                         $rs = if ($w.PSObject.Properties['resetsAt'] -and $w.resetsAt) { [System.DateTimeOffset]::FromUnixTimeMilliseconds([int64]$w.resetsAt).LocalDateTime } else { $null }
-                        if ($rs -and $rs -le (Get-Date)) { "$($w.label) 0%"; continue }
+                        if ($rs -and $rs -le (Get-Date)) { $wins.Add((& $win "$($w.label) 0%" ([string]$w.label) 0 $rs $false)); "$($w.label) 0%"; continue }
                         $p = "$($w.label) $([int][Math]::Round([double]$w.percent))%"
+                        $wins.Add((& $win $p ([string]$w.label) $w.percent $rs ([double]$w.percent -ge 100 -or ($w.PSObject.Properties['limited'] -and $w.limited))))
                         if ([double]$w.percent -ge 100 -and $rs) { $p += ", resets $(& $label $rs)" }
                         $p
                     })
             }
             if ($parts) {
                 $at = [System.DateTimeOffset]::FromUnixTimeMilliseconds([int64]$lu.at).LocalDateTime
-                $live = [pscustomobject]@{ Provider = 'Codex'; Parts = $parts; AsOf = & $label $at; AsOfAt = $at }
+                $live = [pscustomobject]@{ Provider = 'Codex'; Parts = $parts; Windows = $wins.ToArray(); AsOf = & $label $at; AsOfAt = $at }
                 $old = @($out | Where-Object { $_.Provider -eq 'Codex' })[0]
                 if (-not $old) { $out.Add($live) }
                 elseif (-not $old.AsOfAt -or $at -gt $old.AsOfAt) { $out[$out.IndexOf($old)] = $live }
@@ -982,6 +1024,13 @@ function Get-ChatqChatCounts {
     catch { return $null }
 }
 
+function Format-ChatqEvery {
+    # a repeating job's schedule (the job's every) in words: 'repeats every
+    # 2h', 'repeats weekdays 09:00'
+    param([string]$Text)
+    "repeats $(if ($Text -match '^\d') { "every $Text" } else { $Text })"
+}
+
 function Write-ChatqList {
     param([switch]$All)
     $jobs = @(Get-ChatqJobs)
@@ -1012,6 +1061,17 @@ function Write-ChatqList {
                 $parts = @($parts | ForEach-Object { if ($_ -like 'week *') { 'week limited' } else { $_ } })
             }
             $old = $u.AsOfAt -and ((Get-Date) - $u.AsOfAt).TotalHours -ge 1
+            # at the pace so far, a window that runs out before its reset
+            # says when; keyed by the part's text, so a window shown as
+            # limited above has none. Not from a stale figure.
+            if (-not $old -and $u.AsOfAt -and $u.PSObject.Properties['Windows']) {
+                $pace = @{}
+                foreach ($w in @($u.Windows)) {
+                    $ro = Get-ChatqUsagePace -Label $w.Label -Percent $w.Percent -ResetsAt $w.ResetsAt -AsOf $u.AsOfAt -Limited:$w.Limited
+                    if ($ro) { $pace[$w.Text] = " - runs out ~$(Format-ChatqClockTime $ro)" }
+                }
+                $parts = @($parts | ForEach-Object { "$_$($pace[$_])" })
+            }
             $a = if ($u.AsOf) { " (as of $($u.AsOf)$(if ($old) { ' - stale' }))" } else { '' }
             "$($u.Provider) $($parts -join " $($script:ChatqDot) ")$a"
         })
@@ -1055,10 +1115,12 @@ function Write-ChatqList {
             $pad = ' ' * (2 + $numW + $chatW + 1)
             $long = $ps.Lines -gt 1 -or (Get-ChatCells $ps.First) -gt $promptW
             $nf = @(Get-ChatqAttachments $j).Count
-            if ($long -or $nf) {
+            $ev = [string](Get-ChatField $j 'every')
+            if ($long -or $nf -or $ev) {
                 $bits = @()
                 if ($long) { $bits += '{0:N0} chars {1} {2} lines' -f $ps.Chars, $script:ChatqDot, $ps.Lines }
                 if ($nf) { $bits += "+$nf file$(if ($nf -ne 1) { 's' })" }
+                if ($ev) { $bits += Format-ChatqEvery $ev }
                 Write-Host ($pad + [char]0x21B3 + ' ' + ($bits -join " $($script:ChatqDot) ")) -ForegroundColor DarkGray
             }
             if ($j.state -in 'needs-input', 'failed' -and $j.result.reason) {

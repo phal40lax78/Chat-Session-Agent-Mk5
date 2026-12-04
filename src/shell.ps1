@@ -12,8 +12,8 @@
 
 # the commands a person types, each given a stand-in by a lazy shell; the
 # self-test holds this list to every chat* function in src/
-$script:ChatShellCommands = 'chat', 'chatfind', 'chatrm', 'chatarchive', 'chatrestore', 'chatclean', 'chatproviders', 'chatindex',
-'chatq', 'chatqlist', 'chatqrm', 'chatqrun', 'chatqlog', 'chatnotify', 'chatoverlay', 'chatconsole', 'chatinstall', 'chatuninstall'
+$script:ChatShellCommands = 'chat', 'chatfind', 'chatdigest', 'chatrm', 'chatarchive', 'chatrestore', 'chatclean', 'chatproviders', 'chatindex',
+'chatq', 'chatqlist', 'chatqrm', 'chatqrun', 'chatqlog', 'chatnotify', 'chatoverlay', 'chatconsole', 'chatinstall', 'chatuninstall', 'chatdoctor'
 
 function Test-ChatqLockHeld {
     # The watcher and the overlay each hold a lock file open with no sharing

@@ -55,6 +55,103 @@ function ConvertFrom-ChatqWhen {
     return $null
 }
 
+function ConvertFrom-ChatqEvery {
+    # -Every's schedule, case-blind: 2h / 90m (15 minutes or more), daily
+    # 09:00, weekdays 09:00 (Mon-Fri), mon,thu 09:00 (three-letter days).
+    # Times are local. Returns @{ Text; Minutes; Days; Time }: Text is the
+    # schedule as stored (normalised), Minutes an interval's length, Days
+    # (DayOfWeek numbers) and Time (a TimeSpan) the rest. Throws the line
+    # chatq prints. Pure.
+    param([string]$Text)
+    $use = "-Every '$Text': use 2h or 90m (15 minutes or more), daily 09:00, weekdays 09:00 or mon,thu 09:00"
+    $s = ([string]$Text).Trim().ToLower()
+    if ($s -match '^(\d{1,4})\s*(m|h)$') {
+        $n = [int]$Matches[1]
+        $unit = $Matches[2]
+        $min = if ($unit -eq 'h') { $n * 60 } else { $n }
+        if ($min -lt 15) { throw "-Every '$Text': 15 minutes is the shortest" }
+        return [pscustomobject]@{ Text = "$n$unit"; Minutes = $min; Days = $null; Time = $null }
+    }
+    if ($s -notmatch '^(daily|weekdays|[a-z]{3}(?:\s*,\s*[a-z]{3})*)\s+(\d{1,2}):(\d{2})$') { throw $use }
+    $what = $Matches[1]
+    $h = [int]$Matches[2]
+    $m = [int]$Matches[3]
+    if ($h -gt 23 -or $m -gt 59) { throw $use }
+    $names = 'sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'
+    if ($what -eq 'daily') { $days = 0..6; $label = 'daily' }
+    elseif ($what -eq 'weekdays') { $days = 1..5; $label = 'weekdays' }
+    else {
+        $days = @($what -split '\s*,\s*' | ForEach-Object { [array]::IndexOf($names, $_) } | Select-Object -Unique)
+        if ($days -contains -1) { throw $use }
+        # Monday first, each once
+        $days = @($days | Sort-Object { ([int]$_ + 6) % 7 })
+        $label = ($days | ForEach-Object { $names[$_] }) -join ','
+    }
+    [pscustomobject]@{ Text = ('{0} {1:00}:{2:00}' -f $label, $h, $m); Minutes = $null; Days = [int[]]$days; Time = [timespan]::new($h, $m, 0) }
+}
+
+function Get-ChatqEveryNext {
+    # The first time the schedule falls after $After: an interval adds its
+    # length, the others take the next listed day's time on the local clock,
+    # so a clock change moves nothing in the schedule. Pure.
+    param($Every, [datetime]$After)
+    if ($Every.Minutes) { return $After.AddMinutes($Every.Minutes) }
+    for ($d = 0; $d -le 7; $d++) {
+        $at = $After.Date.AddDays($d).Add($Every.Time)
+        if ($at -gt $After -and [int]$at.DayOfWeek -in $Every.Days) { return $at }
+    }
+}
+
+function Add-ChatqRepeat {
+    <#
+    A job with an 'every' has ended (Complete-ChatqJob, done or failed): the
+    next copy goes in the queue - the same chat, the prompt as its file
+    reads now, mode, model and config dir - for the schedule's next time
+    after now, or after the job's own notBefore when that is later. A run
+    that came late (the PC slept) so queues one copy for the next slot, never
+    one per slot missed. A cancelled run ends the series, and so does a chat
+    that is gone; chatqrm on the waiting copy does too. The ended job keeps
+    the id of the copy it made (repeatNext), so one run again by chatqrun
+    does not start a second series while that copy is still open.
+    #>
+    param($Job, [string]$Why)
+    $text = [string](Get-ChatField $Job 'every')
+    if (-not $text -or $Job.state -notin 'done', 'failed') { return }
+    if ($Why -like 'cancelled*' -or [string](Get-ChatField (Get-ChatField $Job 'result') 'reason') -like 'cancelled*') { return }
+    $prior = [string](Get-ChatField $Job 'repeatNext')
+    if ($prior) {
+        $p = Find-ChatqJob $prior -Exact
+        if ($p -and $p.state -in 'queued', 'running', 'needs-input') { return }
+    }
+    # an older run of the series, run again by chatqrun after a newer copy was
+    # made, has no repeatNext of its own: an open job of the same chat and
+    # schedule is that series still going
+    $open = @(Get-ChatqJobs | Where-Object {
+            $_.id -ne $Job.id -and $_.state -in 'queued', 'running', 'needs-input' -and
+            [string]$_.sessionId -eq [string]$Job.sessionId -and [string]$_.provider -eq [string]$Job.provider -and
+            [string](Get-ChatField $_ 'every') -eq $text })
+    if ($open.Count) { return }
+    $say = { param($t) Write-ChatqJobLog "#$($Job.seq) repeats: $t $($script:ChatqDot) $($Job.title)" }
+    try {
+        $every = ConvertFrom-ChatqEvery $text
+        $row = Get-ChatqRowById ([string]$Job.sessionId) ([string]$Job.provider) ([string](Get-ChatField $Job 'path')) ([string](Get-ChatField $Job 'cwd'))
+        $prompt = if ($row) { Read-ChatqPrompt $Job } else { $null }
+        if (-not $row -or -not $prompt) { & $say 'not queued - its chat or its prompt is gone'; return }
+        $from = Get-Date
+        $nb = ConvertTo-ChatqDate (Get-ChatField $Job 'notBefore')
+        if ($nb -and $nb -gt $from) { $from = $nb }
+        $next = Get-ChatqEveryNext $every $from
+        $made = New-ChatqJob -Row $row -Prompt $prompt -Mode ([string](Get-ChatField $Job 'mode')) -Model ([string](Get-ChatField $Job 'runModel')) `
+            -NotBefore $next -Typed ([string](Get-ChatField $Job 'typed')) -Rule 'repeat' -JobHome ([string](Get-ChatField $Job 'home')) `
+            -Set @{ every = $every.Text } -LogNote "repeat of #$($Job.seq)"
+        if ($made.Error) { & $say "not queued - $($made.Error)"; return }
+        Set-ChatqProp $Job 'repeatNext' ([string]$made.Job.id)
+        [void](Save-ChatqJob $Job -Existing)
+        & $say "queued #$($made.Job.seq) for $(Format-ChatqClockTime $next)"
+    }
+    catch { & $say "not queued - $($_.Exception.Message)" }
+}
+
 function Invoke-ChatqEditor {
     # code --wait first: in VS Code's terminal it opens a tab in this window and
     # returns when the tab is closed. $CHATQ_EDITOR overrides the choice.
@@ -872,6 +969,13 @@ function chatq {
     Not before this time (13:00 - tomorrow if already past).
     .PARAMETER In
     Not before this long from now (90m, 2h, 1d).
+    .PARAMETER Every
+    Repeat the prompt: 2h or 90m (15 minutes or more), daily 09:00, weekdays
+    09:00 (Mon-Fri) or mon,thu 09:00, local time. The first run is the next
+    such time, or -At / -In; when a run ends, done or failed, the next copy
+    is queued for the time after - one copy only, however many were missed
+    while the PC slept. chatqrm on the waiting copy, or chatqrun -Stop on a
+    running one, ends it. Not with -New, -Continue, -Attach or -Paste.
     .PARAMETER WhatIf
     Show which chat would be picked, queue nothing.
     .PARAMETER Model
@@ -897,6 +1001,13 @@ function chatq {
     chat's own: always (continued even with the switch on ask or off),
     never, or default (follow the switch). Run it on its own - it queues
     nothing.
+    .PARAMETER Reserve
+    Keep part of the 5-hour and weekly usage windows free for your own work:
+    queued jobs - auto-continue's too, bar one sent now - wait while a window
+    has that much used, until it resets. 5h=20,week=15 keeps 20% of the 5-hour
+    window and 15% of the week (1 to 99 each, either one alone); off clears
+    it. It reads the overlay's usage figure, so with none fresh nothing waits.
+    Run it on its own - it queues nothing.
     .EXAMPLE
     chatq 'Parser rewrite and plugin unification' -Prompt 'Also update the changelog'
     .EXAMPLE
@@ -910,9 +1021,13 @@ function chatq {
     .EXAMPLE
     chatq -New D:\src\site -Attach .\mock.png -At 13:00
     .EXAMPLE
+    chatq 'Release notes' -Prompt 'Summarise yesterday''s commits' -Every 'weekdays 09:00'
+    .EXAMPLE
     chatq -AutoContinue off
     .EXAMPLE
     chatq 'Parser rewrite' -AutoContinue never
+    .EXAMPLE
+    chatq -Reserve '5h=20,week=15'
     #>
     param(
         [Parameter(Position = 0, ValueFromRemainingArguments)][string[]]$Target,
@@ -930,9 +1045,16 @@ function chatq {
         [string[]]$Attach,
         [switch]$Paste,
         [ValidateSet('on', 'ask', 'off', 'always', 'never', 'default')][string]$AutoContinue,
-        [string]$New
+        [string]$New,
+        [string]$Reserve,
+        [string]$Every
     )
     Set-StrictMode -Off
+    # chatq -Reserve: a setting, not a job (src/queue.ps1), alone like -AutoContinue
+    if ($PSBoundParameters.ContainsKey('Reserve')) {
+        Invoke-ChatqReserveCommand -Value $Reserve -Given @($PSBoundParameters.Keys)
+        return
+    }
     # chatq -AutoContinue: a setting, not a job (src/auto-continue.ps1).
     # Refused beside anything that would queue, so a prompt typed with it is
     # never taken as queued.
@@ -943,6 +1065,17 @@ function chatq {
     # before -New too: its editor path (New-ChatqJobRecord) has no model check of its own
     $no = Get-ChatqModelRefusal $Model
     if ($no) { Write-Host "  $no - nothing queued" -ForegroundColor Yellow; return }
+    # -Every: refused before anything is read or picked. Files move into the
+    # first job only, and a new chat is made once - neither repeats.
+    # $repeat, not $every: variable names are case-blind, so that is -Every.
+    $repeat = $null
+    if ($PSBoundParameters.ContainsKey('Every')) {
+        if ($PSBoundParameters.ContainsKey('New') -or $Continue -or $Attach -or $Paste) {
+            Write-Host '  -Every repeats a prompt for an existing chat - not with -New, -Continue, -Attach or -Paste; nothing queued' -ForegroundColor Yellow
+            return
+        }
+        try { $repeat = ConvertFrom-ChatqEvery $Every } catch { Write-Host "  $($_.Exception.Message) - nothing queued" -ForegroundColor Yellow; return }
+    }
     $t = (@($Target) -join ' ').Trim()
     # chatq -New <folder>: no chat to pick - one is made. Relative to the
     # shell's folder, which is not the process's (Set-Location moves only
@@ -988,6 +1121,8 @@ function chatq {
         }
     }
     try { $notBefore = ConvertFrom-ChatqWhen $At $In } catch { Write-Host "  $($_.Exception.Message)" -ForegroundColor Yellow; return }
+    # a repeating job's first run is the schedule's next time unless -At / -In
+    if ($repeat -and -not $notBefore) { $notBefore = Get-ChatqEveryNext $repeat (Get-Date) }
 
     # The files and the clipboard before the pick: text pasted as the prompt
     # should weigh in on which chat it is for, as a typed one does.
@@ -1018,7 +1153,8 @@ function chatq {
 
     $how = @{ Mode = $runAs; Model = $Model; NotBefore = $notBefore; First = $First; Typed = $t }
     if ($Continue -or $given) {
-        $made = New-ChatqJob -Row $res.Row -Prompt $Prompt -Kind $(if ($Continue) { 'continue' } else { 'prompt' }) -Info $info -Sources $got -Resolve $res @how
+        $set = if ($repeat) { @{ Set = @{ every = $repeat.Text } } } else { @{} }
+        $made = New-ChatqJob -Row $res.Row -Prompt $Prompt -Kind $(if ($Continue) { 'continue' } else { 'prompt' }) -Info $info -Sources $got -Resolve $res @how @set
         if ($made.Error) { Write-Host "  $($made.Error)" -ForegroundColor Yellow; return }
         $job = $made.Job
         $missed = $made.Missed
@@ -1053,6 +1189,7 @@ function chatq {
             }
         }
         $job = New-ChatqJobRecord $slot $res.Row $info -Kind 'prompt' -Resolve $res @how
+        if ($repeat) { Set-ChatqProp $job 'every' $repeat.Text }
         $missed = (Register-ChatqJob $job).Missed
     }
     Write-ChatqQueued $job $missed
@@ -1213,6 +1350,8 @@ function Write-ChatqQueued {
     else { ' (not limited right now)' }
     Write-Host "  queued #$seq  sends $eta$why" -ForegroundColor Green
     if ($files) { Write-Host "     $(Format-ChatqAttachSummary $files)" -ForegroundColor DarkGray }
+    $every = [string](Get-ChatField $job 'every')
+    if ($every) { Write-Host "     $(Format-ChatqEvery $every) - chatqrm $seq or chatqrun -Stop ends the series" -ForegroundColor DarkGray }
     if ($job.kind -eq 'new') {
         # VS Code's chat list never shows a chat claude -p started (README,
         # Chats Claude Code hides): say how it is reached instead
@@ -1775,9 +1914,11 @@ function chatnotify {
 function Write-ChatqCheatSheet {
     Write-Host ''
     Write-Host '  chatq <title> [-Prompt s]   queue a prompt for that chat (no -Prompt: editor)' -ForegroundColor Cyan
+    Write-Host '  chatq <title> -Prompt s -Every 2h|daily 09:00|weekdays 09:00|mon,thu 09:00  repeat it on a schedule' -ForegroundColor Cyan
     Write-Host '  chatq <title> -Continue     queue "continue" for a chat the limit cut off' -ForegroundColor Cyan
     Write-Host '  chatq -New <folder> [<name>] [-Prompt s]  queue a prompt for a new chat there (. = this folder)' -ForegroundColor Cyan
     Write-Host '  chatq [<title>] -AutoContinue ask|on|off|never  what the limit cuts off: ask, continue by itself, or leave' -ForegroundColor Cyan
+    Write-Host '  chatq -Reserve 5h=20,week=15|off  keep that % of the usage windows free for you: queued jobs wait' -ForegroundColor Cyan
     Write-Host '  chatq <n>                   open queued prompt n' -ForegroundColor Cyan
     Write-Host '  chatqlist [-Board]          the queue; -Board = live board in VS Code' -ForegroundColor Cyan
     Write-Host '  chatqrm <n> [-Force]        drop a job; -Force cancels a running one' -ForegroundColor Cyan

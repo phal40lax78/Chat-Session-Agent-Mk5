@@ -150,6 +150,201 @@ function chatfind {
     }
 }
 
+function ConvertTo-ChatDigestSince {
+    # -Since as a time: 12h, 1d, 90m (a bare number is minutes), or a clock
+    # time like 09:00 - today's, or yesterday's while it is still ahead.
+    # $null when it is none of those or reaches back no time at all.
+    # ConvertFrom-ChatqWhen looks forward, so its answer is turned round:
+    # -In by the span, -At by the day it rolled to (today ahead, tomorrow once
+    # past). Pure but for the clock.
+    param([string]$Text)
+    try {
+        $t = ([string]$Text).Trim()
+        if ($t -match '^\d{1,2}:\d{2}$') { return (ConvertFrom-ChatqWhen -At $t).AddDays(-1) }
+        $span = (ConvertFrom-ChatqWhen -In $t) - (Get-Date)
+        if ($span.TotalSeconds -lt 1) { return $null }
+        return (Get-Date) - $span
+    }
+    catch { return $null }
+}
+
+function Get-ChatDigestJobs {
+    # What data/logs/jobs.log says of each job that moved since -Since: one
+    # record per job, with the last state it reached, when, and the chat it
+    # was for. A number is reused once its job is gone, so a "queued (kind)"
+    # line, which Register-ChatqJob writes once per job, opens a new record;
+    # a watcher's requeue ("queued - limited mid-run, ...") always has a why
+    # and stays in the record it was. Only the log's last 256 KB is read - a day of lines
+    # is a few KB, and a log past 1 MB is rolled to jobs.log.1. A line names
+    # the job by number and title; the job's file, while it is there, says
+    # which chat (Sid), else the title stands for it.
+    param([datetime]$Since)
+    $log = Join-Path $script:ChatqLogDir 'jobs.log'
+    if (-not (Test-Path -LiteralPath $log)) { return @() }
+    $text = try {
+        $fs = Open-ChatRead $log
+        try {
+            $n = [int][Math]::Min($fs.Length, 262144)
+            $t = Read-ChatTextAt $fs (-$n) $n ([System.IO.SeekOrigin]::End)
+            # a tail begins in the middle of a line
+            if ($fs.Length -gt $n) { $t = $t.Substring([Math]::Max(0, $t.IndexOf("`n") + 1)) }
+            $t
+        }
+        finally { $fs.Dispose() }
+    }
+    catch { return @() }
+    $dot = [regex]::Escape($script:ChatqDot)
+    $rx = [regex]"^(\S+)  #(\d+) (queued|running|done|failed|needs-input|skipped)(?: \([^)]*\))?(?: - (.*?))? $dot (.*)$"
+    $open = @{}
+    $out = [System.Collections.Generic.List[object]]::new()
+    foreach ($line in ($text -split "`n")) {
+        $m = $rx.Match($line.TrimEnd("`r"))
+        if (-not $m.Success) { continue }
+        $at = ConvertTo-ChatqDate $m.Groups[1].Value
+        if (-not $at) { continue }
+        $key = "$([int]$m.Groups[2].Value)|$($m.Groups[5].Value)"
+        $ev = $open[$key]
+        if (-not $ev -or ($m.Groups[3].Value -eq 'queued' -and -not $m.Groups[4].Success)) {
+            $ev = [pscustomobject]@{ Seq = [int]$m.Groups[2].Value; Title = $m.Groups[5].Value; State = ''; Why = ''; At = $at; Sid = $null }
+            $open[$key] = $ev
+            $out.Add($ev)
+        }
+        $ev.State = $m.Groups[3].Value
+        $ev.Why = $m.Groups[4].Value
+        $ev.At = $at
+    }
+    $recent = @($out | Where-Object { $_.At -ge $Since })
+    if (-not $recent) { return @() }
+    $sid = @{}
+    foreach ($j in @(Get-ChatqJobs)) { $sid["$([int]$j.seq)|$($j.title)"] = [string]$j.sessionId }
+    foreach ($ev in $recent) { $ev.Sid = $sid["$($ev.Seq)|$($ev.Title)"] }
+    return $recent
+}
+
+function Get-ChatDigestLeaf {
+    # The folder name a chat is shown under. A Codex row keeps its folder; a
+    # Claude one only the slug, which cannot give a name back (every dash is
+    # a dash or a separator), so its transcript's last 64 KB names the cwd it
+    # was filed under; Copilot's group already is a folder name.
+    param($Row)
+    $cwd = [string](Get-ChatField $Row 'Cwd')
+    if (-not $cwd -and $Row.Provider -eq 'claude') {
+        try {
+            $fs = Open-ChatRead $Row.Path
+            try {
+                $n = [int][Math]::Min($fs.Length, 65536)
+                $tail = Read-ChatTextAt $fs (-$n) $n ([System.IO.SeekOrigin]::End)
+            }
+            finally { $fs.Dispose() }
+            # d:\ and D:\ both turn up for one folder; the one whose slug is
+            # the group's is the one Claude filed the chat under
+            $all = @(Get-ChatCwds $tail)
+            $pick = @($all | Where-Object { (Get-ChatSlug $_) -eq $Row.Group })
+            if (-not $pick) { $pick = $all }
+            $cwd = [string]($pick | Select-Object -Last 1)
+        }
+        catch {}
+    }
+    if ($cwd) { return (Split-Path $cwd.TrimEnd('\', '/') -Leaf) }
+    return [string]$Row.Group
+}
+
+function Get-ChatDigest {
+    # The chats that did anything since -Since, newest first, at most -Max of
+    # them with their detail; Total counts them all. A chat's last prompt
+    # comes from the index (the previews it keeps of each transcript's tail),
+    # so only a chat shown is opened, for its folder. -Live: the sessions
+    # Get-ChatqLiveSessions gives, for tests; left out, the registry's.
+    param([datetime]$Since, [string[]]$Provider, [switch]$AllProjects, [int]$Max = 8, $Live)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $rows = @(Select-ChatInProject @(Sync-ChatIndex -Provider $Provider) -AllProjects:$AllProjects)
+    # When is the last record's time, not the file's: Claude also writes a
+    # transcript as a chat is merely opened, which did nothing
+    $hits = @(@(foreach ($r in $rows) {
+                if ($r.Hidden) { continue }
+                $w = [datetime]::Parse($r.When, $inv, [System.Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime()
+                if ($w -ge $Since) { [pscustomobject]@{ Row = $r; When = $w } }
+            }) | Sort-Object When -Descending)
+    if (-not $PSBoundParameters.ContainsKey('Live')) { $Live = try { @(Get-ChatqLiveSessions $script:ChatClaudeHome -RegistryOnly) } catch { @() } }
+    $status = @{}
+    foreach ($e in @($Live)) { if ($e.SessionId) { $status[[string]$e.SessionId] = [string]$e.Status } }
+    $jobs = @(Get-ChatDigestJobs $Since)
+    $items = foreach ($h in @($hits | Select-Object -First $Max)) {
+        $r = $h.Row
+        $mine = @($jobs | Where-Object { ($_.Sid -and $_.Sid -eq $r.Id) -or (-not $_.Sid -and $_.Title -eq $r.Title) } | Sort-Object At)
+        $queue = foreach ($ev in $mine) {
+            $at = if ($ev.At.Date -eq (Get-Date).Date) { $ev.At.ToString('HH:mm') } else { $ev.At.ToString('MM-dd HH:mm') }
+            $why = if ($ev.Why -and $ev.State -in 'failed', 'needs-input', 'skipped') { " ($(Format-ChatTitle $ev.Why 40))" }
+            "#$($ev.Seq) $($ev.State) $at$why"
+        }
+        [pscustomobject]@{
+            Provider = $r.Provider
+            Id       = $r.Id
+            Title    = $r.Title
+            Leaf     = Get-ChatDigestLeaf $r
+            When     = $h.When
+            State    = switch ($status[[string]$r.Id]) { 'busy' { 'working' } 'waiting' { 'waits on you' } default { 'idle' } }
+            Prompt   = [string]@($r.Last)[-1]
+            Queue    = @($queue)
+        }
+    }
+    return [pscustomobject]@{ Total = $hits.Count; Items = @($items) }
+}
+
+function chatdigest {
+    <#
+    .SYNOPSIS
+    What each chat did since a time, in one screen.
+    .DESCRIPTION
+    Lists the chats that did anything since then, newest first: how long ago,
+    the project, the title and whether it is working, waits on you or is
+    idle; under it the last prompt typed, and - for a chat the queue sent
+    to - what data/logs/jobs.log says its jobs did. Reads each transcript's
+    tail only, through the index.
+    .PARAMETER Since
+    How far back: 12h, 1d (the default), 90m, or a time of day like 09:00 -
+    today's, or yesterday's while it is still ahead.
+    .PARAMETER Provider
+    Limit it: claude, copilot, codex. Defaults to all of them.
+    .PARAMETER AllProjects
+    Every project rather than the one this directory belongs to.
+    .EXAMPLE
+    chatdigest
+    .EXAMPLE
+    chatdigest -Since 12h -AllProjects
+    .LINK
+    chatfind
+    #>
+    param(
+        [Parameter(Position = 0)][string]$Since = '1d',
+        [string[]]$Provider,
+        [switch]$AllProjects
+    )
+    Set-StrictMode -Off
+
+    $from = ConvertTo-ChatDigestSince $Since
+    if (-not $from) { Write-Host "  -Since '$Since': use 1d, 12h, 90m or a time like 09:00" -ForegroundColor Yellow; return }
+    $max = 8   # one screen: three lines each
+    $d = Get-ChatDigest -Since $from -Provider $Provider -AllProjects:$AllProjects -Max $max
+    $at = if ($from.Date -eq (Get-Date).Date) { $from.ToString('HH:mm') } else { $from.ToString('MM-dd HH:mm') }
+    Write-Host ''
+    Write-Host "  since $at  $($script:ChatqDot)  $($d.Total) chat$(if ($d.Total -ne 1) { 's' })" -ForegroundColor Cyan
+    $width = try { [Math]::Max(40, $Host.UI.RawUI.WindowSize.Width - 1) } catch { 100 }
+    $pad = '        '
+    foreach ($c in $d.Items) {
+        # 2 + age 4 + 2 + folder 16 + 2 + title + 2 + state 12
+        $title = Format-ChatCell $c.Title ($width - 40)
+        Write-Host ('  {0,-4}  ' -f (Get-ChatAge $c.When)) -NoNewline -ForegroundColor DarkGray
+        Write-Host "$(Format-ChatCell $c.Leaf 16)  $title  " -NoNewline
+        $tone = switch ($c.State) { 'working' { 'Green' } 'waits on you' { 'Yellow' } default { 'DarkGray' } }
+        Write-Host $c.State -ForegroundColor $tone
+        if ($c.Prompt) { Write-Host "$($pad)last prompt: $(Format-ChatCell $c.Prompt ($width - $pad.Length - 13) -NoPad)" -ForegroundColor DarkGray }
+        if ($c.Queue.Count) { Write-Host "$($pad)queue: $(Format-ChatCell ($c.Queue -join ', ') ($width - $pad.Length - 7) -NoPad)" -ForegroundColor DarkGray }
+    }
+    if ($d.Total -gt $d.Items.Count) { Write-Host "  + $($d.Total - $d.Items.Count) older - a shorter -Since shows fewer" -ForegroundColor DarkGray }
+    Write-Host ''
+}
+
 function Get-ChatProviderForPath {
     param([string]$Path)
     foreach ($e in $script:ChatProviders.GetEnumerator()) {
@@ -2732,10 +2927,21 @@ function chatarchive {
     .PARAMETER DropJobs
     A chat with a prompt queued for it by chatq is kept, and the job named.
     -DropJobs drops those jobs first, then archives.
+    .PARAMETER OlderThan
+    Days, 1 to 3650. Archives the Claude chats whose transcript has not been
+    written for more than that many days, before Claude Code's own cleanup
+    (cleanupPeriodDays in its settings.json, 30 unless set) deletes them. The
+    target is optional with it, and narrows the chats by title as usual. The
+    chats are listed, oldest first, and one question covers them all; -Force
+    skips it. Claude chats only: Codex and Copilot keep their own.
+    .PARAMETER WhatIf
+    With -OlderThan, list the chats and change nothing.
     .EXAMPLE
     chatarchive 44e899d3
     .EXAMPLE
     chatarchive "Parser rewrite"
+    .EXAMPLE
+    chatarchive -OlderThan 25
     .LINK
     chatrestore
     .LINK
@@ -2748,10 +2954,21 @@ function chatarchive {
         [switch]$AllProjects,
         [switch]$NoWait,
         [switch]$WaitForIdle,
-        [switch]$DropJobs
+        [switch]$DropJobs,
+        [ValidateRange(1, 3650)][int]$OlderThan,
+        [switch]$WhatIf
     )
     Set-StrictMode -Off
-    Invoke-ChatTake -Target $Target -Provider $Provider -Force:$Force -AllProjects:$AllProjects -NoWait:$NoWait -DropJobs:$DropJobs -Archive
+    Invoke-ChatTake -Target $Target -Provider $Provider -Force:$Force -AllProjects:$AllProjects -NoWait:$NoWait -DropJobs:$DropJobs -OlderThan $OlderThan -WhatIf:$WhatIf -Archive
+}
+
+function Get-ChatClaudeCleanupDays {
+    # How long Claude Code keeps an idle transcript: cleanupPeriodDays in its
+    # settings.json, 30 when unset or not a positive whole number.
+    Set-StrictMode -Off
+    $n = (Read-ChatqJson (Join-Path $script:ChatClaudeHome 'settings.json')).cleanupPeriodDays
+    if ($n -is [ValueType] -and $n -isnot [bool] -and $n -gt 0 -and $n -le [int]::MaxValue -and $n -eq [math]::Floor($n)) { return [int]$n }
+    return 30
 }
 
 function Invoke-ChatTake {
@@ -2762,17 +2979,34 @@ function Invoke-ChatTake {
     # (Get-ChatCloseTabs), read before it goes. An archive of a chat open in
     # a window goes ahead only when a window names its tab, so there is one
     # to close; with none, Save-ChatArchive keeps it.
-    param([string[]]$Target, [string[]]$Provider, [switch]$Force, [switch]$AllProjects, [switch]$NoWait, [switch]$DropJobs, [switch]$Archive)
+    # -OlderThan (chatarchive only): the Claude chats idle longer than that
+    # many days, listed and asked about once, then put away as any other.
+    param([string[]]$Target, [string[]]$Provider, [switch]$Force, [switch]$AllProjects, [switch]$NoWait, [switch]$DropJobs, [switch]$Archive, [int]$OlderThan, [switch]$WhatIf)
     Set-StrictMode -Off
     $cmd = if ($Archive) { 'chatarchive' } else { 'chatrm' }
-    if (-not $Target) { Write-Error "usage: $cmd <id>... | `"<title>`" [-Force] [-AllProjects] [-NoWait] [-DropJobs]"; return }
+    if ($OlderThan -and $Provider -and @($Provider | Where-Object { $_ -ne 'claude' }).Count) {
+        Write-Host "  -OlderThan archives Claude chats only: Codex and Copilot keep their own" -ForegroundColor Yellow
+        return
+    }
+    # -WhatIf lists only the -OlderThan sweep; on a title it would be a
+    # dry run that moves the chat anyway
+    if ($WhatIf -and -not $OlderThan) {
+        Write-Host "  -WhatIf works with -OlderThan only: nothing changed" -ForegroundColor Yellow
+        return
+    }
+    if (-not $Target -and -not $OlderThan) { Write-Error "usage: $cmd <id>... | `"<title>`" [-Force] [-AllProjects] [-NoWait] [-DropJobs]"; return }
     $tabs = [System.Collections.Generic.List[object]]::new()
+    # who is live is read once per run, not once per chat of a long list
+    $liveRun = @{}
     # one step for both paths below: delete, or put away
     $take = {
         param($h)
         $t = @(Get-ChatCloseTabs $h)
         $live = @()
-        if ($Archive -and $h.Provider -eq 'claude') { $live = @(Get-ChatqLiveSessions $env:CLAUDE_CONFIG_DIR) }
+        if ($Archive -and $h.Provider -eq 'claude') {
+            if (-not $liveRun.ContainsKey('Live')) { $liveRun.Live = @(Get-ChatqLiveSessions $env:CLAUDE_CONFIG_DIR) }
+            $live = $liveRun.Live
+        }
         # no window lists the chat: ask those showing a tab of its label. An
         # archive of a chat still open is kept, so nothing is closed for it
         $left = @()
@@ -2794,9 +3028,34 @@ function Invoke-ChatTake {
     $lastTitle = ''
     $byId = -not ($Target | Where-Object { $_ -notmatch '^[0-9a-fA-F]{6,}(-[0-9a-fA-F-]*)?$' })
 
+    if ($OlderThan) {
+        $days = Get-ChatClaudeCleanupDays
+        Write-Host "  Claude Code deletes chats idle over $days days (cleanupPeriodDays in settings.json)." -ForegroundColor DarkGray
+        # the transcript's last-write time: what Claude's cleanup most likely
+        # goes by, and the index's Mtime, so a chat opened and left alone
+        # counts as idle however recently its title was touched
+        $cutoff = [datetime]::UtcNow.AddDays(-$OlderThan)
+        $old = @(Find-ChatSessions -Needle ($Target -join ' ') -Provider 'claude' -TitleOnly -AllProjects:$AllProjects |
+                Where-Object { $_.File.LastWriteTimeUtc -lt $cutoff } | Sort-Object { $_.File.LastWriteTimeUtc })
+        if (-not $old) { Write-Host "  no chats idle over $OlderThan days"; return }
+        $width = [Math]::Max(20, $Host.UI.RawUI.WindowSize.Width - 1)
+        Write-Host ''
+        foreach ($o in $old) {
+            Write-Host (Format-ChatCell ('  {0,4}  {1}  {2}' -f (Get-ChatAge $o.File.LastWriteTime), $o.Record.Title, $o.Record.Id.Substring(0, [Math]::Min(8, $o.Record.Id.Length))) $width)
+        }
+        if ($WhatIf) { Write-Host '     -WhatIf: nothing changed' -ForegroundColor DarkGray; return }
+        if (-not $Force) {
+            Write-Host ''
+            if (([string](Read-Host "  Archive these $($old.Count) chats? [y/N]")).Trim() -notmatch '^(y|yes)$') { Write-Host 'nothing archived'; return }
+        }
+        foreach ($m in $old) {
+            if (Test-ChatJobsHold $m -DropJobs:$DropJobs) { continue }
+            if (& $take $m) { $deleted++; $lastTitle = $m.Record.Title }
+        }
+    }
     # ids are not scoped to the project: an id names exactly one chat, so there
     # is nothing for the current directory to disambiguate
-    if ($byId) {
+    elseif ($byId) {
         foreach ($id in $Target) {
             $found = $false
             foreach ($name in $names) {

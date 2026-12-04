@@ -757,6 +757,170 @@ function Set-ChatqAutoContinueCrash {
     return $Value
 }
 
+# The usage reserve: part of the 5 h and the weekly window kept free for your
+# own work. A queued job - yours or auto-continue's, bar one sent now - waits
+# while a window is that much used. Percent only climbs inside a window, so a
+# held window stays held until it resets (Get-ChatqReserveHold); the hold is
+# one more time in Get-ChatqDueTime, as a lane's limit is. The figure is the
+# overlay's (data/overlay.json header.usage): none usable, no hold.
+
+function Get-ChatqReserve {
+    # config.json's usage.reserve as @{ '5h' = n; week = n }, n the percent
+    # kept free: only the windows named with a whole number 1 to 99; $null
+    # when none is. -Cfg: config.json already read.
+    param($Cfg)
+    if ($null -eq $Cfg) { $Cfg = Get-ChatqConfig }
+    $r = Get-ChatField (Get-ChatField $Cfg 'usage') 'reserve'
+    if (-not $r) { return $null }
+    $out = @{}
+    foreach ($k in '5h', 'week') {
+        $v = Get-ChatField $r $k
+        if (($v -is [int] -or $v -is [long]) -and $v -ge 1 -and $v -le 99) { $out[$k] = [int]$v }
+    }
+    if ($out.Count) { return $out }
+    return $null
+}
+
+function ConvertTo-ChatqReserve {
+    # "5h=20,week=15" (a % after a number is allowed) as Get-ChatqReserve's
+    # hashtable; each window once, 1 to 99. $null for anything else, so a
+    # setting is never half taken.
+    param([string]$Text)
+    $out = @{}
+    $parts = @(([string]$Text).Trim() -split '[,;\s]+' | Where-Object { $_ })
+    if (-not $parts) { return $null }
+    foreach ($p in $parts) {
+        # [0-9], not \d: \d takes other scripts' digits, which [int] refuses
+        if ($p -notmatch '^(5h|week)=([0-9]{1,2})%?$') { return $null }
+        $k = $Matches[1].ToLowerInvariant()
+        $n = [int]$Matches[2]
+        if ($n -lt 1 -or $out.ContainsKey($k)) { return $null }
+        $out[$k] = $n
+    }
+    return $out
+}
+
+function Format-ChatqReserve {
+    # the one line chatq -Reserve answers with
+    param($Reserve)
+    if (-not $Reserve) { return 'reserve: off' }
+    $bits = @(foreach ($k in '5h', 'week') { if ($Reserve[$k]) { "$($Reserve[$k])% of $k" } })
+    return "reserve: keeps $($bits -join ' and ') free for you"
+}
+
+function Set-ChatqReserve {
+    # config.json's usage.reserve under its lock, the rest of usage as it
+    # was; $null clears it. -Value: Get-ChatqReserve's hashtable.
+    param($Value)
+    Lock-ChatqConfig
+    try {
+        $cfg = Get-ChatqConfig
+        $u = Get-ChatField $cfg 'usage'
+        $isObj = $u -is [System.Management.Automation.PSCustomObject]
+        if ($Value) {
+            if (-not $isObj) { $u = [pscustomobject]@{} }
+            $o = [ordered]@{}
+            foreach ($k in '5h', 'week') { if ($Value[$k]) { $o[$k] = [int]$Value[$k] } }
+            Set-ChatqProp $u 'reserve' ([pscustomobject]$o)
+            Set-ChatqProp $cfg 'usage' $u
+            Save-ChatqConfig $cfg
+        }
+        elseif ($isObj -and $u.PSObject.Properties['reserve']) {
+            $u.PSObject.Properties.Remove('reserve')
+            Save-ChatqConfig $cfg
+        }
+    }
+    finally { Unlock-ChatqConfig }
+}
+
+function Invoke-ChatqReserveCommand {
+    # chatq -Reserve: "5h=20,week=15" sets it, off clears it. A setting, not a
+    # job, so it goes alone, like -AutoContinue.
+    param([string]$Value, [string[]]$Given)
+    if (@($Given | Where-Object { $_ -ne 'Reserve' }).Count) {
+        Write-Host '  -Reserve sets a setting and queues nothing - run it on its own' -ForegroundColor Yellow
+        return
+    }
+    $v = ([string]$Value).Trim()
+    $r = $null
+    if ($v -ne 'off') {
+        $r = ConvertTo-ChatqReserve $v
+        if (-not $r) { Write-Host '  -Reserve takes 5h=<1-99>,week=<1-99> (the percent kept free) or off - nothing changed' -ForegroundColor Yellow; return }
+    }
+    try { Set-ChatqReserve $r }
+    catch { Write-Host "  could not save it: $($_.Exception.Message)" -ForegroundColor Yellow; return }
+    Write-Host "  $(Format-ChatqReserve $r)" -ForegroundColor Green
+    # the watcher reads the reserve each pass, which may be 15 minutes off: a
+    # running one looks again now; none is started for it
+    if (Test-ChatqWatcherAlive) { Send-ChatqWake 'poke' }
+}
+
+function Read-ChatqOverlayUsage {
+    # header.usage[] of data/overlay.json as the overlay wrote it; @() when
+    # the file is missing or unreadable
+    $s = Read-ChatqJson $script:ChatOverlayPath
+    return @(@(Get-ChatField (Get-ChatField $s 'header') 'usage') | Where-Object { $_ })
+}
+
+function Get-ChatqReserveHold {
+    # Whether the reserve holds a job of -Provider (and -JobHome, when its
+    # lane names one) back: $null, or @{ Until = a [datetime]; Why = 'keeps
+    # 20% of 5h' }. -Usage: header.usage[] entries; -Reserve:
+    # Get-ChatqReserve's. A window holds when its percent is at or past
+    # 100 minus its reserve, until its reset and the minute limits wait after
+    # it (watcher.ps1's 60 s); the latest of those, the first of two alike.
+    # The minute holds with no state: a window is dropped only once its
+    # reset + 60 s is past, so a pass at reset + 10 s still holds (the
+    # percent is from before the reset and still reads high - that is the
+    # minute to hold).
+    # Only the '5h' and 'week' windows count - a model's own week limit holds
+    # up no other model. No hold on a figure that is stale or over 30 minutes
+    # old, one for no such provider, one asked under another home than the
+    # lane's, or a window with no reset ahead (reset + 60 s not past). Pure.
+    param($Usage, $Reserve, [string]$Provider, [string]$JobHome, [datetime]$Now)
+    if (-not $Reserve) { return $null }
+    $e = @(@($Usage) | Where-Object { $_ -and [string](Get-ChatField $_ 'provider') -eq $Provider })[0]
+    if (-not $e -or (Get-ChatField $e 'stale') -or -not (Get-ChatField $e 'at')) { return $null }
+    $at = [System.DateTimeOffset]::FromUnixTimeMilliseconds([int64]$e.at).LocalDateTime
+    if (($Now - $at).TotalMinutes -gt 30) { return $null }
+    if ($JobHome) {
+        $eh = [string](Get-ChatField $e 'home')
+        if (-not $eh -or (Get-ChatqFolderKey $eh) -ne (Get-ChatqFolderKey $JobHome)) { return $null }
+    }
+    $hold = $null
+    foreach ($w in @(Get-ChatField $e 'windows')) {
+        if (-not $w) { continue }
+        $label = [string](Get-ChatField $w 'label')
+        $n = if ($label -in '5h', 'week') { $Reserve[$label.ToLowerInvariant()] } else { $null }
+        if (-not $n -or [double](Get-ChatField $w 'percent') -lt (100 - $n) -or -not (Get-ChatField $w 'resetsAt')) { continue }
+        $rs = [System.DateTimeOffset]::FromUnixTimeMilliseconds([int64]$w.resetsAt).LocalDateTime
+        if ($rs.AddSeconds(60) -le $Now) { continue }
+        if (-not $hold -or $rs.AddSeconds(60) -gt $hold.Until) { $hold = @{ Until = $rs.AddSeconds(60); Why = "keeps $n% of $($label.ToLowerInvariant())" } }
+    }
+    return $hold
+}
+
+function Get-ChatqReserveHolds {
+    # The hold of each lane of -Jobs: lane -> Get-ChatqReserveHold's answer,
+    # none for a lane it does not hold. @{} with no reserve set, before the
+    # overlay's file is read. The watch loop keeps it in $W.reserve once a
+    # pass (Get-ChatqDueTime); Get-ChatqEta asks for itself.
+    param([object[]]$Jobs, [datetime]$Now = (Get-Date))
+    $holds = @{}
+    $r = Get-ChatqReserve
+    if (-not $r -or -not @($Jobs).Count) { return $holds }
+    $usage = Read-ChatqOverlayUsage
+    $seen = @{}
+    foreach ($j in @($Jobs)) {
+        $lane = Get-ChatqLane $j
+        if ($seen.ContainsKey($lane)) { continue }
+        $seen[$lane] = $true
+        $h = Get-ChatqReserveHold -Usage $usage -Reserve $r -Provider ([string]$j.provider) -JobHome ([string]$j.home) -Now $Now
+        if ($h) { $holds[$lane] = $h }
+    }
+    return $holds
+}
+
 function Get-ChatqCutKey {
     # The name of one cut-off: the chat and the limit record that stopped it,
     # so the same chat cut off again later is a new one. Old records have no
