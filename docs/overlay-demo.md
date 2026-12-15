@@ -11,7 +11,7 @@ It needs a checkout of this repo, because the tool is
 
 ## Start it
 
-- **From the menu:** **Demo mode** opens a console of its own with a
+- **From the menu:** **Maintenance > Demo mode** opens a console of its own with a
   list of triggers, one key each (the same list as `--triggers`, below).
   **P** there plays the promo scene (`design/skippy/demo/promo.json`),
   **0** goes back to the real data, and **Q**, **Esc** or Ctrl+C ends
@@ -21,7 +21,7 @@ It needs a checkout of this repo, because the tool is
   - **Q**, **Esc** or Ctrl+C ends it, back to the list.
 
   Closing the console window ends it too. While a scene is on, the tray
-  menu's item reads **End demo**: it ends the scene, and the console's
+  menu's item, in Maintenance, reads **End demo**: it ends the scene, and the console's
   director stops with it.
 - **Your own scene:** `py tools/overlay_scene.py my-scene.json --live`
 - **One thing at a time:** the one-shot options below. Each one sends its
@@ -334,7 +334,9 @@ without playing it.
   has none, so its card is the row's own `card` field:
   `{"Todos": [{"Text": "Move in", "State": "doing"}], "Turns": [{"Who":
   "YOU", "At": "13:02", "Text": "Can I stay?"}]}`. `State` is `todo`,
-  `doing` or `done`; `Who` is `YOU` or the model's name. A later step's
+  `doing` or `done`; `Who` is `YOU`, `CLAUDE` (or the model's name) or
+  `CALL`, a tool call in a small bubble, which has `Tool` and `What`
+  in place of `Text`. A later step's
   `chat` with a new `card` moves the tracker, as the host's next answer
   would. Up to 7 objectives show; the card shows the last 2 turns.
 - **Day limits.** Some events have a daily limit (all chats idle 6×, welcome

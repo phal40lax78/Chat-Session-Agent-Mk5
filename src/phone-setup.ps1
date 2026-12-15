@@ -406,6 +406,10 @@ $script:ChatqPhoneSetupXaml = @'
           <CheckBox x:Name="ComposeBox" Content="Let the phone queue to any chat, or start one" Margin="23,4,0,4"/>
           <CheckBox x:Name="ListenBox" Content="Listen all the time" Margin="23,4,0,4"/>
           <TextBlock x:Name="ListenNote" Style="{StaticResource Hint}" Margin="46,2,0,4" Text="A hidden PowerShell asks ntfy.sh every 20 s."/>
+          <StackPanel Orientation="Horizontal" Margin="23,4,0,4">
+            <TextBlock Text="VS Code tunnel on this PC" VerticalAlignment="Center"/>
+            <TextBox x:Name="TunnelBox" Width="170" Margin="8,0,0,0" MaxLength="60"/>
+          </StackPanel>
         </StackPanel>
 
         <TextBlock Style="{StaticResource Head}" Text="WHAT REACHES THE PHONE"/>

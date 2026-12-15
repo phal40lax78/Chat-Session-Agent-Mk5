@@ -6,8 +6,8 @@
 # off gets "Continue from where you left off." queued for it by itself, a
 # minute after the limit resets. The default, "ask", waits for your word
 # instead (Get-ChatqResetAsk, in src/queue.ps1); "off" only marks the chats.
-# Each chat can also be set to always or never, whatever the switch says
-# (docs/auto-continue-spec.md). The overlay scans once a minute, the watcher
+# Each chat can also be set to always or never, whatever the switch says.
+# The overlay scans once a minute, the watcher
 # every 5 minutes while it runs; nothing else ever queues one. Only for chats
 # chatq did not start: a prompt you queued that the limit cuts off mid-run
 # comes back as a continue anyway, whatever the switch says.
@@ -353,7 +353,7 @@ function Get-ChatqAutoState {
         }
         # never before its own reset, whatever the queue says - but after a
         # job that itself waits for a time is the truth: one limit's cut-offs
-        # all go at its reset, one at a time (Get-ChatqEta)
+        # all go at its reset, N at a time, one at a time at 1 (Get-ChatqEta)
         $root = $at
         for ($k = 0; $k -lt 50 -and $root -match '^after #(\d+)'; $k++) {
             $n = [int]$Matches[1]

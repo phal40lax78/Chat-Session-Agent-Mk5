@@ -4,6 +4,8 @@
 $script:ChatPreview = 3
 $script:ChatClaudeHome = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
 $script:ChatCodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
+# Gemini CLI: GEMINI_CLI_HOME is the PARENT of .gemini, not the folder itself
+$script:ChatGeminiHome = Join-Path $(if ($env:GEMINI_CLI_HOME) { $env:GEMINI_CLI_HOME } else { $HOME }) '.gemini'
 # $IsMacOS exists only on pwsh 6+. On 5.1 it is undefined, and under StrictMode
 # reading an undefined variable throws outright rather than yielding $false -
 # this file is dot-sourced into whatever session the user already has, so it
@@ -35,17 +37,24 @@ $script:ChatOpenPath = Join-Path (Join-Path $script:ChatRoot 'data') 'open-reque
 # before it - at most this many, none older than this (Save-ChatRequest):
 # the extension polls every 2 s, and two requests inside one poll left the
 # first unseen. signal.lock is held from the read to the write.
-$script:ChatSignalCarryMax = 3
+# 7 so 8 runs ending within a minute each keep the show-hold of the 7 before.
+$script:ChatSignalCarryMax = 7
 $script:ChatSignalCarrySeconds = 60
 $script:ChatSignalLockPath = Join-Path (Join-Path $script:ChatRoot 'data') 'signal.lock'
 # how long after either request the next run into its chat waits, while the
 # window shows it (Get-ChatShowHold): the extension acts on one by itself for
 # 20 s (its timing.judgedMaxAge), and polls every 2
 $script:ChatShowHoldSeconds = 30
-# the queued run going on now, for the extension: one slot, since the watcher
-# runs one job at a time (Write-ChatRunState). Each window a handover asks
-# answers in run-ack/<its ext host pid>.json (Wait-ChatHandoverAnswer).
+# the queued run going on now, for the extension (Write-ChatRunState): one
+# file per job, run-states/<jobId>.json, and the slot run-state, which each
+# write also replaces - the last write's, whichever job - and which windows
+# that predate the folder read. Each window a
+# handover asks answers in run-ack/<its ext host pid>.json
+# (Wait-ChatHandoverAnswer).
 $script:ChatRunStatePath = Join-Path (Join-Path $script:ChatRoot 'data') 'run-state'
+$script:ChatRunStatesDir = Join-Path (Join-Path $script:ChatRoot 'data') 'run-states'
+# an ended job file is pruned at the next write once its `at` is this old
+$script:ChatRunStateKeepHours = 24
 $script:ChatRunAckDir = Join-Path (Join-Path $script:ChatRoot 'data') 'run-ack'
 # The chats each VS Code window's idle process was ended for, by its ext
 # host's pid (Add-ChatIdleEnded): a view there may still show one with no
@@ -90,6 +99,8 @@ $script:ChatIndexStamp = $null
 $script:ChatIndexCache = @()
 $script:ChatCodexNames = $null
 $script:ChatCodexNamesAt = 0
+$script:ChatGeminiRoots = $null
+$script:ChatGeminiRootsAt = 0
 $script:ChatColors = $null
 $script:ChatGhostWatcher = $null
 $script:ChatNoIndex = $false
@@ -231,7 +242,14 @@ function Test-ChatIndexRowCurrent {
     # give, so it is kept - else it would be read on every sync. That is
     # NoCwd, set by the read that found none: its group, 'codex', is also
     # the leaf of a repo named codex, whose old row must be read again too.
+    # A Gemini chat's folder is not in its file but in projects.json, so a row
+    # with none is read again while projects.json is newer than the chat.
     param($Row)
+    if ($Row.Provider -eq 'gemini') {
+        if (Get-ChatField $Row 'Cwd') { return $true }
+        $pj = Get-Item -LiteralPath (Join-Path $script:ChatGeminiHome 'projects.json') -EA SilentlyContinue
+        return -not ($pj -and $pj.LastWriteTimeUtc.Ticks -gt $Row.Mtime)
+    }
     if ($Row.Provider -ne 'codex') { return $true }
     return [bool](Get-ChatField $Row 'Cwd') -or [bool](Get-ChatField $Row 'NoCwd')
 }

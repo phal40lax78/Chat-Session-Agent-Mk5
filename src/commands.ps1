@@ -106,8 +106,10 @@ function Add-ChatqRepeat {
     <#
     A job with an 'every' has ended (Complete-ChatqJob, done or failed): the
     next copy goes in the queue - the same chat, the prompt as its file
-    reads now, mode, model and config dir - for the schedule's next time
-    after now, or after the job's own notBefore when that is later. A run
+    reads now (or, for a job queued with chatq -Use, the saved prompt as it
+    is now while it still exists), mode, model and config dir - for the
+    schedule's next time after now, or after the job's own notBefore when
+    that is later. A run
     that came late (the PC slept) so queues one copy for the next slot, never
     one per slot missed. A cancelled run ends the series, and so does a chat
     that is gone; chatqrm on the waiting copy does too. The ended job keeps
@@ -136,14 +138,23 @@ function Add-ChatqRepeat {
         $every = ConvertFrom-ChatqEvery $text
         $row = Get-ChatqRowById ([string]$Job.sessionId) ([string]$Job.provider) ([string](Get-ChatField $Job 'path')) ([string](Get-ChatField $Job 'cwd'))
         $prompt = if ($row) { Read-ChatqPrompt $Job } else { $null }
+        # a series made with chatq -Use follows the saved prompt, while it is there
+        $use = [string](Get-ChatField $Job 'use')
+        $saved = if ($use) { Find-ChatqSavedPrompt $use }
+        if ($saved) { $prompt = $saved.Text }
         if (-not $row -or -not $prompt) { & $say 'not queued - its chat or its prompt is gone'; return }
         $from = Get-Date
         $nb = ConvertTo-ChatqDate (Get-ChatField $Job 'notBefore')
         if ($nb -and $nb -gt $from) { $from = $nb }
         $next = Get-ChatqEveryNext $every $from
+        $rset = @{ every = $every.Text }
+        if ($use) { $rset.use = $use }
+        # a series for spare quota stays one (chatq -WhenSpare)
+        $spareMin = Get-ChatqSpareMinutes $Job
+        if ($spareMin) { $rset.whenSpare = $spareMin }
         $made = New-ChatqJob -Row $row -Prompt $prompt -Mode ([string](Get-ChatField $Job 'mode')) -Model ([string](Get-ChatField $Job 'runModel')) `
             -NotBefore $next -Typed ([string](Get-ChatField $Job 'typed')) -Rule 'repeat' -JobHome ([string](Get-ChatField $Job 'home')) `
-            -Set @{ every = $every.Text } -LogNote "repeat of #$($Job.seq)"
+            -Set $rset -LogNote "repeat of #$($Job.seq)"
         if ($made.Error) { & $say "not queued - $($made.Error)"; return }
         Set-ChatqProp $Job 'repeatNext' ([string]$made.Job.id)
         [void](Save-ChatqJob $Job -Existing)
@@ -227,7 +238,18 @@ function Write-ChatqJobInfo {
             'plan' { Write-Host '     plan mode: it will stop at a plan - -Mode auto lets it act' -ForegroundColor Yellow }
             'bypassPermissions' { Write-Host '     bypassPermissions: it runs everything without asking' -ForegroundColor Yellow }
             { $_ -in 'default', 'manual' } {
-                Write-Host '     anything that would ask is denied unattended - -Mode auto or acceptEdits lets it edit' -ForegroundColor DarkGray
+                # the run's bridge sends such a request to the phone only when
+                # Test-ChatqPermitReady says Ok (Claude only - Codex never reaches
+                # here); on but not ready, the denial and why. The job is the one
+                # being described: no permitOff yet, a job that has not run. The
+                # version is cached per path; Find-ChatqExe is a PATH lookup.
+                $ask = if (-not (Get-ChatqPermitConfig).On) { 'is denied unattended' }
+                else {
+                    $ready = Test-ChatqPermitReady $null ([pscustomobject]@{ provider = 'claude'; mode = $m })
+                    if ($ready.Ok) { 'goes to your phone (permissions from the phone on)' }
+                    else { "is denied unattended (permissions from the phone: $($ready.Why))" }
+                }
+                Write-Host "     anything that would ask $ask - -Mode auto or acceptEdits lets it edit" -ForegroundColor DarkGray
             }
         }
     }
@@ -559,22 +581,29 @@ function Get-ChatqRowById {
     A Claude chat not in the index yet - one the limit has just cut off often
     is not - is described from its transcript: -Path, or found by -Cwd and
     id. Hidden (sidechain) chats are not rows.
+    A Claude row whose file is gone is described from the transcript as well:
+    Claude Code moves a chat's transcript when its project folder is renamed,
+    and the index keeps the old path until it is synced again. Only when no
+    transcript is found is that row returned, for its caller to say so.
     #>
     param([string]$Id, [string]$Provider, [string]$Path, [string]$Cwd)
     if (-not $Id) { return $null }
+    $stale = $null
     foreach ($r in @(Get-ChatIndex)) {
         if ($r.Id -and $r.Id -eq $Id -and (-not $Provider -or $r.Provider -eq $Provider)) {
             if ($r.Hidden) { return $null }
-            return $r
+            if ($r.Provider -ne 'claude' -or ($r.Path -and (Test-Path -LiteralPath $r.Path))) { return $r }
+            $stale = $r
+            break
         }
     }
     if ($Provider -and $Provider -ne 'claude') { return $null }
     $p = if ($Path -and (Test-Path -LiteralPath $Path)) { $Path } else { Find-ChatOverlayTranscript $script:ChatClaudeHome $Cwd $Id }
-    if (-not $p) { return $null }
+    if (-not $p) { return $stale }
     $f = Get-Item -LiteralPath $p -EA SilentlyContinue
-    if (-not $f) { return $null }
+    if (-not $f) { return $stale }
     $rec = try { & $script:ChatProviders['claude'].Describe $f } catch { $null }
-    if (-not $rec -or $rec.Hidden) { return $null }
+    if (-not $rec -or $rec.Hidden) { return $stale }
     [pscustomobject]@{
         Provider = 'claude'; Path = $f.FullName; Size = $f.Length; Mtime = $f.LastWriteTimeUtc.Ticks
         Id = $rec.Id; Title = $rec.Title; Titled = $rec.TitleSource; Group = $rec.Group; Hidden = $false
@@ -627,17 +656,35 @@ function Invoke-ChatqContinueChats {
     return [pscustomobject]@{ Queued = $queued.ToArray(); Had = $had.ToArray(); Fails = $fails.ToArray() }
 }
 
+function Format-ChatqStopSay {
+    # What -Stop says: 'stopping - within a few seconds'. With several jobs
+    # run side by side (N above 1) and some going, it names them and says
+    # each ends first - a stop cancels every run, and the watcher takes it
+    # once the last has finished. Pure.
+    param([string[]]$Running, [int]$Slots = 1)
+    $run = @($Running | Where-Object { $_ })
+    if ($Slots -le 1 -or -not $run.Count) { return 'stopping - within a few seconds' }
+    $names = ($run | ForEach-Object { "#$_" }) -join ' '
+    if ($run.Count -eq 1) { return "stopping - $names ends first, within a few seconds" }
+    return "stopping - each of $names ends first, within a few seconds"
+}
+
 function Format-ChatqContinueSay {
     # What a Continue said it did, in the console and for the reset ask: how
     # many it queued, that they go ahead of the prompts waiting (Get-ChatqJobs
     # puts continues there) and one at a time - the watcher runs one job,
     # then the next, so chats one limit cut off are continued one after
     # another, never side by side. -Restart: every one of them is a chat a
-    # window's restart cut off, which has no limit to wait for. Pure.
-    param([int]$Queued, [int]$Had, [switch]$Restart)
+    # window's restart cut off, which has no limit to wait for. -Slots: the
+    # N the watcher runs with (state.json's when not given): the continues
+    # are one per chat, so with N they go side by side - Format-ChatqGoWords,
+    # 'one at a time' at 1 (words::continue_say in Rust). Pure.
+    param([int]$Queued, [int]$Had, [switch]$Restart, [int]$Slots)
+    if ($Slots -lt 1) { $Slots = Get-ChatqSlots }
+    $go = Format-ChatqGoWords $Slots $Queued $Queued
     $how = if ($Queued -lt 1) { '' }
-    elseif ($Restart) { ' ahead of the prompts waiting' + $(if ($Queued -gt 1) { ' - one at a time' } else { '' }) }
-    elseif ($Queued -gt 1) { ' ahead of the prompts waiting - one at a time, each when its limit is over' } else { ' ahead of the prompts waiting - it goes when its limit is over' }
+    elseif ($Restart) { ' ahead of the prompts waiting' + $(if ($Queued -gt 1) { " - $go" } else { '' }) }
+    elseif ($Queued -gt 1) { " ahead of the prompts waiting - $go, each when its limit is over" } else { ' ahead of the prompts waiting - it goes when its limit is over' }
     return "queued $Queued continue$(if ($Queued -ne 1) { 's' })$how$(if ($Had) { "; $Had had one already" })"
 }
 
@@ -955,6 +1002,13 @@ function chatq {
     opens it; VS Code's chat list does not show chats started that way.
     .PARAMETER Prompt
     The prompt, instead of writing it in the editor.
+    .PARAMETER Use
+    A saved prompt (chatprompts -Save) by name, instead of -Prompt: its text
+    is the prompt, wherever -Prompt works. Tab completes names. Not with
+    -Prompt. With -Every each repeat takes the saved prompt as it is then
+    (its own text if it was removed), so a hand edit of one copy's prompt
+    (chatq <n>) changes that run only; otherwise the job keeps the text it
+    was queued with.
     .PARAMETER Continue
     Send "Continue from where you left off." - for a chat the limit cut off.
     .PARAMETER Mode
@@ -1008,6 +1062,29 @@ function chatq {
     window and 15% of the week (1 to 99 each, either one alone); off clears
     it. It reads the overlay's usage figure, so with none fresh nothing waits.
     Run it on its own - it queues nothing.
+    .PARAMETER Checkpoint
+    A checkpoint before the usage limit, for Claude chats on Windows: once the
+    5-hour or the weekly window is that used (50 to 99, 90 is a good one), a
+    chat at work is told - once per window - to write a short handoff note as
+    a message of its own, and the "continue" sent after the reset quotes that
+    note, which a turn cut off in the middle of a tool call resumes much
+    better from. off clears it (the default). The hook that tells is in the
+    Claude Code plugin chatq-ask, so new chats have it and a VS Code window
+    needs a reload for the chats open in it. It reads the overlay's usage
+    figure, so with none fresh no chat is told. Run it on its own - it
+    queues nothing.
+    .PARAMETER WhenSpare
+    Run this job only in the last minutes of the current Claude 5-hour usage
+    window, while that window still has quota left (under the reserve, when
+    one is set), so quota that would reset unused gets used. -WhenSpare
+    alone is the last 30 minutes; -WhenSpare 45 the last 45 (5 to 120). Until
+    then the job stays queued and chatqlist says "waits for spare quota, from
+    14:20". It reads the overlay's usage figure, so with none fresh it waits
+    - it never runs blind - and chatqlist says why. For a Claude chat; Codex
+    has its own limit, so a Codex job is refused. With -Every, each repeat
+    waits for spare quota too. The minutes are read from the line as typed
+    (any shortening of the name too, -WhenS 45); from a splat or a wrapper
+    there is no line, so it is 30 and says so.
     .EXAMPLE
     chatq 'Parser rewrite and plugin unification' -Prompt 'Also update the changelog'
     .EXAMPLE
@@ -1028,6 +1105,29 @@ function chatq {
     chatq 'Parser rewrite' -AutoContinue never
     .EXAMPLE
     chatq -Reserve '5h=20,week=15'
+    .EXAMPLE
+    chatq -Checkpoint 90
+    .PARAMETER Worktree
+    With -New: the new chat's first run starts in a git worktree of its own,
+    on a branch of its own - chatq/<n>-<name>, from HEAD of the folder's
+    repository as it is when the job runs - so it never edits the files of a
+    chat open in the main checkout. The worktree is made beside the repo, in
+    <repo>.chatq-worktrees, when the job first runs; the chat stays in it, so
+    later prompts for it (and an -Every series on it) run there too. Only
+    HEAD's files are in it: your uncommitted changes, untracked and ignored
+    files (.env, node_modules), submodules and LFS objects are not set up or
+    copied. Claude Code's own checks that keep a chat out of the main
+    checkout are not there - a prompt naming absolute paths there can still
+    edit it. The job's end names the branch (chatqlist, jobs.log, the done
+    and failed alerts). Refused for an existing chat - a transcript is filed
+    under the folder it ran in, so it cannot move to a worktree and stay the
+    same chat - and for a folder that is not in a git repository with a
+    commit. Nothing is removed by itself: chatqlist -Worktrees shows them,
+    chatqrm -Worktrees removes the clean ones of finished jobs.
+    .EXAMPLE
+    chatq 'Parser rewrite' -Prompt 'Run the full test suite and fix what fails' -WhenSpare 45
+    .EXAMPLE
+    chatq -New D:\src\site 'Fix the parser' -Prompt 'Make the failing parser tests pass' -Worktree
     #>
     param(
         [Parameter(Position = 0, ValueFromRemainingArguments)][string[]]$Target,
@@ -1047,12 +1147,21 @@ function chatq {
         [ValidateSet('on', 'ask', 'off', 'always', 'never', 'default')][string]$AutoContinue,
         [string]$New,
         [string]$Reserve,
-        [string]$Every
+        [string]$Checkpoint,
+        [string]$Every,
+        [string]$Use,
+        [switch]$WhenSpare,
+        [switch]$Worktree
     )
     Set-StrictMode -Off
     # chatq -Reserve: a setting, not a job (src/queue.ps1), alone like -AutoContinue
     if ($PSBoundParameters.ContainsKey('Reserve')) {
         Invoke-ChatqReserveCommand -Value $Reserve -Given @($PSBoundParameters.Keys)
+        return
+    }
+    # chatq -Checkpoint: a setting too (src/queue.ps1), alone as -Reserve is
+    if ($PSBoundParameters.ContainsKey('Checkpoint')) {
+        Invoke-ChatqCheckpointCommand -Value $Checkpoint -Given @($PSBoundParameters.Keys)
         return
     }
     # chatq -AutoContinue: a setting, not a job (src/auto-continue.ps1).
@@ -1065,6 +1174,17 @@ function chatq {
     # before -New too: its editor path (New-ChatqJobRecord) has no model check of its own
     $no = Get-ChatqModelRefusal $Model
     if ($no) { Write-Host "  $no - nothing queued" -ForegroundColor Yellow; return }
+    # -Use: the saved text becomes -Prompt, for everything below (-New, the
+    # pick, the job) - which reads PSBoundParameters to know a prompt was given
+    $useName = $null
+    if ($PSBoundParameters.ContainsKey('Use')) {
+        if ($PSBoundParameters.ContainsKey('Prompt')) { Write-Host '  -Use is the prompt - not with -Prompt; nothing queued' -ForegroundColor Yellow; return }
+        $saved = if (Test-ChatqPromptName $Use) { Find-ChatqSavedPrompt $Use }
+        if (-not $saved) { Write-Host "  no saved prompt '$Use' - chatprompts lists them; nothing queued" -ForegroundColor Yellow; return }
+        $Prompt = $saved.Text
+        $PSBoundParameters['Prompt'] = $Prompt
+        $useName = $saved.Name
+    }
     # -Every: refused before anything is read or picked. Files move into the
     # first job only, and a new chat is made once - neither repeats.
     # $repeat, not $every: variable names are case-blind, so that is -Every.
@@ -1076,6 +1196,17 @@ function chatq {
         }
         try { $repeat = ConvertFrom-ChatqEvery $Every } catch { Write-Host "  $($_.Exception.Message) - nothing queued" -ForegroundColor Yellow; return }
     }
+    # -WhenSpare [<minutes>]: a switch, so the number typed after it has
+    # landed among the words of -Target; Resolve-ChatqWhenSpare takes it out
+    # (read from the line as typed, so a splat or wrapper gets 30 and a note)
+    $spareMin = $null
+    if ($WhenSpare) {
+        $sp = Resolve-ChatqWhenSpare $Target $MyInvocation.Line $MyInvocation.OffsetInLine $MyInvocation.MyCommand.Parameters
+        if ($sp.Error) { Write-Host "  $($sp.Error) - nothing queued" -ForegroundColor Yellow; return }
+        if ($sp.Note) { Write-Host "     $($sp.Note)" -ForegroundColor DarkGray }
+        $spareMin = $sp.Minutes
+        $Target = $sp.Target
+    }
     $t = (@($Target) -join ' ').Trim()
     # chatq -New <folder>: no chat to pick - one is made. Relative to the
     # shell's folder, which is not the process's (Set-Location moves only
@@ -1085,7 +1216,16 @@ function chatq {
         $dir = if (([string]$New).Trim()) { try { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($New) } catch { $New } } else { '' }
         $pass = @{ Folder = $dir; Name = $t; Prompt = $Prompt; PromptGiven = $PSBoundParameters.ContainsKey('Prompt'); Mode = $Mode; Model = $Model; At = $At; In = $In
             First = $First; Attach = $Attach; Paste = $Paste; WhatIf = $WhatIf; Continue = $Continue; Provider = $Provider }
+        if ($spareMin) { $pass.WhenSpare = $spareMin }
+        if ($Worktree) { $pass.Worktree = $true }
         Invoke-ChatqNewChat @pass
+        return
+    }
+    # -Worktree is a new chat's: an existing chat is filed under the folder it
+    # runs in (Claude Code's transcript slug), so a resume from a worktree is
+    # not the same chat's and is not proved to run there at all
+    if ($Worktree) {
+        Write-Host '  -Worktree is for a new chat - chatq -New <folder> -Worktree. An existing chat is filed under the folder it runs in, so it cannot move to a worktree and stay the same chat; nothing queued' -ForegroundColor Yellow
         return
     }
     if (-not $t) { Write-ChatqCheatSheet; Write-ChatqList; return }
@@ -1093,6 +1233,7 @@ function chatq {
     # chatq 3 - open queued prompt 3
     if ($t -match '^#?\d{1,4}$' -and -not $PSBoundParameters.ContainsKey('Prompt') -and -not $Continue) {
         $job = Find-ChatqJob $t
+        if ($job -and $spareMin) { Write-Host "  -WhenSpare is for a job being queued - chatq $($job.seq) only opens one; nothing changed" -ForegroundColor Yellow; return }
         # chatq 3 -Attach / -Paste - add to it: the screenshot that was
         # forgotten. Only while it waits, and only files - text belongs in the
         # prompt, which chatq 3 opens.
@@ -1142,6 +1283,8 @@ function chatq {
     $runAs = if ($res.Row.Provider -eq 'codex') { $Sandbox } else { $Mode }
     if ($res.Row.Provider -eq 'codex' -and $Mode) { Write-Host "  a Codex chat runs in a sandbox, not a mode - -Sandbox read-only, workspace-write or danger-full-access; nothing queued" -ForegroundColor Yellow; return }
     if ($res.Row.Provider -ne 'codex' -and $Sandbox) { Write-Host "  -Sandbox is for a Codex chat - a Claude chat takes -Mode; nothing queued" -ForegroundColor Yellow; return }
+    # Codex has its own limit, which the spare-quota wait does not read
+    if ($spareMin -and $res.Row.Provider -ne 'claude') { Write-Host "  -WhenSpare is for a Claude chat - $(Format-ChatqProvider $res.Row.Provider) has its own limit; nothing queued" -ForegroundColor Yellow; return }
     Write-ChatqPromptHint $t $res -HasPrompt:$given -Continue:$Continue
     $info = Get-ChatqJobInfo $res.Row
     if ($info.Error) { Write-Host "     $($info.Error)" -ForegroundColor Yellow; return }
@@ -1149,11 +1292,14 @@ function chatq {
     if ($Model) { Write-Host "     model $Model for this run (the chat's own: $(if ($info.Model) { $info.Model } else { 'unknown' }))" -ForegroundColor DarkGray }
     if ($textNote) { Write-Host "     $textNote" -ForegroundColor DarkGray }
     Write-ChatqPendingFiles $got
+    if ($spareMin) { Write-Host "     runs only in the last $spareMin min of the 5h window, while it has quota left" -ForegroundColor DarkGray }
     if ($WhatIf) { Write-Host '     -WhatIf: nothing queued' -ForegroundColor DarkGray; return }
 
     $how = @{ Mode = $runAs; Model = $Model; NotBefore = $notBefore; First = $First; Typed = $t }
     if ($Continue -or $given) {
         $set = if ($repeat) { @{ Set = @{ every = $repeat.Text } } } else { @{} }
+        if ($repeat -and $useName) { $set.Set.use = $useName }
+        if ($spareMin) { if (-not $set.Set) { $set.Set = @{} }; $set.Set.whenSpare = $spareMin }
         $made = New-ChatqJob -Row $res.Row -Prompt $Prompt -Kind $(if ($Continue) { 'continue' } else { 'prompt' }) -Info $info -Sources $got -Resolve $res @how @set
         if ($made.Error) { Write-Host "  $($made.Error)" -ForegroundColor Yellow; return }
         $job = $made.Job
@@ -1190,9 +1336,147 @@ function chatq {
         }
         $job = New-ChatqJobRecord $slot $res.Row $info -Kind 'prompt' -Resolve $res @how
         if ($repeat) { Set-ChatqProp $job 'every' $repeat.Text }
+        if ($spareMin) { Set-ChatqProp $job 'whenSpare' $spareMin }
         $missed = (Register-ChatqJob $job).Missed
     }
     Write-ChatqQueued $job $missed
+}
+
+function Get-ChatqPromptsPath { Join-Path $script:ChatqData 'prompts.json' }
+
+function Get-ChatqSavedPrompts {
+    # data/prompts.json as a list of @{ Name; Text; Saved } (Saved a local
+    # [datetime] or $null), in file order; none when the file is missing or
+    # unreadable
+    $o = Read-ChatqJson (Get-ChatqPromptsPath)
+    if (-not $o) { return }
+    foreach ($p in $o.PSObject.Properties) {
+        $text = [string](Get-ChatField $p.Value 'text')
+        if ($text.Trim()) { [pscustomobject]@{ Name = $p.Name; Text = $text; Saved = (ConvertTo-ChatqDate (Get-ChatField $p.Value 'saved')) } }
+    }
+}
+
+function Find-ChatqSavedPrompt {
+    # one saved prompt by name, case-blind, or $null
+    param([string]$Name)
+    return (@(Get-ChatqSavedPrompts) | Where-Object { $_.Name -eq $Name } | Select-Object -First 1)
+}
+
+function Test-ChatqPromptName {
+    # 1-40 of letters, digits . _ -
+    param([string]$Name)
+    return [bool]($Name -match '^[A-Za-z0-9._-]{1,40}$')
+}
+
+function Save-ChatqSavedPrompts {
+    # $All: the list Get-ChatqSavedPrompts gives, written whole and atomically
+    param($All)
+    $store = [ordered]@{}
+    foreach ($p in @($All)) {
+        $when = if ($p.Saved) { $p.Saved } else { Get-Date }
+        $store[$p.Name] = [ordered]@{ text = $p.Text; saved = $when.ToUniversalTime().ToString('o') }
+    }
+    Save-ChatqJson (Get-ChatqPromptsPath) $store
+}
+
+function chatprompts {
+    <#
+    .SYNOPSIS
+    Saved prompts: keep a prompt under a name, queue or send it by name.
+    .DESCRIPTION
+    Without arguments lists the saved prompts - name, first line, the day
+    saved. chatprompts <name> prints one whole. chatq -Use <name> sends one
+    wherever -Prompt would (an existing chat, -New, -Every, -In, -At). The
+    text is copied into the job as any prompt is, so saving it again later
+    changes no job already queued - except a -Every series, which each time
+    takes the saved prompt as it is then (its own text if that is removed).
+    They live in data/prompts.json.
+    .PARAMETER Save
+    Save the prompt under this name (letters, digits . _ -, up to 40; case
+    does not matter, a name saved again is overwritten). The text follows
+    (blank space around it is trimmed); without it the editor opens, as
+    chatq's does with no -Prompt.
+    .PARAMETER Remove
+    Delete the saved prompt of this name.
+    .PARAMETER Name
+    With no switch: the prompt to print. With -Save: the text to save.
+    .EXAMPLE
+    chatprompts -Save review 'Review the diff since the last commit and list what is wrong'
+    .EXAMPLE
+    chatprompts -Save standup
+    .EXAMPLE
+    chatprompts review
+    .EXAMPLE
+    chatprompts -Remove review
+    .LINK
+    chatq
+    #>
+    param(
+        [Parameter(Position = 0, ValueFromRemainingArguments)][string[]]$Name,
+        [string]$Save,
+        [string]$Remove
+    )
+    Set-StrictMode -Off
+    $word = (@($Name) -join ' ').Trim()
+    $all = @(Get-ChatqSavedPrompts)
+    $bad = { param($n) Write-Host "  '$n' is not a name - 1 to 40 letters, digits, . _ or -; nothing changed" -ForegroundColor Yellow }
+    # words after a name are text only with -Save; anywhere else they are a slip
+    if (@($Name).Count -gt 1 -and -not $PSBoundParameters.ContainsKey('Save')) {
+        Write-Host "  one name at a time - '$word' is more than one; nothing changed" -ForegroundColor Yellow; return
+    }
+    if ($PSBoundParameters.ContainsKey('Save') -and $PSBoundParameters.ContainsKey('Remove')) {
+        Write-Host '  -Save and -Remove do not go together; nothing changed' -ForegroundColor Yellow; return
+    }
+    if ($PSBoundParameters.ContainsKey('Remove')) {
+        if (-not (Test-ChatqPromptName $Remove)) { & $bad $Remove; return }
+        $had = $all | Where-Object { $_.Name -eq $Remove } | Select-Object -First 1
+        if (-not $had) { Write-Host "  no saved prompt '$Remove' - chatprompts lists them" -ForegroundColor Yellow; return }
+        Save-ChatqSavedPrompts @($all | Where-Object { $_.Name -ne $Remove })
+        Write-Host "  removed '$($had.Name)'" -ForegroundColor Green
+        return
+    }
+    if ($PSBoundParameters.ContainsKey('Save')) {
+        if (-not (Test-ChatqPromptName $Save)) { & $bad $Save; return }
+        $old = $all | Where-Object { $_.Name -eq $Save } | Select-Object -First 1
+        $text = $word
+        if (-not $text) {
+            # the editor: a file under data/, holding the old text when it is overwritten
+            $file = Join-Path $script:ChatqData "prompt-$([guid]::NewGuid().ToString('N').Substring(0, 8)).md"
+            Save-ChatqText $file $(if ($old) { $old.Text } else { '' })
+            Write-Host '     write the prompt in the editor tab, then save and close it (empty = cancel)' -ForegroundColor DarkGray
+            try {
+                Invoke-ChatqEditor $file
+                $text = ([System.IO.File]::ReadAllText($file, [System.Text.Encoding]::UTF8)).Trim([char]0xFEFF).Trim()
+            }
+            finally { Remove-Item -LiteralPath $file -Force -EA SilentlyContinue }
+        }
+        if (-not $text) { Write-Host '  an empty prompt - nothing saved' -ForegroundColor Yellow; return }
+        $new = [pscustomobject]@{ Name = $Save; Text = $text; Saved = (Get-Date) }
+        Save-ChatqSavedPrompts @(@($all | Where-Object { $_.Name -ne $Save }) + $new)
+        Write-Host "  $(if ($old) { 'overwrote' } else { 'saved' }) '$Save' $($script:ChatqDot) use it with chatq -Use $Save" -ForegroundColor Green
+        return
+    }
+    if ($word) {
+        $p = Find-ChatqSavedPrompt $word
+        if (-not $p) { Write-Host "  no saved prompt '$word' - chatprompts lists them" -ForegroundColor Yellow; return }
+        Write-Host "  $($p.Name)" -ForegroundColor Cyan
+        Write-Host $p.Text
+        return
+    }
+    if (-not $all) {
+        Write-Host '  no saved prompts - chatprompts -Save <name> <text> keeps one' -ForegroundColor DarkGray
+        return
+    }
+    $width = try { [Math]::Max(40, $Host.UI.RawUI.WindowSize.Width - 1) } catch { 100 }
+    $nameW = [Math]::Min(40, ($all | ForEach-Object { $_.Name.Length } | Measure-Object -Maximum).Maximum)
+    # 2 + name + 2 + first line + 2 + date 10
+    $room = $width - $nameW - 16
+    foreach ($p in ($all | Sort-Object Name)) {
+        $first = @($p.Text -split '\r?\n' | Where-Object { $_.Trim() })[0].Trim()
+        $day = if ($p.Saved) { $p.Saved.ToString('yyyy-MM-dd') } else { '' }
+        Write-Host "  $(Format-ChatCell $p.Name $nameW)  " -NoNewline -ForegroundColor Cyan
+        Write-Host "$(Format-ChatCell $first $room)  $day" -ForegroundColor DarkGray
+    }
 }
 
 function Write-ChatqPendingFiles {
@@ -1275,7 +1559,7 @@ function Invoke-ChatqNewChat {
     chatq resolves it against the shell's folder. Prints as chatq does.
     #>
     param([string]$Folder, [string]$Name, [string]$Prompt, [switch]$PromptGiven, [string]$Mode, [string]$Model, [string]$At, [string]$In,
-        [switch]$First, [string[]]$Attach, [switch]$Paste, [switch]$WhatIf, [switch]$Continue, [string[]]$Provider)
+        [switch]$First, [string[]]$Attach, [switch]$Paste, [switch]$WhatIf, [switch]$Continue, [string[]]$Provider, [int]$WhenSpare, [switch]$Worktree)
     if ($Continue) { Write-Host '  a new chat has nothing to continue - give it a prompt, or leave -Prompt off for the editor' -ForegroundColor Yellow; return }
     if (@($Provider | Where-Object { $_ -and $_ -ne 'claude' }).Count) { Write-Host '  a new chat is a Claude chat - start a Codex one in Codex' -ForegroundColor Yellow; return }
     if (-not ([string]$Folder).Trim()) { Write-Host "  -New takes the new chat's folder - chatq -New . for the one you are in" -ForegroundColor Yellow; return }
@@ -1290,17 +1574,35 @@ function Invoke-ChatqNewChat {
     if ($nt.Error) { Write-Host "  $($nt.Error) - nothing queued" -ForegroundColor Yellow; return }
     $row = $nt.Row
     $info = $nt.Info
+    # -Worktree: refused now, with nothing queued, for a folder no worktree
+    # can start from; the same look is taken again when the job runs
+    $wtBase = $null
+    if ($Worktree) {
+        $wtBase = Get-ChatqWorktreeBase $info.Cwd -WithDirty
+        if ($wtBase.Error) { Write-Host "  $($wtBase.Error); nothing queued" -ForegroundColor Yellow; return }
+    }
     $named = if ($title) { "'$title'" } elseif ($given) { "'$($row.Title)' (its first line)" } else { '- named by the prompt''s first line' }
     Write-Host "  -> a new chat $named  claude" -ForegroundColor Cyan
     Write-ChatqJobInfo $info $Mode -Provider claude -New
+    $wtField = $null
+    if ($wtBase) {
+        $h7 = $wtBase.Head.Substring(0, [Math]::Min(7, $wtBase.Head.Length))
+        $of = if ($wtBase.HeadName) { "HEAD of $($wtBase.HeadName)" } else { 'a detached HEAD' }
+        Write-Host "     in a worktree of its own: a new branch chatq/<n>-<name> from $of ($h7 now), beside the repo in $($wtBase.Home)" -ForegroundColor DarkGray
+        if ($wtBase.Dirty) { Write-Host "     its $($wtBase.Dirty) uncommitted change$(if ($wtBase.Dirty -ne 1) { 's' }) here $(if ($wtBase.Dirty -ne 1) { 'stay' } else { 'stays' }) out of it - it starts from HEAD" -ForegroundColor Yellow }
+        $wtField = [pscustomobject][ordered]@{ from = $info.Cwd; repo = $wtBase.Main; sub = $wtBase.Sub }
+    }
     if ($Model) { Write-Host "     model $Model for this run" -ForegroundColor DarkGray }
     if ($textNote) { Write-Host "     $textNote" -ForegroundColor DarkGray }
     Write-ChatqPendingFiles $got
+    if ($WhenSpare) { Write-Host "     runs only in the last $WhenSpare min of the 5h window, while it has quota left" -ForegroundColor DarkGray }
     if ($WhatIf) { Write-Host '     -WhatIf: nothing queued' -ForegroundColor DarkGray; return }
 
     $how = @{ Mode = $Mode; Model = $Model; NotBefore = $notBefore; First = $First }
     if ($given) {
-        $made = New-ChatqJob -Kind new -Cwd $info.Cwd -Title $title -Prompt $Prompt -Sources $got @how
+        $set = if ($WhenSpare) { @{ Set = @{ whenSpare = $WhenSpare } } } else { @{} }
+        if ($wtField) { if (-not $set.Set) { $set.Set = @{} }; $set.Set.worktree = $wtField }
+        $made = New-ChatqJob -Kind new -Cwd $info.Cwd -Title $title -Prompt $Prompt -Sources $got @how @set
         if ($made.Error) { Write-Host "  $($made.Error)" -ForegroundColor Yellow; return }
         Write-ChatqQueued $made.Job $made.Missed
         return
@@ -1323,6 +1625,8 @@ function Invoke-ChatqNewChat {
         Write-Host "     named '$($row.Title)', its first line" -ForegroundColor DarkGray
     }
     $job = New-ChatqJobRecord $slot $row $info -Kind new -Rule 'new' -Title $row.Title @how
+    if ($WhenSpare) { Set-ChatqProp $job 'whenSpare' $WhenSpare }
+    if ($wtField) { Set-ChatqProp $job 'worktree' $wtField }
     Write-ChatqQueued $job (Register-ChatqJob $job).Missed
 }
 
@@ -1357,11 +1661,105 @@ function Write-ChatqQueued {
         # Chats Claude Code hides): say how it is reached instead
         $sid = [string]$job.sessionId
         Write-Host "     its first run makes the chat; then chatq $($sid.Substring(0, 8)) writes to it, and claude --resume $sid opens it in a terminal" -ForegroundColor DarkGray
+        if (Get-ChatField $job 'worktree') { Write-Host '     it runs in a worktree of its own - chatqlist names the branch once it is made' -ForegroundColor DarkGray }
     }
     if (-not (Start-ChatqWatcher)) {
         Write-Host '  the watcher did not start - chatqrun to try again, chatqrun -Foreground to see why' -ForegroundColor Yellow
     }
     Write-ChatqBoard
+}
+
+function Write-ChatqWorktreeList {
+    # chatqlist -Worktrees: one row for each worktree chatq made
+    # (data/worktrees.json), what it holds now, and what became of its job
+    $entries = @(Get-ChatqWorktreeEntries | Sort-Object { [int]$_.seq })
+    Write-Host ''
+    if (-not $entries.Count) {
+        Write-Host "  no worktrees of chatq's - chatq -New <folder> -Worktree makes one" -ForegroundColor DarkGray
+        Write-Host ''
+        return
+    }
+    $jobs = @(Get-ChatqJobs)
+    foreach ($e in $entries) {
+        $st = Get-ChatqWorktreeStatus $e
+        $job = @($jobs | Where-Object { [string]$_.id -eq [string]$e.jobId } | Select-Object -First 1)
+        $state = if ($job.Count) { [string]$job[0].state } else { 'job removed' }
+        $work = if ($st.Error -and -not $st.Exists) { 'folder gone' } elseif ($st.Error) { "git: $($st.Error)" } else { Format-ChatqWorktreeWork $st }
+        $color = if ($st.Error -or $st.Changes) { 'Yellow' } else { 'Gray' }
+        Write-Host "  #$($e.seq) $($e.branch)  $work  $state  $($e.Path)" -ForegroundColor $color
+    }
+    Write-Host '  chatqrm -Worktrees removes those of finished jobs with no uncommitted changes; a branch with commits stays' -ForegroundColor DarkGray
+    Write-Host '  "folder gone": deleted by hand, chatqrm -Worktrees prunes it; "job removed": its job was; "git: ...": git could not say' -ForegroundColor DarkGray
+    Write-Host ''
+}
+
+function Remove-ChatqWorktrees {
+    <#
+    chatqrm -Worktrees: the worktrees chatq made that are done with. One is
+    kept while its job - or any later job of its chat - is queued, running or
+    needs input, or failed before its chat was made (which chatqrun sends
+    again into the same worktree); while its chat is open; and while it holds
+    an uncommitted change. A skipped job, or one already removed, is no
+    reason. Ignored files (build output, a .env) are not changes: they go
+    with the folder, and the line says how many. Its branch is deleted only
+    when it has no commit of its own. Never --force: git's own refusal (a
+    locked file, a submodule) keeps it, said.
+    #>
+    $entries = @(Get-ChatqWorktreeEntries | Sort-Object { [int]$_.seq })
+    if (-not $entries.Count) { Write-Host "  no worktrees of chatq's" -ForegroundColor DarkGray; return }
+    $jobs = @(Get-ChatqJobs)
+    $live = @(try { Get-ChatqLiveSessions $null -RegistryOnly } catch { @() })
+    foreach ($e in $entries) {
+        $tag = "#$($e.seq) $($e.branch)"
+        # the job that made it, and every later job of its chat (chatq <n>, a
+        # phone reply, an -Every series, a continue): each has its folder here.
+        # skipped and cancelled-by-removal jobs never ran in it - not a reason.
+        $under = ([string]$e.Path).TrimEnd('\', '/') + '\'
+        $mine = @($jobs | Where-Object {
+                [string]$_.id -eq [string]$e.jobId -or ($e.sessionId -and [string]$_.sessionId -eq [string]$e.sessionId) -or
+                ([string]$_.cwd + '\').StartsWith($under, [System.StringComparison]::OrdinalIgnoreCase) })
+        $keptFor = $null
+        foreach ($m in $mine) {
+            $s = [string]$m.state
+            $who = if ([string]$m.id -eq [string]$e.jobId) { 'its job' } else { "job #$($m.seq) of its chat" }
+            if ($s -in 'queued', 'running') { $keptFor = "$who is still $s" }
+            elseif ($s -eq 'needs-input') { $keptFor = "$who needs input" }
+            elseif ($s -eq 'failed' -and (Test-ChatqFreshChat $m)) { $keptFor = "$who failed before its chat was made - chatqrun $($m.seq) sends it again there" }
+            if ($keptFor) { break }
+        }
+        if ($keptFor) { Write-Host "  kept ${tag}: $keptFor" -ForegroundColor DarkGray; continue }
+        if ($e.sessionId -and @($live | Where-Object { [string](Get-ChatField $_ 'SessionId') -eq [string]$e.sessionId }).Count) {
+            Write-Host "  kept ${tag}: its chat is open" -ForegroundColor DarkGray
+            continue
+        }
+        $st = Get-ChatqWorktreeStatus $e
+        $gone = -not $st.Exists
+        if ($st.Error -and -not $gone) { Write-Host "  kept ${tag}: git: $($st.Error)" -ForegroundColor Yellow; continue }
+        if ($st.Changes) {
+            Write-Host "  kept ${tag}: $($st.Changes) uncommitted change$(if ($st.Changes -ne 1) { 's' }) - commit or discard them in $($e.Path)" -ForegroundColor Yellow
+            continue
+        }
+        $git = if ($gone) { Invoke-ChatqGit ([string]$e.repo) @('worktree', 'prune') } else { Invoke-ChatqGit ([string]$e.repo) @('worktree', 'remove', [string]$e.Path) }
+        if ($git.Code -ne 0) { Write-Host "  kept ${tag}: git: $(Get-ChatqGitLine $git)" -ForegroundColor Yellow; continue }
+        # the branch: gone with the worktree only if it never got a commit
+        $st2 = Get-ChatqWorktreeStatus $e
+        $said = if ($st2.Error) { "branch $($e.branch) kept: $($st2.Error)" }
+        elseif ($st2.Commits -gt 0) { "branch $($e.branch) kept: $($st2.Commits) commit$(if ($st2.Commits -ne 1) { 's' })" }
+        elseif ($st2.Tip -ne [string]$e.base) { "branch $($e.branch) kept: its tip is not the commit it started from" }
+        else {
+            $del = Invoke-ChatqGit ([string]$e.repo) @('branch', '-D', [string]$e.branch)
+            if ($del.Code -eq 0) { 'branch deleted, it had no commits' } else { "branch $($e.branch) kept: git: $(Get-ChatqGitLine $del)" }
+        }
+        Set-ChatqWorktreeEntry ([string]$e.Path) $null
+        # the folder beside the repo goes once it holds no worktree
+        try { [System.IO.Directory]::Delete((Split-Path ([string]$e.Path) -Parent), $false) } catch {}
+        if ($gone) { Write-Host "  #$($e.seq) $($e.branch): its folder was gone - pruned, dropped from chatqlist -Worktrees; $said" -ForegroundColor DarkGray }
+        else {
+            # ignored files (build output, a .env) are not changes but go with the folder
+            $ign = if ($st.Ignored) { "; $($st.Ignored) ignored path$(if ($st.Ignored -ne 1) { 's' }) went with it" } else { '' }
+            Write-Host "  removed worktree $tag - $said$ign" -ForegroundColor DarkGray
+        }
+    }
 }
 
 function chatqlist {
@@ -1373,9 +1771,14 @@ function chatqlist {
     preview, which follows every change. Long prompts fold away.
     .PARAMETER All
     Include every finished job, not just the last day's.
+    .PARAMETER Worktrees
+    The worktrees chatq made for chatq -New -Worktree jobs: the branch, what
+    it holds now (commits, uncommitted changes), its job's state and its
+    folder. chatqrm -Worktrees removes the clean ones of finished jobs.
     #>
-    param([switch]$Board, [switch]$All)
+    param([switch]$Board, [switch]$All, [switch]$Worktrees)
     Set-StrictMode -Off
+    if ($Worktrees) { Write-ChatqWorktreeList; return }
     if ($Board) {
         Write-ChatqBoard
         Invoke-ChatqEditor $script:ChatqBoardPath -NoWait
@@ -1391,9 +1794,19 @@ function chatqrm {
     Drop queued jobs by number or id. -Force cancels one that is running.
     .PARAMETER Finished
     Drop every job that is done, skipped, failed or needs input.
+    .PARAMETER Worktrees
+    Remove the worktrees chatq made (chatq -New -Worktree) whose job is over,
+    whose chat is not open and that hold no uncommitted change. A branch is
+    deleted only if it has no commits of its own; one with commits stays.
+    Nothing else is touched. On its own.
     #>
-    param([Parameter(Position = 0, ValueFromRemainingArguments)][string[]]$Ref, [switch]$Force, [switch]$Finished)
+    param([Parameter(Position = 0, ValueFromRemainingArguments)][string[]]$Ref, [switch]$Force, [switch]$Finished, [switch]$Worktrees)
     Set-StrictMode -Off
+    if ($Worktrees) {
+        if (@($Ref | Where-Object { $_ }).Count -or $Force -or $Finished) { Write-Host '  -Worktrees removes worktrees and nothing else - run it on its own' -ForegroundColor Yellow; return }
+        Remove-ChatqWorktrees
+        return
+    }
     $jobs = @(Get-ChatqJobs)
     $targets = if ($Finished) { @($jobs | Where-Object { $_.state -in 'done', 'skipped', 'failed', 'needs-input' }) }
     else { @(foreach ($r in @($Ref)) { $j = Find-ChatqJob $r $jobs; if ($j) { $j } else { Write-Host "  no job $r" -ForegroundColor Yellow } }) }
@@ -1411,7 +1824,14 @@ function chatqrm {
             Write-Host "    chatqrm $($j.seq) removes it, chatqrun $($j.seq) sends it again" -ForegroundColor DarkGray
             continue
         }
-        if (Remove-ChatqJob $j) { Write-Host "  removed #$($j.seq) '$($j.title)'" -ForegroundColor DarkGray }
+        if (Remove-ChatqJob $j) {
+            Write-Host "  removed #$($j.seq) '$($j.title)'" -ForegroundColor DarkGray
+            # its worktree is the work's: it stays, with its branch, until clean
+            $wtr = Get-ChatField $j 'worktree'
+            if ([string](Get-ChatField $wtr 'branch') -and (Test-Path -LiteralPath ([string]$wtr.path))) {
+                Write-Host "     its worktree stays: branch $($wtr.branch) in $($wtr.path) - chatqrm -Worktrees removes it once clean" -ForegroundColor DarkGray
+            }
+        }
         else { Write-Host "  #$($j.seq) could not be removed - it started running, or its file is in use" -ForegroundColor Yellow }
     }
     Write-ChatqBoard
@@ -1458,7 +1878,7 @@ function chatqrun {
             return
         }
         Save-ChatqText $script:ChatqStopPath 'stop'
-        Write-Host '  stopping - within a few seconds' -ForegroundColor DarkGray
+        Write-Host "  $(Format-ChatqStopSay @(Get-ChatqJobs | Where-Object { $_.state -eq 'running' } | ForEach-Object { [string]$_.seq }) (Get-ChatqSlots))" -ForegroundColor DarkGray
         return
     }
     if ($Ref) {
@@ -1496,6 +1916,86 @@ function chatqrun {
     }
     Write-ChatqList
 }
+
+# chatrun and chatruns hold no logic: chatqd run has all of it, and prints
+# every line (native/crates/chatq-core/src/runs).
+# Deferred: DEFERRED.md "Runs without chatqd"
+function Invoke-ChatRunNative {
+    # The plumbing both forwarders and the tab completer share: find chatqd,
+    # let it print, wait for it. Its pipe is what makes PowerShell wait for a
+    # GUI-subsystem exe and read it; $LASTEXITCODE stays chatqd's. -Capture
+    # returns the text and says nothing when there is no exe.
+    param([string[]]$ArgList, [switch]$Capture)
+    $exe = Get-ChatqNativeStablePath
+    if (-not (Test-ChatqNativeRunnable $exe)) { $exe = Get-ChatqNativePath }
+    if (-not (Test-ChatqNativeRunnable $exe)) {
+        $global:LASTEXITCODE = 1
+        if (-not $Capture) { Write-Host '  runs need chatqd: native\stage.ps1' -ForegroundColor Yellow }
+        return
+    }
+    $was = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        if ($Capture) { & $exe run @ArgList --root $script:ChatRoot | Out-String }
+        else { & $exe run @ArgList --root $script:ChatRoot | Out-Host }
+    }
+    finally { [Console]::OutputEncoding = $was }
+}
+
+function chatrun {
+    <#
+    .SYNOPSIS
+    Run a long command in the background, past this chat: -Wait, -Stop. Not chatqrun, which starts the queue.
+    .PARAMETER Command
+    The command, one line. It runs through cmd.exe, hidden, and goes on when the
+    chat or this shell ends. Its output goes to data/runs/<id>.log.
+    .PARAMETER Name
+    A name to refer to it by.
+    .PARAMETER Cwd
+    The folder to run it in; this shell's by default.
+    .PARAMETER Wait
+    A run's number, id or name: print nothing until it ends, then how it ended.
+    The exit code is the run's own (130 stopped, 255 lost).
+    .PARAMETER Stop
+    A run's number, id or name: end it and its processes.
+    .PARAMETER Go
+    A run that was asked for (by an MCP tool) and waits for a yes.
+    .PARAMETER Refuse
+    The same, to say no.
+    #>
+    param([Parameter(Position = 0)][string]$Command, [string]$Name, [string]$Cwd = (Get-Location).ProviderPath, [string]$Stop, [string]$Wait, [string]$Go, [string]$Refuse)
+    Set-StrictMode -Off
+    try {
+        $env:CHATQ_RUN_START = $Command; $env:CHATQ_RUN_NAME = $Name; $env:CHATQ_RUN_CWD = $Cwd
+        $env:CHATQ_RUN_STOP = $Stop; $env:CHATQ_RUN_WAIT = $Wait; $env:CHATQ_RUN_GO = $Go; $env:CHATQ_RUN_REFUSE = $Refuse
+        Invoke-ChatRunNative
+    }
+    finally { foreach ($n in 'START', 'NAME', 'CWD', 'STOP', 'WAIT', 'GO', 'REFUSE') { Remove-Item "env:CHATQ_RUN_$n" -EA SilentlyContinue } }
+}
+
+function chatruns {
+    <#
+    .SYNOPSIS
+    The runs chatrun started: the open ones and those that ended in the last day.
+    .PARAMETER All
+    Every run, not just the last day's.
+    .PARAMETER Json
+    The same as JSON.
+    #>
+    param([switch]$All, [switch]$Json)
+    Set-StrictMode -Off
+    try { $env:CHATQ_RUN_ALL = $All.IsPresent; $env:CHATQ_RUN_JSON = $Json.IsPresent; Invoke-ChatRunNative list }
+    finally { Remove-Item env:CHATQ_RUN_ALL, env:CHATQ_RUN_JSON -EA SilentlyContinue }
+}
+
+$script:ChatRunCompleter = {
+    param($cmd, $param, $word)
+    Set-StrictMode -Off
+    (Invoke-ChatRunNative -Capture -ArgList 'complete', $word) -split '\r?\n' | Where-Object { $_ } | ForEach-Object { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }
+}
+# -ParameterName takes one name
+foreach ($chatRunParam in 'Stop', 'Wait', 'Go', 'Refuse') { Register-ArgumentCompleter -CommandName chatrun -ParameterName $chatRunParam -ScriptBlock $script:ChatRunCompleter }
+Remove-Variable chatRunParam -EA SilentlyContinue
 
 function chatqlog {
     <#
@@ -1639,6 +2139,13 @@ function chatnotify {
     can go through it. Off by default: chatq cannot tell where your command
     sends the link.
 
+    -Buttons off takes the buttons off ntfy's notification. On by default: a
+    needs input alert shows Continue, Allow edits and Skip, a failed one Retry
+    and Skip, a permission request Allow once and Deny. A button opens the
+    reply page with that answer ready, and you tap it there - only the page
+    holds the phone's key, so no button answers by itself. Join's
+    notification has none.
+
     Chats you run yourself - in VS Code or a terminal, not through chatq -
     alert too, from the overlay (Windows): 'needs input' when one has waited
     on you for 20 s, 'done' when one finished a turn, and only while you are
@@ -1657,6 +2164,16 @@ function chatnotify {
     for nothing), and sends them as one summary when the window ends. The
     toast and your command still run; the command gets CHATQ_QUIET=1.
     -QuietHours off sends what was held at once.
+
+    -Reping <minutes>|off (15 to 720; off by default): a chat chatq ran that
+    stopped on 'needs input' and that nobody answered is said again after
+    that long - "still waiting on you" - and once more that long after, no
+    more. Answering it (at the PC or the phone), skipping, removing or
+    running it again ends the reminders. They go as any alert does: not to
+    the phone while you are at the PC, held in quiet hours. The watcher
+    stays up for them, though no job is queued. A reminder that falls due while
+    another job runs is said when that job ends. One that fell due long
+    (over 3 hours: a job that has sat for days) is not said.
 
     -Say 'needs input', failed: Join reads a short line aloud on the phone
     for those events - through its speaker too, when no headphones are
@@ -1688,6 +2205,18 @@ function chatnotify {
     this in a window (Windows); -Devices lists the devices on your Join
     account.
 
+    -Pair -Qr (or -Qr alone) pairs by the phone's camera: no push, the same
+    link drawn as a QR code in this console (Windows Terminal, or a console
+    whose font draws a block character one column wide; the window about
+    90 columns wide, more for a long -ReplyPage, and as tall as the code -
+    zoom out with Ctrl+minus if it is not). Scan it and the page that opens is
+    ready to pair; the six-digit code is still confirmed here, as with the
+    push. The code holds no secret - whoever sees it can only ask to pair,
+    and an answer pairs only when you confirm its code - and it stops
+    working after 15 minutes or once paired. -TrustJoin does not apply to it.
+    The camera opens the phone's default browser: open the page in the one
+    that holds the phone's key, or alert taps there say "unpaired".
+
     -Permit on: a queued Claude run that meets a permission prompt asks the
     phone - a push that names the chat and the kind of call, and a page
     that shows the call itself, sealed for the phone - and waits
@@ -1710,7 +2239,10 @@ function chatnotify {
     folder chatq knows (-Compose off turns that off; -NewMode sets the mode
     a new one runs in, capped as replies are). The PC reads the phone while
     an alert is out; -Listen always keeps a hidden PowerShell listening
-    while a phone is paired, asking ntfy.sh every 20 s.
+    while a phone is paired, asking ntfy.sh every 20 s. -Tunnel <name> puts
+    an Open in VS Code link on the board, to https://vscode.dev/tunnel/<name>
+    - this PC's VS Code Remote Tunnel, which you start yourself (code
+    tunnel); -Tunnel off takes it away.
 
     chatqnotify is the old name, from when this only served chatq's queue,
     and still works.
@@ -1723,6 +2255,8 @@ function chatnotify {
     .EXAMPLE
     chatnotify -Pair
     .EXAMPLE
+    chatnotify -Pair -Qr
+    .EXAMPLE
     chatnotify -Confirm 123456
     .EXAMPLE
     chatnotify -Events done, failed, 'needs input'
@@ -1732,6 +2266,8 @@ function chatnotify {
     chatnotify -Command 'Invoke-RestMethod https://example.com/hook -Method Post -Body $env:CHATQ_TEXT'
     .EXAMPLE
     chatnotify -CommandLinks on
+    .EXAMPLE
+    chatnotify -Buttons off
     .EXAMPLE
     chatnotify -Test
     .EXAMPLE
@@ -1745,12 +2281,14 @@ function chatnotify {
     .EXAMPLE
     chatnotify -Permit on -PermitWait 15
     .EXAMPLE
+    chatnotify -Reping 30
+    .EXAMPLE
     chatnotify -Ask on
     #>
     param(
         [string]$ApiKey, [string[]]$Device, [switch]$Test, [switch]$Off,
         [string]$Ntfy, [string]$NtfyServer, [string]$NtfyToken,
-        [string]$Command, [ValidateSet('on', 'off')][string]$CommandLinks, [ValidateSet('on', 'off')][string]$Toast, [int]$QuietMinutes = -1,
+        [string]$Command, [ValidateSet('on', 'off')][string]$CommandLinks, [ValidateSet('on', 'off')][string]$Buttons, [ValidateSet('on', 'off')][string]$Toast, [int]$QuietMinutes = -1,
         [switch]$Setup, [ValidateSet('on', 'off', 'renew')][string]$Reply, [string[]]$Events, [switch]$Devices, [switch]$Pair,
         [string]$Confirm, [string]$ReplyPage, [ValidateSet('on', 'off')][string]$LiveAlerts,
         [ValidateSet('on', 'off')][string]$WhilePresent, [ValidateSet('on', 'off')][string]$TrustJoin,
@@ -1759,7 +2297,7 @@ function chatnotify {
         [ValidateSet('on', 'off')][string]$Permit, [string]$PermitWait, [string[]]$PermitTools,
         [ValidateSet('on', 'off')][string]$Ask, [string]$AskWait, [switch]$Manual,
         [ValidateSet('on', 'off')][string]$FullText, [ValidateSet('on', 'off')][string]$Compose, [ValidateSet('alerts', 'always')][string]$Listen, [string]$NewMode,
-        [string]$ReplyMaxMode
+        [string]$ReplyMaxMode, [string]$Reping, [switch]$Qr, [string]$Tunnel
     )
     Set-StrictMode -Off
     if ($PSBoundParameters.ContainsKey('Confirm')) {
@@ -1775,11 +2313,14 @@ function chatnotify {
         Write-Host '      chatnotify -Devices                                          the devices on that key' -ForegroundColor Cyan
         Write-Host '      chatnotify -Reply on                                         answer alerts from the phone' -ForegroundColor Cyan
         Write-Host '      chatnotify -Pair                                             pair the phone (again)' -ForegroundColor Cyan
+        Write-Host '      chatnotify -Pair -Qr                                         pair by the phone''s camera: a QR code here' -ForegroundColor Cyan
         Write-Host '      chatnotify -Confirm 123456                                   confirm the code the phone shows' -ForegroundColor Cyan
         Write-Host "      chatnotify -Events done, failed, 'needs input'               what reaches the phone" -ForegroundColor Cyan
         Write-Host '      chatnotify -QuietMinutes 5 / -Toast on / -Test' -ForegroundColor Cyan
+        Write-Host '      chatnotify -Reping 15..720|off                               say an unanswered needs input again, twice at most' -ForegroundColor Cyan
         Write-Host '      chatnotify -Ntfy <topic> [-NtfyServer <url>] / -Command <ps>   other channels' -ForegroundColor Cyan
         Write-Host '      chatnotify -CommandLinks on|off                              the command carries the reply link' -ForegroundColor Cyan
+        Write-Host '      chatnotify -Buttons on|off                                   answers as buttons on the ntfy notification' -ForegroundColor Cyan
         Write-Host '      chatnotify -LiveAlerts on|off / -WhilePresent on|off / -ReplyPage <https URL>' -ForegroundColor Cyan
         Write-Host '      chatnotify -TrustJoin on|off                                 pair at once when Join alone carries the pairing alert' -ForegroundColor Cyan
         Write-Host '      chatnotify -UsageAt 90 / -UsageReset on|off / -QuietHours 00:00-07:00 / -Say ''needs input''' -ForegroundColor Cyan
@@ -1787,6 +2328,7 @@ function chatnotify {
         Write-Host '      chatnotify -Ask on|off [-AskWait <min>] [-Manual]              answer Claude''s questions from the phone' -ForegroundColor Cyan
         Write-Host '      chatnotify -FullText on|off / -Compose on|off / -Listen alerts|always / -NewMode <mode>' -ForegroundColor Cyan
         Write-Host '      chatnotify -ReplyMaxMode keep|<mode>                           the mode a phone reply runs in at most' -ForegroundColor Cyan
+        Write-Host '      chatnotify -Tunnel <name>|off                                  the board links to this PC''s VS Code tunnel' -ForegroundColor Cyan
         return
     }
     if ($Devices) {
@@ -1810,20 +2352,24 @@ function chatnotify {
     if ($Off) { $ch['Off'] = $true }
     if ($QuietMinutes -ge 0) { $ch['QuietMinutes'] = $QuietMinutes }
     # given at all, empty too: an empty -Command or -ReplyPage takes it away
-    foreach ($xn in 'Command', 'Events', 'ReplyPage', 'UsageAlerts', 'UsageAt', 'UsageReset', 'QuietHours', 'Urgent', 'Say', 'SayLanguage', 'PermitWait', 'PermitTools', 'AskWait') {
+    foreach ($xn in 'Command', 'Events', 'ReplyPage', 'UsageAlerts', 'UsageAt', 'UsageReset', 'QuietHours', 'Urgent', 'Say', 'SayLanguage', 'PermitWait', 'PermitTools', 'AskWait', 'Reping') {
         if ($PSBoundParameters.ContainsKey($xn)) { $ch[$xn] = $PSBoundParameters[$xn] }
     }
     # given and not empty. Ask: answering Claude's questions from the phone
     # (src/ask.ps1). FullText, Compose, Listen, NewMode: the whole answer, the
     # board and new chats, listening all the time. ReplyMaxMode: the phone's
-    # mode cap - keep (the chat's own) or a mode on the ladder
-    foreach ($xn in 'ApiKey', 'Device', 'Ntfy', 'NtfyServer', 'NtfyToken', 'CommandLinks', 'Toast', 'LiveAlerts', 'WhilePresent', 'TrustJoin', 'Permit', 'Ask', 'FullText', 'Compose', 'Listen', 'NewMode', 'ReplyMaxMode') {
+    # mode cap - keep (the chat's own) or a mode on the ladder. Tunnel: the
+    # VS Code Remote Tunnel the board links to, or off
+    foreach ($xn in 'ApiKey', 'Device', 'Ntfy', 'NtfyServer', 'NtfyToken', 'CommandLinks', 'Buttons', 'Toast', 'LiveAlerts', 'WhilePresent', 'TrustJoin', 'Permit', 'Ask', 'FullText', 'Compose', 'Listen', 'NewMode', 'ReplyMaxMode', 'Tunnel') {
         if ($PSBoundParameters[$xn]) { $ch[$xn] = $PSBoundParameters[$xn] }
     }
     if ($Ask) { $ch['AskManual'] = [bool]$Manual }
     # renew is what pairing afresh used to be called, and does the same
     if ($Reply -eq 'renew') { $Pair = $true }
     elseif ($Reply) { $ch['Reply'] = $Reply }
+    # -Qr alone pairs, as -Pair does, by a code on the screen instead of a
+    # push. With -Reply (on) it only picks how: an already paired phone stays
+    if ($Qr -and -not $Reply) { $Pair = $true }
     $res = Set-ChatqNotifyConfig $ch
     foreach ($m in @($res.Messages)) { Write-Host "  $($m.Text)" -ForegroundColor $m.Color }
     if ($res.Error -or $Off) { return }
@@ -1845,7 +2391,31 @@ function chatnotify {
             else { Write-Host "  $ph" -ForegroundColor Yellow; $hinted = $true }
         }
     }
-    if ($Pair -or $res.NeedsPairing) {
+    if (($Pair -or $res.NeedsPairing) -and $Qr) {
+        # the link as a code on the screen. Every refusal is before the
+        # pairing starts, so the phone paired before keeps working
+        $qrStill = { if ((Get-ChatqReplyConfig (Get-ChatqConfig)).Paired) { Write-Host '  nothing changed: the phone paired before still works' -ForegroundColor DarkGray } }
+        $qp = Get-ChatqPairQrPlan (Get-ChatqConfig)
+        if (-not $qp.Version) {
+            Write-Host "  pairing: the pairing link is $($qp.Length) characters, more than a QR code here holds ($($script:ChatqQrMaxBytes)) - a shorter -ReplyPage, or chatnotify -Pair for the pairing alert" -ForegroundColor Yellow
+            & $qrStill; return
+        }
+        $qc = Test-ChatqQrConsole $qp.Cols $qp.Rows
+        if (-not $qc.Ok) { Write-Host "  pairing: $($qc.Why)" -ForegroundColor Yellow; & $qrStill; return }
+        $pr = Start-ChatqReplyPairing -Qr
+        if ($pr.Error) { Write-Host "  pairing: $($pr.Error)" -ForegroundColor Yellow; & $qrStill; return }
+        $hm = $pr.Until.ToString('HH:mm')
+        Write-Host "  scan this with the phone's camera by $hm, then Pair on the page that opens" -ForegroundColor Green
+        Write-ChatqQrCode (Format-ChatqQrLines $pr.Qr)
+        Write-Host "  whoever scans it can only ask to pair - confirm only the code your own phone shows; it stops working at $hm or once paired" -ForegroundColor DarkGray
+        Write-Host '  the phone''s pairing with this PC no longer works; its pairings with other PCs stay' -ForegroundColor DarkGray
+        if ((Get-ChatqReplyConfig (Get-ChatqConfig)).TrustJoin) { Write-Host '  the QR code always asks for the code (-TrustJoin covers the pairing alert alone)' -ForegroundColor DarkGray }
+        if ($qc.Short) { Write-Host "  the code is $($qp.Rows) rows and the window shows $($qc.Height) - zoom out (Ctrl+minus) until all of it shows" -ForegroundColor Yellow }
+        if (Test-ChatqCanAsk) { Wait-ChatqPairCandidates $pr.Until }
+        else { Write-Host '  the phone then shows a code: chatnotify -Confirm <that code> pairs it' -ForegroundColor DarkGray }
+        if (-not $Test) { return }
+    }
+    elseif ($Pair -or $res.NeedsPairing) {
         $pr = Start-ChatqReplyPairing
         foreach ($r in @($script:ChatqAlertReport)) { Write-Host "  $r" -ForegroundColor $(if ($r -match ': (sent|shown|ran)$') { 'Green' } else { 'Yellow' }) }
         if ($pr.Error) { Write-Host "  pairing: $($pr.Error)" -ForegroundColor Yellow; return }
@@ -1884,6 +2454,8 @@ function chatnotify {
         if ($cfg.PSObject.Properties['phoneEvents'] -and $null -ne $cfg.phoneEvents) {
             Write-Host "  the phone gets: $(@($cfg.phoneEvents) -join ', ') (and tests and replies)" -ForegroundColor DarkGray
         }
+        $rpm = Get-ChatqRepingMinutes $cfg
+        Write-Host "  a needs input nobody answers: $(if ($rpm) { "said again after $rpm min, and once more $rpm min later" } else { 'said once (-Reping 15..720 says it again)' })" -ForegroundColor DarkGray
         Write-Host "  chats you run yourself: $(Get-ChatqLiveAlertStatusText $cfg)" -ForegroundColor DarkGray
         Write-ChatqNotifyExtrasStatus $cfg
         $rst = Get-ChatqPhoneStatusText $cfg
@@ -1897,6 +2469,10 @@ function chatnotify {
         }
         $rcs = Get-ChatqReplyConfig $cfg
         if ($rcs.Wanted -and $rcs.MaxMode -ne $script:ChatqKeepMode) { Write-Host "    a reply runs a job in $($rcs.MaxMode) at most" -ForegroundColor DarkGray }
+        $btnOn = Test-ChatqPhoneButtons $cfg
+        $btnShown = [bool]$rcs.Links -and $cfg.PSObject.Properties['ntfy'] -and $cfg.ntfy -and ([string]$cfg.ntfy.server -eq '' -or ([string]$cfg.ntfy.server) -match '^https://')
+        $btnText = if (-not $btnOn) { 'off (-Buttons on)' } elseif ($btnShown) { 'on (-Buttons off)' } else { 'on, but none show - they need ntfy over https and a paired phone' }
+        Write-Host "  buttons on the ntfy notification: $btnText" -ForegroundColor DarkGray
         Write-Host "  permissions from the phone: $(Get-ChatqPermitStatusText $cfg)" -ForegroundColor DarkGray
         Write-Host "  questions from the phone: $(Get-ChatqAskStatusText $cfg)" -ForegroundColor DarkGray
         Write-ChatqBoardNotifyStatus $cfg
@@ -1915,13 +2491,17 @@ function Write-ChatqCheatSheet {
     Write-Host ''
     Write-Host '  chatq <title> [-Prompt s]   queue a prompt for that chat (no -Prompt: editor)' -ForegroundColor Cyan
     Write-Host '  chatq <title> -Prompt s -Every 2h|daily 09:00|weekdays 09:00|mon,thu 09:00  repeat it on a schedule' -ForegroundColor Cyan
+    Write-Host '  chatq <title> -Prompt s -WhenSpare [30]  run it only in the last 30 min (5-120) of the 5h window, if quota is left' -ForegroundColor Cyan
     Write-Host '  chatq <title> -Continue     queue "continue" for a chat the limit cut off' -ForegroundColor Cyan
     Write-Host '  chatq -New <folder> [<name>] [-Prompt s]  queue a prompt for a new chat there (. = this folder)' -ForegroundColor Cyan
+    Write-Host '  chatq -New <folder> -Worktree [-Prompt s]  a new chat on a branch of its own, in a worktree beside the repo' -ForegroundColor Cyan
     Write-Host '  chatq [<title>] -AutoContinue ask|on|off|never  what the limit cuts off: ask, continue by itself, or leave' -ForegroundColor Cyan
     Write-Host '  chatq -Reserve 5h=20,week=15|off  keep that % of the usage windows free for you: queued jobs wait' -ForegroundColor Cyan
+    Write-Host '  chatq -Checkpoint 90|off    near the usage limit, chats at work write a handoff note the continue quotes' -ForegroundColor Cyan
     Write-Host '  chatq <n>                   open queued prompt n' -ForegroundColor Cyan
     Write-Host '  chatqlist [-Board]          the queue; -Board = live board in VS Code' -ForegroundColor Cyan
     Write-Host '  chatqrm <n> [-Force]        drop a job; -Force cancels a running one' -ForegroundColor Cyan
+    Write-Host '  chatqrm -Worktrees          remove the clean worktrees of finished jobs' -ForegroundColor Cyan
     Write-Host '  chatqrun [<n>] [-Now]       requeue n / stop waiting and try now' -ForegroundColor Cyan
     Write-Host '  chatqlog <n>                what a run did' -ForegroundColor Cyan
     Write-Host '  chatnotify                  alerts: toast here, Join or ntfy on the phone' -ForegroundColor Cyan

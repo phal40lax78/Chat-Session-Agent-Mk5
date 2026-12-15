@@ -19,7 +19,7 @@
 # can write into data/ without the key can only ever make it say no.
 #
 # An allow is one call, as shown, and nothing more: no "always allow", no
-# changed input, no other mode. See docs/phone-permit-spec.md.
+# changed input, no other mode.
 
 $script:ChatqPermitMin = '2.1.259'   # --permission-prompts host|none
 $script:ChatqPermitDir = Join-Path $script:ChatqData 'permit'
@@ -131,6 +131,19 @@ function Get-ChatqPermitLaunch {
     $q = { param($s) "'" + [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent([string]$s) + "'" }
     $win = [bool]$script:ChatqIsWindows
     $root = if ($env:SystemRoot) { $env:SystemRoot } else { 'C:\Windows' }
+    # the hooks' decision says native (docs/m8-spec.md 5.3, 6.2) and no seam
+    # names another exe: chatqd permit, with the profile variables and not
+    # PSModulePath, which only PowerShell's module load needed
+    if (-not $script:ChatqPermitExeSeam) {
+        $eng = Get-ChatqHookEngine
+        if ($eng.Engine -eq 'native') {
+            $argv = @('permit', '--root', [string]$script:ChatRoot, '--job', $JobId, '--run', $RunId)
+            if ($WaitSeconds -gt 0) { $argv += @('--wait', [string]$WaitSeconds) }
+            $envs = [ordered]@{ SystemRoot = $root }
+            foreach ($n in 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA') { $v = [Environment]::GetEnvironmentVariable($n); if ($v) { $envs[$n] = $v } }
+            return [pscustomobject]@{ Exe = $eng.Exe; Args = $argv; Env = $envs; Command = '' }
+        }
+    }
     $exe = if ($script:ChatqPermitExeSeam) { [string]$script:ChatqPermitExeSeam }
     elseif ($win) { Join-Path $root 'System32\WindowsPowerShell\v1.0\powershell.exe' }
     else { (Get-Process -Id $PID).Path }
@@ -1199,6 +1212,37 @@ function Update-ChatqPermitRequests {
     }
 }
 
+function Restore-ChatqPermitSent {
+    <#
+    What a permit-tick step that died left on disk:
+    a request's <rid>.sent.json is written right after its push, before
+    the step could say so, so chatqd's Seen and Open may not hold it. A rid
+    with one that is not decided in Seen is decided now and never sent again;
+    one the push went out for (no `declined`, an `until`) is open again, and
+    the job's permitWaiting is set if it was not. A step that died between the
+    push and this file pushes twice (D12): nothing here can know.
+    #>
+    param($Job, $Run)
+    if (-not (Test-Path -LiteralPath $Run.Dir)) { return }
+    foreach ($f in @(Get-ChildItem -LiteralPath $Run.Dir -Filter '*.sent.json' -File -EA SilentlyContinue)) {
+        $rid = $f.Name.Substring(0, $f.Name.Length - '.sent.json'.Length)
+        $seen = $Run.Seen[$rid]
+        if ($seen -and $seen.Done) { continue }
+        $sent = Read-ChatqJson $f.FullName
+        if (-not $sent) { continue }
+        $Run.Seen[$rid] = @{ First = $(if ($seen) { $seen.First } else { Get-Date }); Done = $true }
+        $until = ConvertTo-ChatqDate (Get-ChatField $sent 'until')
+        if ((Get-ChatField $sent 'declined') -or -not $until) { continue }
+        $req = Read-ChatqJson (Join-Path $Run.Dir "$rid.req.json")
+        $tool = if ($req) { [string](Get-ChatField $req 'tool') } else { '' }
+        $Run.Open[$rid] = @{ Until = $until; Tool = $tool }
+        if (-not (Get-ChatField $Job 'permitWaiting')) {
+            Set-ChatqProp $Job 'permitWaiting' ([pscustomobject]@{ tool = $tool; until = $until.ToUniversalTime().ToString('o') })
+            Save-ChatqJob $Job
+        }
+    }
+}
+
 function Close-ChatqPermitRun {
     <#
     The run is over: every entry of this run still open is timeout, or gone
@@ -1376,7 +1420,9 @@ function Complete-ChatqPermitStartFailure {
     Set-ChatqProp $Job 'permitOff' $true
     Set-ChatqProp $Job 'permitWaiting' $null
     $landed = $Job.path -and (Test-ChatqPromptLanded $Job.path $Prompt $Job.startedAt $Job.provider)
-    if ($landed -and $Prompt -ne $script:ChatqContinueText) { Set-ChatqProp $Job 'retryAs' 'continue' }
+    # not by the text: a continue may quote a checkpoint note (Get-ChatqContinuePrompt)
+    $sendsContinue = $Job.kind -eq 'continue' -or [string](Get-ChatField $Job 'retryAs') -eq 'continue'
+    if ($landed -and -not $sendsContinue) { Set-ChatqProp $Job 'retryAs' 'continue' }
     # nothing in the chat says it stopped, so "has it moved on?" must not
     # read the missing record as yes and drop the continue
     Set-ChatqProp $Job 'autoContinue' $false

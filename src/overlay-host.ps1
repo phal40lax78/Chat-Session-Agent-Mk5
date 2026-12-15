@@ -322,8 +322,11 @@ function Remove-ChatOverlayRow {
     Write-ChatOverlayLog "$($word): $($sid.Substring(0, [Math]::Min(8, $sid.Length))) $(if ($r.Done) { if ($Archive) { 'archived' } else { 'deleted' } } else { 'kept' })" -Always
     if ($r.Done -and $H.Ctx) {
         if ($H.Ctx.Unread) { $H.Ctx.Unread.Remove($sid) }
-        # the recent list read again at the next pass, without it
+        # the recent list read again at the next pass, without it: the file
+        # listing too, kept 60 s, which still holds the file (as
+        # act::apply's ctx.recent.list_at in the Rust host)
         $H.Ctx.RecentAt = [datetime]::MinValue
+        $H.Ctx.RecentListAt = [datetime]::MinValue
     }
     return $r
 }
@@ -776,7 +779,7 @@ function Invoke-ChatOverlayActStep {
     if ($sid -and $A.text) { $text[$sid] = [pscustomobject]@{ Path = [string]$A.text.path; Prompt = $A.text.prompt; TypedAt = $A.text.typedAt } }
     $ctx = [pscustomobject]@{
         ClaudeHome = $(if ($A.claudeHome) { [string]$A.claudeHome } else { $script:ChatClaudeHome })
-        Unread = @{}; RecentAt = (Get-Date); Text = $text
+        Unread = @{}; RecentAt = (Get-Date); RecentListAt = (Get-Date); Text = $text
         Jobs = @(@($A.job) | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ Job = $_; First = '' } })
         Reloads = @(@($A.reloads) | Where-Object { $_ }); ReloadAnswered = @{}
         Config = $(if ($Op -cin 'crash-on', 'crash-off') { Get-ChatOverlayConfig } else { [pscustomobject]@{} }); AutoSet = $null; CutAt = $null

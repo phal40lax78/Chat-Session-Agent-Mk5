@@ -26,7 +26,8 @@ $script:ChatConsoleModels = @('opus', 'sonnet', 'haiku')
 function ConvertFrom-ChatConsoleWhen {
     <#
     The When choice to what a job holds. next: the front of the queue - not
-    beside a run in progress: the watcher runs one job at a time - and a
+    beside a run in progress: the watcher runs one job at a time (up to N,
+    one per chat, with state.json's slots) - and a
     chat busy in VS Code looked at every 30 s. Called Now until 0.10.2,
     which read as the word "now" sent; 'now' is still read as next, from a
     draft kept then. turn: behind what is queued. at / in: -Value, as
@@ -70,9 +71,12 @@ function Get-ChatConsoleSendPreview {
     -Plan: ConvertFrom-ChatConsoleWhen's answer. -Block: its provider's
     limit, @{ Until; Type }. -Ahead: jobs queued in front of it. -Running:
     the number of the job running now, 0 for none - the watcher runs one at
-    a time, so even Next waits for it to end. Pure.
+    a time, so even Next waits for it to end; with -Slots above 1 (the N the
+    watcher runs with) it is the job the send waits for: the one running in
+    its own chat, else the first once every slot is taken
+    (Update-ChatConsolePreview). Pure.
     #>
-    param($Target, $Plan, $Block, [int]$Ahead, [bool]$Watcher, [datetime]$Now = (Get-Date), [int]$Running = 0)
+    param($Target, $Plan, $Block, [int]$Ahead, [bool]$Watcher, [datetime]$Now = (Get-Date), [int]$Running = 0, [int]$Slots = 1)
     if (-not $Target) { return 'pick a chat on the left, or + New chat' }
     if ($Plan.Error) { return $Plan.Error }
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
@@ -91,7 +95,7 @@ function Get-ChatConsoleSendPreview {
     elseif ($Block -and $Block.Type -eq 'probe failed' -and $Block.Until) { $bits += "the limit could not be checked - looked at again $($Block.Until.ToString('HH:mm', $inv))" }
     elseif ($Block -and $Block.Until -and $Block.Until -gt $Now) { $bits += "limited until $($Block.Until.ToString('HH:mm', $inv)) - sends $($Block.Until.AddMinutes(1).ToString('HH:mm', $inv))" }
     elseif (-not $Plan.First -and $Ahead -gt 0) { $bits += "after the $Ahead queued ahead of it" }
-    elseif ($Running) { $bits += "sends once #$Running, running now, ends - one job runs at a time" }
+    elseif ($Running) { $bits += "sends once #$Running, running now, ends - $(if ($Slots -gt 1) { "up to $Slots jobs run at once, one per chat" } else { 'one job runs at a time' })" }
     else { $bits += 'sends within a few seconds' }
     if ($Target.Kind -eq 'new') { $bits += 'a new chat - a VS Code window on that folder is offered a reload to pick it up' }
     elseif ($Target.Live -in 'busy', 'waiting') { $bits += "that chat is working in VS Code - it goes once the chat is idle$(if ($Plan.SendNow) { ', looked at every 30 s' })" }
@@ -1099,7 +1103,7 @@ function Update-ChatConsoleChats {
         # ended (Invoke-ChatConsoleContinue), and the tooltip says so
         $rn = @($cut | Where-Object { Test-ChatConsoleRestartItem $H $_ }).Count
         $all = New-ChatConsoleButton 'Continue all' { Invoke-ChatConsoleContinue $script:ChatOverlayHost @($script:ChatOverlayHost.Con.ChatItems | Where-Object { $_.Kind -eq 'cutoff' }) } -Small `
-            -Tip "$(Format-ChatqContinueTip @($cut).Count $rn), ahead of the prompts waiting - the watcher runs one job at a time, so they go one after another, in this list's order. When, under the prompt, is for Send only"
+            -Tip "$(Format-ChatqContinueTip @($cut).Count $rn), ahead of the prompts waiting - $(if ((Get-ChatqSlots) -gt 1) { "the watcher runs up to $(Get-ChatqSlots) jobs at once, one per chat, so they go side by side" } else { 'the watcher runs one job at a time, so they go one after another' }), in this list's order. When, under the prompt, is for Send only"
         if (-not $ask) { return $all }
         # the ask's own keys, as drawn: the answer is for the chats it said
         $leave = New-ChatConsoleButton 'Leave them' { param($s, $e) $e.Handled = $true; Invoke-ChatOverlayAskAnswer $script:ChatOverlayHost 'leave' @($s.Tag) } -Small -Tag @($ask.Keys) -Tip (Format-ChatqAskLeaveTip $ask)
@@ -1319,7 +1323,12 @@ function Update-ChatConsoleOptions {
     $hint = switch ($m) {
         'plan' { 'plan mode stops at a plan - auto lets it act' }
         'bypassPermissions' { 'bypassPermissions runs everything without asking' }
-        { $_ -in 'default', 'manual' } { 'anything that would ask is denied unattended - acceptEdits or auto lets it edit' }
+        { $_ -in 'default', 'manual' } {
+            # permit.on alone: there is no job until it is queued, so no
+            # Test-ChatqPermitReady, hence "if ready"; the queue message gives the reason
+            $ask = if ((Get-ChatqPermitConfig).On) { 'goes to your phone if ready (permissions from the phone on)' } else { 'is denied unattended' }
+            "anything that would ask $ask - acceptEdits or auto lets it edit"
+        }
         default { $null }
     }
     if ($hint) {
@@ -1384,8 +1393,16 @@ function Update-ChatConsolePreview {
     }
     $prov = if ($t) { $t.Provider } else { 'claude' }
     $ahead = @($C.Jobs | Where-Object { $_.state -eq 'queued' -and $_.provider -eq $prov }).Count
-    $run = @($C.Jobs | Where-Object { $_.state -eq 'running' })[0]
-    $text = Get-ChatConsoleSendPreview $t $plan (Get-ChatConsoleBlock $H $prov) $ahead ([bool]$H.Ctx.Watcher) -Running $(if ($run) { [int]$run.seq } else { 0 })
+    $slots = Get-ChatqSlots
+    $runs = @($C.Jobs | Where-Object { $_.state -eq 'running' })
+    # one slot: the job running; N: the one running in this chat, else the
+    # first only when every slot is taken
+    $run = $runs[0]
+    if ($slots -gt 1) {
+        $own = if ($t -and $t.Kind -eq 'chat') { @($runs | Where-Object { $_.provider -eq $prov -and [string]$_.sessionId -eq [string]$t.Id })[0] }
+        $run = if ($own) { $own } elseif ($runs.Count -ge $slots) { $runs[0] }
+    }
+    $text = Get-ChatConsoleSendPreview $t $plan (Get-ChatConsoleBlock $H $prov) $ahead ([bool]$H.Ctx.Watcher) -Running $(if ($run) { [int]$run.seq } else { 0 }) -Slots $slots
     $C.Preview.Text = $text
     $C.Preview.Foreground = Get-ChatOverlayBrush $(if ($plan.Error -or -not $t) { 'warn' } else { 'dim' })
     $C.SendBtn.Child.Text = if ($C.When -eq 'next') { 'Send' } else { 'Queue' }
@@ -2105,24 +2122,6 @@ function Invoke-ChatConsoleJobAction {
     $C.Sigs.Queue = $null
     Update-ChatConsoleQueue $H
     if ($say) { Set-ChatConsoleStatus $H $say $tone }
-}
-
-function Register-ChatConsoleHotkey {
-    # config consoleHotkey (Ctrl+Alt+Shift+Q): opens the console; pressed
-    # while the console has the keyboard, back to the panel - its own verb,
-    # console-key, as only the key toggles. Taken by another program, it is
-    # logged and the tray item still works.
-    param($H)
-    $text = [string]$H.Ctx.Config.consoleHotkey
-    if ($H.ConHotkey -and $H.ConHotkeyText -eq $text) { return }
-    if ($H.ConHotkey) { $H.ConHotkey.Dispose(); $H.ConHotkey = $null }
-    $H.ConHotkeyText = $text
-    $k = try { ConvertFrom-ChatOverlayHotkey $text } catch { Write-ChatOverlayLog "console hotkey: $($_.Exception.Message)"; $null }
-    if (-not $k) { return }
-    $hk = [ChatOverlayHotkey]::new()
-    $hk.add_Pressed({ Invoke-ChatOverlayVerb 'console-key' })
-    if ($hk.Register([uint32]$k.Mods, [uint32]$k.Vk)) { $H.ConHotkey = $hk }
-    else { $hk.Dispose(); Write-ChatOverlayLog "console hotkey $text is taken by another program" }
 }
 
 #endregion

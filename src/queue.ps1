@@ -47,6 +47,17 @@ $script:ChatqEllipsis = [string][char]0x2026
 # isMeta user message with exactly this text. -Continue sends the same words.
 $script:ChatqContinueText = 'Continue from where you left off.'
 
+# The checkpoint before the usage limit (chatq -Checkpoint, below): its gate
+# and told markers live in data/checkpoint/; a chat's note starts with the
+# mark, is quoted up to NoteMax characters, and the usage figure is looked at
+# every LookSeconds at most.
+$script:ChatqCheckpointDir = Join-Path $script:ChatqData 'checkpoint'
+$script:ChatqCheckpointMark = '[chatq checkpoint]'
+$script:ChatqCheckpointNoteMax = 2000
+$script:ChatqCheckpointLookSeconds = 300
+# tests: $true|$false for "is Git Bash there"
+$script:ChatqGitBashSeam = $null
+
 # Claude's public status page. The "Claude Code" component is what a run
 # stopped by "API Error: 529 Overloaded" waits on before it is tried again.
 $script:ChatqStatusUrl = 'https://status.claude.com/api/v2/components.json'
@@ -862,6 +873,24 @@ function Read-ChatqOverlayUsage {
     return @(@(Get-ChatField (Get-ChatField $s 'header') 'usage') | Where-Object { $_ })
 }
 
+function Get-ChatqUsageFigure {
+    # The entry of header.usage[] (-Usage) for -Provider that can be relied
+    # on, or $null: none for that provider, a stale one, one over 30 minutes
+    # old, or one asked under another home than -JobHome (the lane's, empty
+    # for the default one). The reserve's and a job for spare quota's
+    # (Get-ChatqSpareHold) one rule. Pure.
+    param($Usage, [string]$Provider, [string]$JobHome, [datetime]$Now)
+    $e = @(@($Usage) | Where-Object { $_ -and [string](Get-ChatField $_ 'provider') -eq $Provider })[0]
+    if (-not $e -or (Get-ChatField $e 'stale') -or -not (Get-ChatField $e 'at')) { return $null }
+    $at = [System.DateTimeOffset]::FromUnixTimeMilliseconds([int64]$e.at).LocalDateTime
+    if (($Now - $at).TotalMinutes -gt 30) { return $null }
+    if ($JobHome) {
+        $eh = [string](Get-ChatField $e 'home')
+        if (-not $eh -or (Get-ChatqFolderKey $eh) -ne (Get-ChatqFolderKey $JobHome)) { return $null }
+    }
+    return $e
+}
+
 function Get-ChatqReserveHold {
     # Whether the reserve holds a job of -Provider (and -JobHome, when its
     # lane names one) back: $null, or @{ Until = a [datetime]; Why = 'keeps
@@ -879,14 +908,8 @@ function Get-ChatqReserveHold {
     # lane's, or a window with no reset ahead (reset + 60 s not past). Pure.
     param($Usage, $Reserve, [string]$Provider, [string]$JobHome, [datetime]$Now)
     if (-not $Reserve) { return $null }
-    $e = @(@($Usage) | Where-Object { $_ -and [string](Get-ChatField $_ 'provider') -eq $Provider })[0]
-    if (-not $e -or (Get-ChatField $e 'stale') -or -not (Get-ChatField $e 'at')) { return $null }
-    $at = [System.DateTimeOffset]::FromUnixTimeMilliseconds([int64]$e.at).LocalDateTime
-    if (($Now - $at).TotalMinutes -gt 30) { return $null }
-    if ($JobHome) {
-        $eh = [string](Get-ChatField $e 'home')
-        if (-not $eh -or (Get-ChatqFolderKey $eh) -ne (Get-ChatqFolderKey $JobHome)) { return $null }
-    }
+    $e = Get-ChatqUsageFigure $Usage $Provider $JobHome $Now
+    if (-not $e) { return $null }
     $hold = $null
     foreach ($w in @(Get-ChatField $e 'windows')) {
         if (-not $w) { continue }
@@ -917,6 +940,419 @@ function Get-ChatqReserveHolds {
         $seen[$lane] = $true
         $h = Get-ChatqReserveHold -Usage $usage -Reserve $r -Provider ([string]$j.provider) -JobHome ([string]$j.home) -Now $Now
         if ($h) { $holds[$lane] = $h }
+    }
+    return $holds
+}
+
+# A checkpoint before the limit (chatq -Checkpoint 90): a turn the usage limit
+# cuts off mid tool call often resumes badly, so once the 5 h or weekly window
+# is that used, a chat at work is told - once per window - to write a short
+# handoff note as a message of its own, and the continue sent after the reset
+# quotes it. Claude only: the telling is a Claude Code hook (PostToolUse, the
+# plugin chatq-ask's second hook - src/ask.ps1), and chatq installs hooks only
+# through `claude plugin`; Codex has no such thing here. The note is a chat
+# message, not a file: a Write outside the project asks for permission in the
+# default and acceptEdits modes. The figure is the overlay's, as the
+# reserve's is: none usable, no chat is told.
+#
+# data/checkpoint/gate is what keeps the hook cheap: one line, "<next look,
+# epoch seconds> <key|->", read by a few lines of bash before any PowerShell
+# starts (a PowerShell start costs about 2 s - too slow for every tool call).
+# The key - "<5h|week>-<reset in minutes>" - names a window that is armed;
+# told/<key>/<session id> marks a chat that was told in it.
+
+function Get-ChatqCheckpoint {
+    # config.json's usage.checkpoint: the percent of a usage window (50 to 99,
+    # a whole number) at which a chat at work is asked for a handoff note;
+    # $null when off, which it is by default. -Cfg: config.json already read.
+    param($Cfg)
+    if ($null -eq $Cfg) { $Cfg = Get-ChatqConfig }
+    $v = Get-ChatField (Get-ChatField $Cfg 'usage') 'checkpoint'
+    if (($v -is [int] -or $v -is [long]) -and $v -ge 50 -and $v -le 99) { return [int]$v }
+    return $null
+}
+
+function ConvertTo-ChatqCheckpoint {
+    # "90" or "90%" as the percent; $null for anything else - 49, 100, text,
+    # off - so a setting is never half taken
+    param([string]$Text)
+    # [0-9], not \d: \d takes other scripts' digits, which [int] refuses
+    if (([string]$Text).Trim() -notmatch '^([0-9]{2})%?$') { return $null }
+    $n = [int]$Matches[1]
+    if ($n -lt 50 -or $n -gt 99) { return $null }
+    return $n
+}
+
+function Format-ChatqCheckpoint {
+    # the one line chatq -Checkpoint answers with
+    param($Percent)
+    if (-not $Percent) { return 'checkpoint: off' }
+    return "checkpoint: at $Percent% of the 5h or weekly window, chats at work are asked for a handoff note, and the continue after the reset quotes it"
+}
+
+function Set-ChatqCheckpoint {
+    # config.json's usage.checkpoint under its lock, the rest of usage as it
+    # was; $null clears it
+    param($Value)
+    Lock-ChatqConfig
+    try {
+        $cfg = Get-ChatqConfig
+        $u = Get-ChatField $cfg 'usage'
+        $isObj = $u -is [System.Management.Automation.PSCustomObject]
+        if ($Value) {
+            if (-not $isObj) { $u = [pscustomobject]@{} }
+            Set-ChatqProp $u 'checkpoint' ([int]$Value)
+            Set-ChatqProp $cfg 'usage' $u
+            Save-ChatqConfig $cfg
+        }
+        elseif ($isObj -and $u.PSObject.Properties['checkpoint']) {
+            $u.PSObject.Properties.Remove('checkpoint')
+            Save-ChatqConfig $cfg
+        }
+    }
+    finally { Unlock-ChatqConfig }
+}
+
+function Get-ChatqCheckpointArm {
+    <#
+    The window that is armed, from one usage entry (Get-ChatqUsageFigure's) -
+    @{ Key; Label; Percent; ResetAt }, or $null. Only the '5h' and 'week'
+    windows count; one that is limited already, has no reset still ahead or
+    is under -Percent does not. The highest percent wins, and on a tie the
+    5h window. Key is "<label>-<resetsAt in minutes, to the nearest ten>":
+    the same window keeps one key as its reset is read again, jitter and
+    all. Pure.
+    #>
+    param($Figure, [int]$Percent, [datetime]$Now = (Get-Date))
+    if (-not $Figure -or $Percent -lt 1) { return $null }
+    $best = $null
+    foreach ($w in @(Get-ChatField $Figure 'windows')) {
+        if (-not $w) { continue }
+        $label = ([string](Get-ChatField $w 'label')).ToLowerInvariant()
+        if ($label -notin '5h', 'week') { continue }
+        if (Get-ChatField $w 'limited') { continue }
+        $ms = Get-ChatField $w 'resetsAt'
+        if (-not $ms) { continue }
+        $rs = [System.DateTimeOffset]::FromUnixTimeMilliseconds([int64]$ms).LocalDateTime
+        if ($rs -le $Now) { continue }
+        $pct = [double](Get-ChatField $w 'percent')
+        if ($pct -lt $Percent) { continue }
+        if (-not $best -or $pct -gt $best.Percent -or ($pct -eq $best.Percent -and $label -eq '5h' -and $best.Label -ne '5h')) {
+            # the reset in minutes, to the nearest ten: Claude's resets_at jitters by
+            # a fraction of a second between reads, and a window must not get a new
+            # key (and tell its chats again) when that crosses a minute
+            $min = [int64][Math]::Round([double]$ms / 600000, [MidpointRounding]::AwayFromZero) * 10
+            $best = @{ Key = "$label-$min"; Label = $label; Percent = $pct; ResetAt = $rs }
+        }
+    }
+    return $best
+}
+
+function Write-ChatqCheckpointGate {
+    # data/checkpoint/gate: "<next look, epoch seconds> <key|->" and an LF,
+    # for the bash that reads it (src/ask.ps1 Get-ChatqCheckpointHookCommand)
+    param([int64]$Next, [string]$Key = '-')
+    if (-not $Key) { $Key = '-' }
+    Save-ChatqText (Join-Path $script:ChatqCheckpointDir 'gate') "$Next $Key`n"
+}
+
+function Test-ChatqGitBash {
+    # Whether Claude Code on Windows has the Git Bash its hooks run in: where
+    # CLAUDE_CODE_GIT_BASH_PATH points, else bin\bash.exe in the folder two up
+    # from a git.exe on the PATH (Git for Windows: <root>\cmd\git.exe, <root>\bin\bash.exe)
+    if ($null -ne $script:ChatqGitBashSeam) { return [bool]$script:ChatqGitBashSeam }
+    $p = $env:CLAUDE_CODE_GIT_BASH_PATH
+    if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) { return $true }
+    # every git on the PATH: Git for Windows lists its ucrt64\bin\git.exe before
+    # cmd\git.exe, and only the latter has bin\bash.exe two folders up
+    foreach ($g in @(Get-Command git -All -CommandType Application -EA SilentlyContinue)) {
+        $b = Join-Path (Split-Path -Parent (Split-Path -Parent ([string]$g.Source))) 'bin\bash.exe'
+        if (Test-Path -LiteralPath $b -PathType Leaf) { return $true }
+    }
+    return $false
+}
+
+function Invoke-ChatqCheckpointCommand {
+    # chatq -Checkpoint 90|off. A setting, not a job, so it goes alone, like
+    # -Reserve. On: the hook put in place first (the plugin, src/ask.ps1) and
+    # the setting saved only once that worked; off: the setting and the gate
+    # gone, the hook out of the plugin.
+    param([string]$Value, [string[]]$Given)
+    if (@($Given | Where-Object { $_ -ne 'Checkpoint' }).Count) {
+        Write-Host '  -Checkpoint sets a setting and queues nothing - run it on its own' -ForegroundColor Yellow
+        return
+    }
+    $v = ([string]$Value).Trim()
+    if ($v -eq 'off') {
+        $was = Get-ChatqCheckpoint
+        try { Set-ChatqCheckpoint $null }
+        catch { Write-Host "  could not save it: $($_.Exception.Message)" -ForegroundColor Yellow; return }
+        Remove-ChatqCheckpointState
+        if ($was) {
+            # the plugin goes when the questions do not want it either, else
+            # it is updated without the hook
+            $want = Get-ChatqPluginWant
+            $r = if (-not $want.Any) { Uninstall-ChatqAskHook } else { Install-ChatqAskHook -Want $want }
+            if (-not $r.Ok) { Write-Host "  the hook is still in the plugin chatq-ask - $($r.Say); run it again" -ForegroundColor Yellow }
+        }
+        Write-Host "  $(Format-ChatqCheckpoint $null)" -ForegroundColor Green
+        return
+    }
+    $pct = ConvertTo-ChatqCheckpoint $v
+    if (-not $pct) { Write-Host '  -Checkpoint takes 50 to 99 (the percent of a usage window) or off - nothing changed' -ForegroundColor Yellow; return }
+    if (-not $script:ChatqIsWindows) { Write-Host '  -Checkpoint is for Windows only - nothing changed' -ForegroundColor Yellow; return }
+    if (-not (Test-ChatqGitBash)) {
+        Write-Host '  -Checkpoint needs Git Bash, which Claude Code runs its hooks in, and none is found (CLAUDE_CODE_GIT_BASH_PATH is not set to a bash.exe, and no git on the PATH has bin\bash.exe in its install folder) - nothing changed' -ForegroundColor Yellow
+        return
+    }
+    $ins = Install-ChatqAskHook -Want (Get-ChatqPluginWant -Checkpoint $pct)
+    if (-not $ins.Ok) { Write-Host "  checkpoint stays off - $($ins.Say)" -ForegroundColor Yellow; return }
+    try {
+        Set-ChatqCheckpoint $pct
+        # told markers of an earlier setting stay: a window told once is told once
+        Write-ChatqCheckpointGate 0 '-'
+    }
+    catch { Write-Host "  could not save it: $($_.Exception.Message)" -ForegroundColor Yellow; return }
+    Write-Host "  $(Format-ChatqCheckpoint $pct)" -ForegroundColor Green
+    Write-Host '  its hook is in the Claude Code plugin chatq-ask - new chats have it; reload a VS Code window for the chats open in it' -ForegroundColor DarkGray
+    if (-not (Test-ChatqLockHeld $script:ChatOverlayLockPath)) { Write-Host '  it reads the overlay''s usage figure - start chatoverlay, or no chat is asked' -ForegroundColor Yellow }
+}
+
+function Remove-ChatqCheckpointState {
+    # the gate, which -Checkpoint off leaves nothing of. The told markers stay:
+    # turned on again in the same window, a chat is not told twice (the next
+    # usage look prunes those of windows a day gone)
+    Remove-Item -LiteralPath (Join-Path $script:ChatqCheckpointDir 'gate') -Force -EA SilentlyContinue
+}
+
+function Get-ChatqCheckpointNote {
+    <#
+    The handoff note a chat wrote before it was cut off, read back from its
+    transcript (-Path): @{ Text; At } or $null. Walks the last 4 MB
+    backwards. A typed prompt (Test-ChatqRealPrompt) ends the walk with no
+    note - one written before it is stale. The first assistant message, not
+    a side chat's, whose text starts with the mark is the note: the text
+    after that line, cut to 2000 characters, At its timestamp. An empty one
+    is none. Never throws.
+    #>
+    param([string]$Path)
+    try {
+        if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $null }
+        $size = 4MB
+        $len = ([System.IO.FileInfo]::new($Path)).Length
+        $t = Read-ChatqTail $Path $size
+        if (-not $t) { return $null }
+        $lines = $t -split "`n"
+        # the first line of a tail is cut in two
+        $start = if ($size -lt $len) { 1 } else { 0 }
+        $mark = $script:ChatqCheckpointMark
+        for ($i = $lines.Count - 1; $i -ge $start; $i--) {
+            $l = $lines[$i]
+            # a record that holds the mark may be an assistant's - or a user's
+            # that quotes one (a tool result): the parsed type says which
+            if ($l.IndexOf($mark, [StringComparison]::Ordinal) -ge 0 -and $l.IndexOf('"type":"assistant"', [StringComparison]::Ordinal) -ge 0) {
+                $o = try { $l | ConvertFrom-Json } catch { $null }
+                if ($o -and [string]$o.type -eq 'assistant') {
+                    if ($o.isSidechain -eq $true -or -not $o.message) { continue }
+                    foreach ($b in @($o.message.content)) {
+                        if (-not $b -or [string]$b.type -ne 'text') { continue }
+                        $x = ([string]$b.text).TrimStart()
+                        if (-not $x.StartsWith($mark, [StringComparison]::Ordinal)) { continue }
+                        $note = $x.Substring($mark.Length).Trim()
+                        if (-not $note) { continue }
+                        return @{ Text = (Limit-ChatqText $note $script:ChatqCheckpointNoteMax -Ellipsis); At = (ConvertTo-ChatqDate $o.timestamp) }
+                    }
+                    continue
+                }
+            }
+            if ($l.IndexOf('"type":"user"', [StringComparison]::Ordinal) -ge 0 -and (Test-ChatqRealPrompt $l)) { return $null }
+        }
+        return $null
+    }
+    catch { return $null }
+}
+
+function Get-ChatqContinuePrompt {
+    <#
+    What a continue sends: @{ Text; NoteAt }. For a Claude chat that wrote a
+    checkpoint note before it was cut off (Get-ChatqCheckpointNote), the
+    continue text and the note, quoted; else the plain $script:ChatqContinueText
+    and no NoteAt. The setting is not asked: a note written before the
+    checkpoint was turned off is still quoted.
+    #>
+    param($Job)
+    $plain = $script:ChatqContinueText
+    $n = if ([string](Get-ChatField $Job 'provider') -eq 'claude') { Get-ChatqCheckpointNote ([string](Get-ChatField $Job 'path')) } else { $null }
+    if (-not $n) { return @{ Text = $plain; NoteAt = $null } }
+    $when = if ($n.At) { " at $(Format-ChatqClockTime $n.At)" } else { '' }
+    $text = "$plain The usage limit cut you off; this is the checkpoint note you wrote$when, before the cut-off:`n`n$($n.Text)`n`nWork after the note may be half done - check the files and commands it names before you go on."
+    return @{ Text = $text; NoteAt = $n.At }
+}
+
+# Jobs for spare quota (chatq -WhenSpare): a job that runs only in the last N
+# minutes of the Claude 5 h usage window while that window still has quota
+# left (under the reserve, when one is set), so quota that would reset unused
+# gets used. Until then it stays queued and waits - one more time in
+# Get-ChatqDueTime, for the job, as the reserve's is for a lane. The figure
+# is the reserve's, the overlay's (data/overlay.json header.usage): with none
+# fresh the job waits and says why, and looks again every 5 minutes - it
+# never runs blind. A figure whose 5 h window has no reset ahead is no open
+# window, so the job waits for the next one to show. Claude only: Codex has
+# its own limit, which this tool does not read here.
+
+$script:ChatqSpareDefault = 30       # minutes, what -WhenSpare alone means
+$script:ChatqSpareRecheck = 5        # minutes between looks for a figure or a window
+
+function Get-ChatqSpareMinutes {
+    # A job's whenSpare: a whole number of minutes 5 to 120, else $null - not
+    # a job for spare quota (a fraction, text, 0 or a hand edit out of range
+    # are none). -Job: a job record.
+    param($Job)
+    $v = Get-ChatField $Job 'whenSpare'
+    if (($v -is [int] -or $v -is [long]) -and $v -ge 5 -and $v -le 120) { return [int]$v }
+    return $null
+}
+
+function Resolve-ChatqWhenSpare {
+    # chatq -WhenSpare [<minutes>]: the minutes, and -Target without them.
+    # -WhenSpare is a switch - PowerShell has no option with an optional
+    # value - so a number typed after it has been taken for a word of the
+    # chat's title. -Line is the command as typed ($MyInvocation.Line) and
+    # -Offset where it starts ($MyInvocation.OffsetInLine): the line is parsed,
+    # the chatq command with a -WhenSpare in it found (the name or any
+    # unambiguous start of it, as PowerShell binds it, so -WhenS too), and a
+    # whole number right after the switch is the minutes - taken out of
+    # -Target at the place it holds there, wherever in the title it stands.
+    # -Parameters: chatq's parameter table (Get-Command chatq).Parameters,
+    # which says which parameters take a value. A call that gives no minutes
+    # is the default, 30; one whose line cannot be read (a splat, a wrapper)
+    # has Note set and is the default too; a number that is there but cannot
+    # be told from the title is Error - never a title with the minutes in it.
+    # Returns @{ Minutes; Target; Error; Note }; Error also for minutes
+    # outside 5 to 120. Pure.
+    param([string[]]$Target, [string]$Line, [int]$Offset = 0, $Parameters)
+    $words = @($Target | Where-Object { $_ -ne $null })
+    $minutes = $script:ChatqSpareDefault
+    $err = $null
+    $note = $null
+    if ($null -eq $Parameters) { $Parameters = (Get-Command chatq -CommandType Function).Parameters }
+    $names = @($Parameters.Keys)
+    # the parameter a typed name binds to: itself, else the one it starts
+    $resolve = {
+        param([string]$n)
+        $hit = @($names | Where-Object { $_ -eq $n })
+        if (-not $hit.Count) { $hit = @($names | Where-Object { $_.StartsWith($n, [System.StringComparison]::OrdinalIgnoreCase) }) }
+        if ($hit.Count -eq 1) { return [string]$hit[0] }
+        return $null
+    }
+    $cmds = @()
+    if ($Line) {
+        $tokens = $null; $perrs = $null
+        $tree = [System.Management.Automation.Language.Parser]::ParseInput($Line, [ref]$tokens, [ref]$perrs)
+        $cmds = @($tree.FindAll({ param($a) $a -is [System.Management.Automation.Language.CommandAst] }, $true) | Where-Object {
+                @($_.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and (& $resolve $_.ParameterName) -eq 'WhenSpare' }).Count })
+        # more than one command on the line with the switch: the one that is
+        # running starts where the shell says
+        if ($cmds.Count -gt 1 -and $Offset -gt 0) { $cmds = @($cmds | Where-Object { $_.Extent.StartColumnNumber -eq $Offset }) }
+    }
+    if ($cmds.Count -ne 1) {
+        if ($cmds.Count -gt 1) { $err = '-WhenSpare is on more than one command in this line - one chatq to a line, then' }
+        else { $note = "-WhenSpare gave no minutes to read from this call - $($script:ChatqSpareDefault) used" }
+        return @{ Minutes = $minutes; Target = $words; Error = $err; Note = $note }
+    }
+    $els = @($cmds[0].CommandElements)
+    # the words of the title the line gives, counted ahead of the number and
+    # after it; a word that is not a plain constant ($title, a call) counts
+    # for sure only once the number is out of the way
+    $ahead = 0; $aheadKnown = $true; $behind = 0; $behindKnown = $true
+    $digits = $null
+    for ($i = 1; $i -lt $els.Count; $i++) {
+        $e = $els[$i]
+        if ($e -is [System.Management.Automation.Language.CommandParameterAst]) {
+            $p = & $resolve $e.ParameterName
+            if (-not $p) { if ($digits) { $behindKnown = $false } else { $aheadKnown = $false }; continue }
+            if ($p -eq 'WhenSpare' -and -not $digits) {
+                $nx = if ($i + 1 -lt $els.Count) { $els[$i + 1] }
+                if ($nx -is [System.Management.Automation.Language.ConstantExpressionAst]) {
+                    $txt = if ($nx -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $nx.Value } else { $nx.Extent.Text }
+                    # [0-9], not \d: \d takes other scripts' digits, which [int] refuses
+                    if ($txt -match '^[0-9]{1,6}$') { $digits = $txt; $i++; continue }
+                }
+                break
+            }
+            # a switch, or -Name:value, takes no word after it; any other does
+            if ($null -eq $e.Argument -and -not $Parameters[$p].SwitchParameter) { $i++ }
+            continue
+        }
+        $n = if ($e -is [System.Management.Automation.Language.ConstantExpressionAst]) { 1 }
+        elseif ($e -is [System.Management.Automation.Language.ArrayLiteralAst] -and
+            @($e.Elements | Where-Object { $_ -isnot [System.Management.Automation.Language.ConstantExpressionAst] }).Count -eq 0) { $e.Elements.Count }
+        else { -1 }
+        if ($digits) { if ($n -lt 0) { $behindKnown = $false } else { $behind += $n } }
+        else { if ($n -lt 0) { $aheadKnown = $false } else { $ahead += $n } }
+    }
+    if ($digits) {
+        $minutes = [int]$digits
+        # its place is counted from the front, or - with nothing after it -
+        # it is the last word; either way the word has to be the number
+        $at = if ($aheadKnown -and $ahead -lt $words.Count -and $words[$ahead] -eq $digits) { $ahead }
+        elseif ($behindKnown -and $behind -eq 0 -and $words.Count -and $words[-1] -eq $digits) { $words.Count - 1 }
+        else { -1 }
+        if ($at -ge 0) { $words = @(for ($i = 0; $i -lt $words.Count; $i++) { if ($i -ne $at) { $words[$i] } }) }
+        else { $err = "-WhenSpare $digits - which word of the title it is cannot be told from this line; put -WhenSpare $digits after the title and the other options" }
+    }
+    if (-not $err -and ($minutes -lt 5 -or $minutes -gt 120)) { $err = "-WhenSpare takes 5 to 120 minutes ($($script:ChatqSpareDefault) when you give none)" }
+    return @{ Minutes = $minutes; Target = $words; Error = $err; Note = $note }
+}
+
+function Get-ChatqSpareHold {
+    # Whether -Job, a job for spare quota, waits: $null when it may run now,
+    # else @{ Until; Kind; Soft }. Until is when to look again - the start of
+    # its last minutes, the reset and a minute, or 5 minutes from now; Soft
+    # is a look and no more (Kind no-figure or no-window): the job runs at no
+    # such time, so it holds nothing awake. Kind:
+    #   no-figure  no fresh usage figure (Get-ChatqUsageFigure) for the job
+    #   no-window  a figure with no 5 h window whose reset is ahead
+    #   full       the window is at or past 100 minus the reserve's 5h share:
+    #              until its reset and a minute, as the reserve holds
+    #   starts     quota is left, the last N minutes begin at Until
+    # -Usage: header.usage[] entries; -Reserve: Get-ChatqReserve's. Pure.
+    param($Usage, $Reserve, $Job, [datetime]$Now)
+    $n = Get-ChatqSpareMinutes $Job
+    $provider = [string](Get-ChatField $Job 'provider')
+    if (-not $n -or $provider -ne 'claude') { return $null }
+    $again = { param($kind) @{ Until = $Now.AddMinutes($script:ChatqSpareRecheck); Kind = $kind; Soft = $true } }
+    $e = Get-ChatqUsageFigure $Usage $provider ([string](Get-ChatField $Job 'home')) $Now
+    if (-not $e) { return (& $again 'no-figure') }
+    $w = @(@(Get-ChatField $e 'windows') | Where-Object { $_ -and [string](Get-ChatField $_ 'label') -eq '5h' })[0]
+    $rs = $null
+    if ($w -and (Get-ChatField $w 'resetsAt')) { $rs = [System.DateTimeOffset]::FromUnixTimeMilliseconds([int64]$w.resetsAt).LocalDateTime }
+    if (-not $rs -or $rs -le $Now) { return (& $again 'no-window') }
+    $kept = if ($Reserve -and $Reserve['5h']) { [int]$Reserve['5h'] } else { 0 }
+    if ([double](Get-ChatField $w 'percent') -ge (100 - $kept)) { return @{ Until = $rs.AddSeconds(60); Kind = 'full'; Soft = $false } }
+    $start = $rs.AddMinutes(-$n)
+    if ($start -gt $Now) { return @{ Until = $start; Kind = 'starts'; Soft = $false } }
+    return $null
+}
+
+function Get-ChatqSpareHolds {
+    # The hold of each of -Jobs that is for spare quota and waits: job id ->
+    # Get-ChatqSpareHold's answer. @{} with none for spare quota, before the
+    # config and the overlay's file are read. The watch loop keeps it in
+    # $W.spare once a pass (Get-ChatqDueTime); Get-ChatqEta asks for itself.
+    param([object[]]$Jobs, [datetime]$Now = (Get-Date))
+    $holds = @{}
+    $wanting = @(@($Jobs) | Where-Object { $_ -and (Get-ChatqSpareMinutes $_) })
+    if (-not $wanting.Count) { return $holds }
+    # a figure or a config that cannot be read is no figure: the job waits
+    try {
+        $r = Get-ChatqReserve
+        $usage = Read-ChatqOverlayUsage
+    }
+    catch { $r = $null; $usage = @() }
+    foreach ($j in $wanting) {
+        $h = Get-ChatqSpareHold -Usage $usage -Reserve $r -Job $j -Now $Now
+        if ($h) { $holds[[string]$j.id] = $h }
     }
     return $holds
 }
@@ -3475,6 +3911,309 @@ function Confirm-ChatqRunCarry {
 
 #endregion
 
+#region a job in its own worktree ---------------------------------------------
+# chatq -New <folder> -Worktree: the new chat's first run starts in a git
+# worktree of its own, on a branch of its own, so a job never edits the files
+# under a chat that is open in the main checkout. Only for a NEW chat: Claude
+# Code files a transcript under the slug of the folder it ran in, and a
+# resume by id from another folder is not proved to work in that folder - so
+# an existing chat is refused (chatq), and a repeating job for the new chat
+# simply finds its folder to be the worktree. Our own `git worktree add`, not
+# claude --worktree: that one always makes .claude/worktrees/<name> on a
+# worktree-<name> branch, starts from the remote's default branch, and is
+# made inside the real CLI, which the fake agent could never stand in for.
+# Beside the repo, <main>.chatq-worktrees\<seq>-<slug>, never in data/: a
+# worktree is a checkout git records by absolute path in the repo's .git, and
+# data/ is a portable tool folder that is moved and cleaned; a chat under it
+# would load this tool's CLAUDE.md as well. Not .claude/worktrees either: it
+# would show as untracked in the main checkout.
+# The job's own `worktree` field: { from, repo, sub } as queued, then branch,
+# path, base, baseRef and madeAt once made. data/worktrees.json keeps one
+# entry per worktree made, which outlives the job (chatqrm -Worktrees).
+$script:ChatqWorktreesPath = Join-Path $script:ChatqData 'worktrees.json'
+
+function Invoke-ChatqGit {
+    # git in -Dir (git -C), to the end: @{ Code; Out; Err }. Code -1: git not
+    # found, not started or past -TimeoutSec. Never a prompt, never an
+    # optional lock (a status that refreshes the index under a chat's own).
+    param([string]$Dir, [string[]]$GitArgs, [int]$TimeoutSec = 60)
+    $git = @(Get-Command git -CommandType Application -EA SilentlyContinue | Select-Object -First 1)
+    if (-not $git.Count) { return @{ Code = -1; Out = ''; Err = 'git is not on PATH' } }
+    $a = @(if ($Dir) { '-C'; $Dir }) + @($GitArgs)
+    $p = $null
+    try {
+        $psi = New-ChatqProcessStartInfo -Exe $git[0].Source -ArgList $a -SetEnv @{ GIT_TERMINAL_PROMPT = '0'; GIT_OPTIONAL_LOCKS = '0' }
+        $p = Start-ChatqProcess $psi
+        try { $p.StandardInput.Close() } catch {}
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        $errTask = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+            Stop-ChatqTree $p
+            return @{ Code = -1; Out = ''; Err = "git took more than $TimeoutSec s" }
+        }
+        $p.WaitForExit()
+        return @{ Code = $p.ExitCode; Out = ([string]$outTask.Result).TrimEnd("`r", "`n"); Err = ([string]$errTask.Result).TrimEnd("`r", "`n") }
+    }
+    catch { return @{ Code = -1; Out = ''; Err = $_.Exception.Message } }
+    finally { if ($p) { $p.Dispose() } }
+}
+
+function Get-ChatqGitLine {
+    # git's first word of why it failed: its first non-empty stderr line
+    param($R)
+    foreach ($l in @(([string]$R.Err) -split "\r?\n")) { if ($l.Trim()) { return $l.Trim() } }
+    return "exit code $($R.Code)"
+}
+
+function ConvertTo-ChatqBranchSlug {
+    # A job's title as a branch's last part: lower-case letters and digits,
+    # every other run one dash, trimmed, 30 characters at most; a title with
+    # none (Korean) is 'chat'. Pure.
+    param([string]$Title)
+    $s = (([string]$Title).ToLowerInvariant() -creplace '[^a-z0-9]+', '-').Trim('-')
+    if ($s.Length -gt 30) { $s = $s.Substring(0, 30).TrimEnd('-') }
+    if (-not $s) { return 'chat' }
+    return $s
+}
+
+function Get-ChatqWorktreeBase {
+    <#
+    Where a worktree for a chat in -Folder would start, or why it cannot:
+    @{ Error; Top; Main; Sub; Home; Head; HeadName; Dirty }.
+      Top       the top of the checkout -Folder is in
+      Main      the main checkout (git's first worktree) - the folder Home
+                sits beside, even when -Folder is in a worktree of its own
+      Sub       -Folder under Top, '' at the top
+      Home      where the worktrees go: <Main>.chatq-worktrees
+      Head      HEAD's full sha, HeadName its branch ('' when detached)
+      Dirty     -WithDirty: how many changes the checkout has - the ones a
+                worktree, which holds HEAD's files only, leaves out
+    Error is a clause without its ending: "; nothing queued" at queue time,
+    "could not make its worktree: " before it at a run.
+    #>
+    param([string]$Folder, [switch]$WithDirty)
+    $r = @{ Error = $null; Top = $null; Main = $null; Sub = ''; Home = $null; Head = $null; HeadName = ''; Dirty = 0 }
+    if (-not (Get-Command git -CommandType Application -EA SilentlyContinue)) { $r.Error = '-Worktree needs git, and git is not on PATH'; return $r }
+    $t = Invoke-ChatqGit $Folder @('rev-parse', '--show-toplevel', '--show-prefix')
+    if ($t.Code -ne 0) {
+        $r.Error = if ($t.Err -match 'not a git repository') { "$Folder is not in a git repository - -Worktree needs one" } else { "git: $(Get-ChatqGitLine $t)" }
+        return $r
+    }
+    $lines = @(([string]$t.Out) -split "\r?\n")
+    $r.Top = [System.IO.Path]::GetFullPath($lines[0]).TrimEnd('\', '/')
+    if ($lines.Count -gt 1) { $r.Sub = ([string]$lines[1]).Trim().TrimEnd('/').Replace('/', '\') }
+    $h = Invoke-ChatqGit $Folder @('rev-parse', '--verify', '-q', 'HEAD^{commit}')
+    if ($h.Code -ne 0 -or -not $h.Out) { $r.Error = "the repository at $($r.Top) has no commit yet - a worktree starts from one"; return $r }
+    $r.Head = $h.Out.Trim()
+    $b = Invoke-ChatqGit $Folder @('symbolic-ref', '--short', '-q', 'HEAD')
+    if ($b.Code -eq 0) { $r.HeadName = $b.Out.Trim() }
+    $r.Main = $r.Top
+    $w = Invoke-ChatqGit $Folder @('worktree', 'list', '--porcelain')
+    if ($w.Code -eq 0 -and $w.Out -match '(?m)^worktree (.+)$') { $r.Main = [System.IO.Path]::GetFullPath($Matches[1].Trim()).TrimEnd('\', '/') }
+    $parent = [System.IO.Path]::GetDirectoryName($r.Main)
+    if (-not $parent) { $r.Error = "the repository is a drive's root ($($r.Main)) - there is no folder beside it for worktrees"; return $r }
+    $r.Home = Join-Path $parent "$(Split-Path $r.Main -Leaf).chatq-worktrees"
+    if ($r.Sub) {
+        $in = Invoke-ChatqGit $Folder @('rev-parse', '--verify', '-q', "HEAD:$($r.Sub.Replace('\', '/'))")
+        if ($in.Code -ne 0) { $r.Error = "$($r.Sub) is not in HEAD (untracked or ignored here) - a worktree holds HEAD's files only"; return $r }
+    }
+    if ($WithDirty) {
+        $s = Invoke-ChatqGit $Folder @('status', '--porcelain')
+        if ($s.Code -eq 0 -and $s.Out) { $r.Dirty = @(([string]$s.Out) -split "\r?\n" | Where-Object { $_ }).Count }
+    }
+    return $r
+}
+
+function Get-ChatqWorktreeEntries {
+    # data/worktrees.json as a list: Path and the entry's own fields
+    $o = Read-ChatqJson $script:ChatqWorktreesPath
+    if (-not $o) { return @() }
+    @(foreach ($p in $o.PSObject.Properties) {
+            if ($p.Value) { $e = $p.Value | Select-Object *; Add-Member -InputObject $e -NotePropertyName Path -NotePropertyValue $p.Name -Force; $e }
+        })
+}
+
+function Set-ChatqWorktreeEntry {
+    # -Entry $null drops the worktree's. Best effort, as held-titles.json: a
+    # lost entry only means chatqrm -Worktrees does not know that worktree -
+    # git still does. Read, changed and written back under data/worktrees.lock
+    # (up to 3 s of tries; without it, as unlocked): the watcher making a
+    # worktree and chatqrm -Worktrees removing one would else undo each other.
+    param([string]$Path, $Entry)
+    $lock = $null
+    try {
+        $lock = Open-ChatqLock (Join-Path $script:ChatqData 'worktrees.lock')
+        $o = Read-ChatqJson $script:ChatqWorktreesPath
+        $map = [ordered]@{}
+        if ($o) { foreach ($p in $o.PSObject.Properties) { if ($p.Value) { $map[$p.Name] = $p.Value } } }
+        if ($null -eq $Entry) {
+            if (-not $map.Contains($Path)) { return }
+            $map.Remove($Path)
+        }
+        else { $map[$Path] = $Entry }
+        if (-not $map.Count) { Remove-Item -LiteralPath $script:ChatqWorktreesPath -Force -EA SilentlyContinue; return }
+        New-ChatqDir $script:ChatqData
+        Save-ChatqJson $script:ChatqWorktreesPath $map
+    }
+    catch {}
+    finally { if ($lock) { $lock.Dispose() } }
+}
+
+function Reset-ChatqLostWorktree {
+    <#
+    A job queued with -Worktree whose chat is not made yet, and whose worktree
+    folder is gone - removed by hand, git worktree prune, a clean-up - would
+    fail "the chat's folder is gone" on every chatqrun, as its cwd is that
+    folder. Nothing was made in it (no chat), so it is taken back to as
+    queued: git prune, the branch deleted when it is still where it started,
+    the registry entry dropped, cwd, transcript path and group the folder's it
+    was queued with. Initialize-ChatqWorktree then makes a new one. Returns
+    $true when it did.
+    #>
+    param($Job)
+    $wt = Get-ChatField $Job 'worktree'
+    $have = [string](Get-ChatField $wt 'path')
+    if (-not $have -or (Test-Path -LiteralPath $have)) { return $false }
+    $from = [string](Get-ChatField $wt 'from')
+    if (-not $from -or -not (Test-Path -LiteralPath $from -PathType Container)) { return $false }
+    $repo = [string](Get-ChatField $wt 'repo')
+    $dir = if ($repo -and (Test-Path -LiteralPath $repo -PathType Container)) { $repo } else { $from }
+    $null = Invoke-ChatqGit $dir @('worktree', 'prune')
+    $branch = [string](Get-ChatField $wt 'branch')
+    $base = [string](Get-ChatField $wt 'base')
+    if ($branch -and $base) {
+        $tip = Invoke-ChatqGit $dir @('rev-parse', '--verify', '-q', "refs/heads/$branch")
+        if ($tip.Code -eq 0 -and $tip.Out.Trim() -eq $base) { $null = Invoke-ChatqGit $dir @('branch', '-D', $branch) }
+    }
+    Set-ChatqWorktreeEntry $have $null
+    $keep = [pscustomobject][ordered]@{ from = $from; repo = $repo; sub = [string](Get-ChatField $wt 'sub') }
+    Set-ChatqProp $Job 'worktree' $keep
+    Set-ChatqProp $Job 'cwd' $from
+    $slugDir = Get-ChatSlug $from
+    $cfgHome = if ($Job.home) { [string]$Job.home } else { $script:ChatClaudeHome }
+    Set-ChatqProp $Job 'path' (Join-Path (Join-Path (Join-Path $cfgHome 'projects') $slugDir) "$($Job.sessionId).jsonl")
+    Set-ChatqProp $Job 'group' $slugDir
+    $null = Save-ChatqJob $Job -Existing
+    return $true
+}
+
+function Initialize-ChatqWorktree {
+    <#
+    The job's worktree, made now - the first run of a job queued with
+    -Worktree, before anything is sent - or found again: a retry before the
+    chat exists (a limit, a dropped connection, chatqrun) finds the one it
+    made. Starts from HEAD of the folder's own checkout as it is now - its
+    uncommitted changes are not in it - on chatq/<seq>-<slug>, with -2 to -9
+    after it when that branch or folder is taken. Then the job's cwd is the
+    worktree (and its folder under it), and its transcript's path and group
+    are that folder's - the chat is made there. Returns @{ Error; Made; Reused;
+    Branch; Path }. Never leaves a folder or a branch of a failed try.
+    #>
+    param($Job)
+    $wt = Get-ChatField $Job 'worktree'
+    $none = @{ Error = $null; Made = $false; Reused = $false; Branch = $null; Path = $null }
+    if (-not $wt) { return $none }
+    $have = [string](Get-ChatField $wt 'path')
+    if ($have) {
+        if (Test-Path -LiteralPath $have -PathType Container) { $none.Reused = $true; $none.Branch = [string](Get-ChatField $wt 'branch'); $none.Path = $have; return $none }
+        $none.Error = "its worktree folder is gone: $have"
+        return $none
+    }
+    $from = [string](Get-ChatField $wt 'from')
+    $base = Get-ChatqWorktreeBase $from
+    if ($base.Error) { $none.Error = $base.Error; return $none }
+    $slug = ConvertTo-ChatqBranchSlug ([string]$Job.title)
+    $name = $null
+    for ($n = 1; $n -le 9; $n++) {
+        $cand = "$($Job.seq)-$slug$(if ($n -gt 1) { "-$n" })"
+        $ref = Invoke-ChatqGit $from @('show-ref', '--verify', '-q', "refs/heads/chatq/$cand")
+        if ($ref.Code -ne 0 -and -not (Test-Path -LiteralPath (Join-Path $base.Home $cand))) { $name = $cand; break }
+    }
+    if (-not $name) { $none.Error = "chatq/$($Job.seq)-$slug and its -2 to -9 are all taken"; return $none }
+    $branch = "chatq/$name"
+    $path = Join-Path $base.Home $name
+    $homeNew = -not (Test-Path -LiteralPath $base.Home)
+    New-ChatqDir $base.Home
+    $add = Invoke-ChatqGit $from @('worktree', 'add', '-b', $branch, $path, $base.Head) 600
+    if ($add.Code -ne 0) {
+        if ($homeNew) { try { [System.IO.Directory]::Delete($base.Home, $false) } catch {} }
+        $none.Error = Get-ChatqGitLine $add
+        return $none
+    }
+    $cwd = if ($base.Sub) { Join-Path $path $base.Sub } else { $path }
+    if (-not (Test-Path -LiteralPath $cwd -PathType Container)) {
+        # HEAD moved to a commit without the folder between the check and the add
+        $null = Invoke-ChatqGit $from @('worktree', 'remove', '--force', $path)
+        $null = Invoke-ChatqGit $from @('branch', '-D', $branch)
+        if ($homeNew) { try { [System.IO.Directory]::Delete($base.Home, $false) } catch {} }
+        $none.Error = "$($base.Sub) is not in HEAD"
+        return $none
+    }
+    $now = Get-ChatqStamp
+    # the registry first: a crash or a failed save below leaves a worktree
+    # chatqrm -Worktrees knows, not one only git does
+    Set-ChatqWorktreeEntry $path ([ordered]@{
+            repo = $base.Main; branch = $branch; base = $base.Head; jobId = [string]$Job.id; seq = [int]$Job.seq
+            title = [string]$Job.title; sessionId = [string]$Job.sessionId; madeAt = $now })
+    $info = [pscustomobject][ordered]@{
+        from = $from; repo = $base.Main; sub = $base.Sub; branch = $branch; path = $path; base = $base.Head
+        baseRef = $(if ($base.HeadName) { $base.HeadName } else { 'detached' }); madeAt = $now
+    }
+    Set-ChatqProp $Job 'worktree' $info
+    Set-ChatqProp $Job 'cwd' $cwd
+    $slugDir = Get-ChatSlug $cwd
+    $cfgHome = if ($Job.home) { [string]$Job.home } else { $script:ChatClaudeHome }
+    Set-ChatqProp $Job 'path' (Join-Path (Join-Path (Join-Path $cfgHome 'projects') $slugDir) "$($Job.sessionId).jsonl")
+    Set-ChatqProp $Job 'group' $slugDir
+    $null = Save-ChatqJob $Job -Existing
+    $from7 = $base.Head.Substring(0, [Math]::Min(7, $base.Head.Length))
+    $of = if ($base.HeadName) { "from $($base.HeadName) $from7" } else { "from a detached HEAD $from7" }
+    Write-ChatqJobLog "#$($Job.seq) worktree: branch $branch $of $($script:ChatqDot) $($Job.title)"
+    return @{ Error = $null; Made = $true; Reused = $false; Branch = $branch; Path = $path }
+}
+
+function Get-ChatqWorktreeStatus {
+    # What a worktree holds now: @{ Exists; Changes; Ignored; Commits; Tip;
+    # Error } - its uncommitted changes (status --porcelain in it), the
+    # ignored paths it holds (build output, a .env: not changes, but they go
+    # with the folder when it is removed), and the commits its branch has past
+    # where it started, counted in the repo. -Entry: a registry entry (Path,
+    # repo, branch, base), or a job's worktree field (path, repo, ...).
+    param($Entry)
+    $path = [string]$(if ($Entry.PSObject.Properties['Path']) { $Entry.Path } else { $Entry.path })
+    $r = @{ Exists = [bool]($path -and (Test-Path -LiteralPath $path -PathType Container)); Changes = 0; Ignored = 0; Commits = 0; Tip = $null; Error = $null }
+    if ($r.Exists) {
+        $s = Invoke-ChatqGit $path @('status', '--porcelain', '--ignored')
+        if ($s.Code -ne 0) { $r.Error = Get-ChatqGitLine $s; return $r }
+        if ($s.Out) {
+            $ls = @(([string]$s.Out) -split "\r?\n" | Where-Object { $_ })
+            $r.Ignored = @($ls | Where-Object { $_ -like '!! *' }).Count
+            $r.Changes = $ls.Count - $r.Ignored
+        }
+    }
+    $repoDir = [string]$Entry.repo
+    $tip = Invoke-ChatqGit $repoDir @('rev-parse', '--verify', '-q', "refs/heads/$($Entry.branch)")
+    if ($tip.Code -ne 0) { $r.Error = "branch $($Entry.branch) is gone"; return $r }
+    $r.Tip = $tip.Out.Trim()
+    $c = Invoke-ChatqGit $repoDir @('rev-list', '--count', "$($Entry.base)..refs/heads/$($Entry.branch)")
+    if ($c.Code -ne 0) { $r.Error = Get-ChatqGitLine $c; return $r }
+    $r.Commits = [int]$c.Out.Trim()
+    return $r
+}
+
+function Format-ChatqWorktreeWork {
+    # a worktree's state in words: '2 commits, 1 uncommitted change',
+    # 'no commits, clean'. Pure.
+    param($Status)
+    $c = [int]$Status.Commits
+    $m = [int]$Status.Changes
+    $a = if ($c -eq 0) { 'no commits' } else { "$c commit$(if ($c -ne 1) { 's' })" }
+    $b = if ($m -eq 0) { 'clean' } else { "$m uncommitted change$(if ($m -ne 1) { 's' })" }
+    return "$a, $b"
+}
+
+#endregion
+
 #region running one job -------------------------------------------------------
 
 function Test-ChatqFreshChat {
@@ -3491,11 +4230,17 @@ function Update-ChatqNewChatPath {
     # by its id in every project, and kept on the job once found - else every
     # retry would pass --session-id again, which Claude refuses once the
     # session exists.
+    # Any other job keeps the path it was queued with, and Claude Code moves
+    # a chat's transcript when its project folder is renamed: looked for the
+    # same way, or the run would fail as a chat gone, and what it reads of
+    # the chat before and after - its session settings, a hook's denials,
+    # where the run was cut off, its title - would be nothing. Its own
+    # folder's slug first: the run resumes the chat from there.
     param($Job)
-    if ($Job.kind -ne 'new' -or $Job.provider -ne 'claude' -or -not $Job.sessionId) { return }
+    if ($Job.provider -ne 'claude' -or -not $Job.sessionId) { return }
     if ($Job.path -and (Test-Path -LiteralPath $Job.path)) { return }
     $base = if ($Job.home) { [string]$Job.home } else { $script:ChatClaudeHome }
-    $p = Find-ChatOverlayTranscript $base $null ([string]$Job.sessionId)
+    $p = Find-ChatOverlayTranscript $base ([string]$Job.cwd) ([string]$Job.sessionId)
     if (-not $p) { return }
     Set-ChatqProp $Job 'path' $p
     Set-ChatqProp $Job 'group' (Split-Path (Split-Path $p -Parent) -Leaf)
@@ -3586,19 +4331,35 @@ $script:ChatqRunEnv = [ordered]@{
     CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS = '3600000'
 }
 
-function Invoke-ChatqRun {
-    # Deliver one job's prompt into its chat and read what came back. The
-    # caller owns the job's state; this only runs and classifies. -Permit:
-    # New-ChatqPermitRun's run, when a prompt mid-run is to ask the phone.
-    # -Carry: the watcher's Get-ChatqRunCarry, judged once for its log;
-    # $null judges it here.
-    param($Job, [string]$Prompt, [scriptblock]$OnTick, [scriptblock]$OnStart, [object[]]$Files,
-        $Permit, $Carry = $null)
+# A run's deadline in seconds: Invoke-ChatqProcess's own default, named so a
+# run passes it and the native runner has one number to match (run::RUN_TIMEOUT,
+# in the native runner).
+$script:ChatqRunTimeoutSec = 14400
+
+function New-ChatqRunLaunch {
+    # Everything a run is started with, and nothing of it started: Invoke-ChatqRun's
+    # front. Out is set where the run cannot start - no CLI, Claude Code too
+    # old, an argument a .cmd cannot carry - as the outcome Invoke-ChatqRun
+    # then returns; the rest is what Invoke-ChatqProcess is given. StdIn is
+    # the prompt with its attachment footer (Codex: and its image note).
+    # ArgLine is what ConvertTo-ChatqArgLine makes of Args for Exe, and
+    # CmdLine the command line .NET builds from it: "<exe>", then a space and
+    # ArgLine when there is one. OwnSet is the settings file this run wrote,
+    # for the caller to delete; RunAt is Get-Date just before the process.
+    # -Permit: New-ChatqPermitRun's run; -Carry: the watcher's Get-ChatqRunCarry,
+    # judged once for its log, $null judges it here. The run's St, and the
+    # permit's, are the caller's.
+    param($Job, [string]$Prompt, [object[]]$Files, $Permit, $Carry = $null)
+    $launch = [pscustomobject]@{
+        Out = $null; Exe = $null; Args = [string[]]@(); ArgLine = ''; CmdLine = ''; SetEnv = [ordered]@{}
+        StdIn = $null; LogPath = $null; Mode = $null; OwnSet = $null; RunAt = $null; Provider = [string]$Job.provider
+    }
     $exe = Find-ChatqExe $Job.provider
-    if (-not $exe) { return [pscustomobject]@{ kind = 'failed'; reason = "no $($Job.provider) CLI found - install it or set CHATQ_$($Job.provider.ToUpper())" } }
-    $log = Join-Path $script:ChatqLogDir "$($Job.id).jsonl"
-    $st = New-ChatqRunState
+    if (-not $exe) { $launch.Out = [pscustomobject]@{ kind = 'failed'; reason = "no $($Job.provider) CLI found - install it or set CHATQ_$($Job.provider.ToUpper())" }; return $launch }
+    $launch.Exe = $exe
+    $launch.LogPath = Join-Path $script:ChatqLogDir "$($Job.id).jsonl"
     $mode = if ($Job.mode) { $Job.mode } elseif ($Job.modeAtQueue) { $Job.modeAtQueue } else { 'default' }
+    $launch.Mode = $mode
     # Files named under the prompt: all of them for Claude, which opens each
     # itself; for Codex the ones that are not images, which go with -i instead -
     # the shape spike S18 saw both act on
@@ -3609,6 +4370,7 @@ function Invoke-ChatqRun {
         if ($imgs) { $Prompt += "`n`n($($imgs.Count) image$(if ($imgs.Count -ne 1) { 's are' } else { ' is' }) attached to this message.)" }
     }
     elseif ($Files) { $Prompt += Format-ChatqAttachFooter $Files }
+    $launch.StdIn = $Prompt
     if ($Job.provider -eq 'codex') {
         # the job's own pick, else the chat's - never a word codex refuses:
         # a job saved with 'managed' would fail as the config loads, so it
@@ -3628,121 +4390,118 @@ function Invoke-ChatqRun {
         # an npm codex.cmd: an image path holding a quote or a %, refused
         # here as the run's own failure rather than thrown from its start
         $no = Get-ChatqCmdArgRefusal $exe $a
-        if ($no) { return [pscustomobject]@{ kind = 'failed'; reason = $no } }
-        $proc = Invoke-ChatqProcess -Exe $exe -ArgList $a -WorkDir $Job.cwd -StdIn $Prompt -LogPath $log `
-            -SetEnv @{ CODEX_HOME = $Job.home } -OnTick $OnTick -OnLine {
-            param($l)
-            Update-ChatqCodexState $st $l
-            if ($st.Init -and -not $st.Started) { $st.Started = $true; if ($OnStart) { & $OnStart $st } }
+        if ($no) { $launch.Out = [pscustomobject]@{ kind = 'failed'; reason = $no }; return $launch }
+        $launch.SetEnv = [ordered]@{ CODEX_HOME = $Job.home }
+    }
+    else {
+        $v = Get-ChatqCliVersion $exe
+        if ($v -and ((Compare-ChatVersion $v $script:ChatqClaudeMin) -eq -1)) {
+            $launch.Out = [pscustomobject]@{ kind = 'failed'; reason = "Claude Code $v is too old for unattended runs - needs $($script:ChatqClaudeMin)+" }
+            return $launch
         }
-        return (Get-ChatqCodexOutcome $st $proc)
-    }
-    $v = Get-ChatqCliVersion $exe
-    if ($v -and ((Compare-ChatVersion $v $script:ChatqClaudeMin) -eq -1)) {
-        return [pscustomobject]@{ kind = 'failed'; reason = "Claude Code $v is too old for unattended runs - needs $($script:ChatqClaudeMin)+" }
-    }
-    # A new chat's first run: the session id it was given when queued, and its
-    # name as the title the chat list shows (spike S25). Once its transcript
-    # exists - the prompt got that far before a limit or a dropped
-    # connection - it is resumed like any other, never started twice.
-    # A claude.cmd from npm runs through cmd.exe, which reads \" as no escape
-    # at all: a quote in the title would end the argument there and hand the
-    # rest - an & and what follows - to cmd as a command of its own. The
-    # title shows in a list, and loses nothing it needs without these: the
-    # rest of the line is quoted for cmd (ConvertTo-ChatqArgLine), but a
-    # quote or a %name% in a title would fail the run, and a ! is cmd's
-    # own where delayed expansion is on.
-    $name = [string]$Job.title
-    if (Test-ChatqCmdExe $exe) { $name = (($name -replace '["%!&|<>^]', ' ') -replace '\s+', ' ').Trim() }
-    $start = if (Test-ChatqFreshChat $Job) { @('--session-id', $Job.sessionId, '--name', $name) } else { @('--resume', $Job.sessionId) }
-    $a = @('-p') + $start + @('--output-format', 'stream-json', '--verbose',
-        '--permission-mode', $mode, '--permission-prompts', 'none')
-    # A prompt goes to the phone's bridge rather than being denied outright
-    # (src/permit.ps1): its MCP server, the tool that decides, and the run's
-    # own rules beside the user's - files named here, never their JSON, which
-    # cmd.exe would take apart for a claude.cmd.
-    if ($Permit) {
-        $a[[Array]::IndexOf($a, '--permission-prompts') + 1] = 'host'
-        $a += @('--mcp-config', $Permit.McpPath, '--permission-prompt-tool', $script:ChatqPermitTool, '--settings', $Permit.SettingsPath)
-        $Permit.St = $st
-    }
-    # only when -Model asked for one: a resume keeps the chat's own model, and
-    # naming it would pin the run to an id that may since have been retired
-    if ($Job.runModel) { $a += @('--model', $Job.runModel) }
-    # Ultracode and a session-only level live only in the chat's own
-    # process: a run not told starts without them, however the chat was left
-    # (Get-ChatqRunCarry). The level by --effort. Ultracode by a settings
-    # key, never --effort ultracode, which forces xhigh - and in the one
-    # --settings claude reads, the last one given: the permit's own file
-    # when the run has one, else a file of the job's (a file, never inline
-    # JSON, which cmd.exe would take apart for a claude.cmd).
-    if ($null -eq $Carry) { $Carry = Get-ChatqRunCarry $Job }
-    if ($Carry.Effort) { $a += @('--effort', [string]$Carry.Effort) }
-    $ownSet = $null
-    if ($Carry.Ultracode) {
+        # A new chat's first run: the session id it was given when queued, and its
+        # name as the title the chat list shows (spike S25). Once its transcript
+        # exists - the prompt got that far before a limit or a dropped
+        # connection - it is resumed like any other, never started twice.
+        # A claude.cmd from npm runs through cmd.exe, which reads \" as no escape
+        # at all: a quote in the title would end the argument there and hand the
+        # rest - an & and what follows - to cmd as a command of its own. The
+        # title shows in a list, and loses nothing it needs without these: the
+        # rest of the line is quoted for cmd (ConvertTo-ChatqArgLine), but a
+        # quote or a %name% in a title would fail the run, and a ! is cmd's
+        # own where delayed expansion is on.
+        $name = [string]$Job.title
+        if (Test-ChatqCmdExe $exe) { $name = (($name -replace '["%!&|<>^]', ' ') -replace '\s+', ' ').Trim() }
+        $start = if (Test-ChatqFreshChat $Job) { @('--session-id', $Job.sessionId, '--name', $name) } else { @('--resume', $Job.sessionId) }
+        $a = @('-p') + $start + @('--output-format', 'stream-json', '--verbose',
+            '--permission-mode', $mode, '--permission-prompts', 'none')
+        # A prompt goes to the phone's bridge rather than being denied outright
+        # (src/permit.ps1): its MCP server, the tool that decides, and the run's
+        # own rules beside the user's - files named here, never their JSON, which
+        # cmd.exe would take apart for a claude.cmd.
         if ($Permit) {
-            # added to the rules the permit's file was written from, never
-            # read back from it: a read that failed would save ultracode
-            # alone, and the run would go without the permit's deny rules
-            $Permit.Settings['ultracode'] = $true
-            Save-ChatqJson $Permit.SettingsPath $Permit.Settings
+            $a[[Array]::IndexOf($a, '--permission-prompts') + 1] = 'host'
+            $a += @('--mcp-config', $Permit.McpPath, '--permission-prompt-tool', $script:ChatqPermitTool, '--settings', $Permit.SettingsPath)
         }
-        else {
-            $ownSet = Join-Path $script:ChatqRunSettingsDir "$($Job.id).json"
-            Save-ChatqJson $ownSet ([ordered]@{ ultracode = $true })
-            $a += @('--settings', $ownSet)
+        # only when -Model asked for one: a resume keeps the chat's own model, and
+        # naming it would pin the run to an id that may since have been retired
+        if ($Job.runModel) { $a += @('--model', $Job.runModel) }
+        # Ultracode and a session-only level live only in the chat's own
+        # process: a run not told starts without them, however the chat was left
+        # (Get-ChatqRunCarry). The level by --effort. Ultracode by a settings
+        # key, never --effort ultracode, which forces xhigh - and in the one
+        # --settings claude reads, the last one given: the permit's own file
+        # when the run has one, else a file of the job's (a file, never inline
+        # JSON, which cmd.exe would take apart for a claude.cmd).
+        if ($null -eq $Carry) { $Carry = Get-ChatqRunCarry $Job }
+        if ($Carry.Effort) { $a += @('--effort', [string]$Carry.Effort) }
+        $ownSet = $null
+        if ($Carry.Ultracode) {
+            if ($Permit) {
+                # added to the rules the permit's file was written from, never
+                # read back from it: a read that failed would save ultracode
+                # alone, and the run would go without the permit's deny rules
+                $Permit.Settings['ultracode'] = $true
+                Save-ChatqJson $Permit.SettingsPath $Permit.Settings
+            }
+            else {
+                $ownSet = Join-Path $script:ChatqRunSettingsDir "$($Job.id).json"
+                Save-ChatqJson $ownSet ([ordered]@{ ultracode = $true })
+                $a += @('--settings', $ownSet)
+            }
         }
-    }
-    # Claude Code 2.1.280 read files outside the project unasked (spike S18);
-    # naming the job's folder keeps that true under a stricter version or a
-    # settings file that limits reads to the workspace
-    if ($Files) { $a += @('--add-dir', (Get-ChatqAttachDir $Job)) }
-    $runEnv = @{ CLAUDE_CONFIG_DIR = $Job.home }
-    # claude's own wait on the bridge ends 3 minutes after the bridge's: a
-    # call it times out is an error the model retries, never a denial (S35)
-    if ($Permit) { $runEnv['MCP_TOOL_TIMEOUT'] = [string]$Permit.TimeoutMs }
-    foreach ($k in $script:ChatqRunEnv.Keys) {
-        # the user's own setting stands; and never a $null, which removes one
-        if ($null -eq [Environment]::GetEnvironmentVariable($k)) { $runEnv[$k] = $script:ChatqRunEnv[$k] }
-    }
-    # Every argument through an npm claude.cmd is quoted where cmd.exe
-    # would act on it; one it cannot carry at all - a data folder whose
-    # path holds a quote or a %name% (Get-ChatqCmdArgRefusal) - fails the
-    # run with that said, and nothing it wrote for the run is left behind
-    $no = Get-ChatqCmdArgRefusal $exe $a
-    if ($no) {
-        if ($ownSet) { Remove-Item -LiteralPath $ownSet -Force -EA SilentlyContinue }
-        if ($Permit) { $null = Close-ChatqPermitRun $Job $Permit }
-        return [pscustomobject]@{ kind = 'failed'; reason = $no }
-    }
-    $runAt = Get-Date
-    try {
-        $proc = Invoke-ChatqProcess -Exe $exe -ArgList $a -WorkDir $Job.cwd -StdIn $Prompt -LogPath $log `
-            -SetEnv $runEnv -OnTick $OnTick -OnLine {
-            param($l)
-            Update-ChatqClaudeState $st $l
-            if ($st.Init -and -not $st.Started) { $st.Started = $true; if ($OnStart) { & $OnStart $st } }
+        # Claude Code 2.1.280 read files outside the project unasked (spike S18);
+        # naming the job's folder keeps that true under a stricter version or a
+        # settings file that limits reads to the workspace
+        if ($Files) { $a += @('--add-dir', (Get-ChatqAttachDir $Job)) }
+        $runEnv = [ordered]@{ CLAUDE_CONFIG_DIR = $Job.home }
+        # claude's own wait on the bridge ends 3 minutes after the bridge's: a
+        # call it times out is an error the model retries, never a denial (S35)
+        if ($Permit) { $runEnv['MCP_TOOL_TIMEOUT'] = [string]$Permit.TimeoutMs }
+        foreach ($k in $script:ChatqRunEnv.Keys) {
+            # the user's own setting stands; and never a $null, which removes one
+            if ($null -eq [Environment]::GetEnvironmentVariable($k)) { $runEnv[$k] = $script:ChatqRunEnv[$k] }
         }
+        $launch.SetEnv = $runEnv
+        # Every argument through an npm claude.cmd is quoted where cmd.exe
+        # would act on it; one it cannot carry at all - a data folder whose
+        # path holds a quote or a %name% (Get-ChatqCmdArgRefusal) - fails the
+        # run with that said, and nothing it wrote for the run is left behind
+        $no = Get-ChatqCmdArgRefusal $exe $a
+        if ($no) {
+            if ($ownSet) { Remove-Item -LiteralPath $ownSet -Force -EA SilentlyContinue }
+            if ($Permit) { $null = Close-ChatqPermitRun $Job $Permit }
+            $launch.Out = [pscustomobject]@{ kind = 'failed'; reason = $no }
+            return $launch
+        }
+        $launch.OwnSet = $ownSet
     }
-    finally {
-        # read at the start only, and gone however the run ended - a start
-        # that threw included; one left by a watcher that died is written
-        # afresh by the job's next run
-        if ($ownSet) { Remove-Item -LiteralPath $ownSet -Force -EA SilentlyContinue }
-    }
-    $hook = if ($st.Result) { @(Find-ChatqHookDenials $st $log $Job.path $runAt) } else { @() }
+    $launch.Args = [string[]]$a
+    $launch.ArgLine = ConvertTo-ChatqArgLine $launch.Args -Exe $exe
+    $launch.CmdLine = '"' + $exe + '"' + $(if ($launch.ArgLine) { ' ' + $launch.ArgLine } else { '' })
+    $launch.RunAt = Get-Date
+    return $launch
+}
+
+function Get-ChatqRunOutcome {
+    # What a run's process left, read as an outcome: Invoke-ChatqRun's back.
+    # -St the run's stream state, -Proc Invoke-ChatqProcess's answer, -Permit
+    # the run's permit, whose phone answers decide what its denials mean.
+    param($Job, $Launch, [hashtable]$St, $Proc, $Permit)
+    if ($Launch.Provider -eq 'codex') { return (Get-ChatqCodexOutcome $St $Proc) }
+    $hook = if ($St.Result) { @(Find-ChatqHookDenials $St $Launch.LogPath $Job.path $Launch.RunAt) } else { @() }
     if ($Permit) {
         # what the phone answered decides what the denials mean; a run the
         # bridge never came up for says so, for one retry without it
         $closed = Close-ChatqPermitRun $Job $Permit
-        $o = Get-ChatqClaudeOutcome $st $proc $mode -Refused $closed.Refused -NoAnswer $closed.NoAnswer -HookDenied $hook
-        if (Test-ChatqPermitStartFailed $o $proc.StdErr $st $Permit) { Set-ChatqProp $o 'permitFailed' $true }
+        $o = Get-ChatqClaudeOutcome $St $Proc $Launch.Mode -Refused $closed.Refused -NoAnswer $closed.NoAnswer -HookDenied $hook
+        if (Test-ChatqPermitStartFailed $o $Proc.StdErr $St $Permit) { Set-ChatqProp $o 'permitFailed' $true }
     }
-    else { $o = Get-ChatqClaudeOutcome $st $proc $mode -HookDenied $hook }
+    else { $o = Get-ChatqClaudeOutcome $St $Proc $Launch.Mode -HookDenied $hook }
     # a turn that ended well, and what it started that was cut off as print
     # mode stopped waiting: said, with the run id that resumes it
     if ($o.kind -in 'done', 'needs-input') {
-        $cut = @(Get-ChatqRunCutOff $Job.path $runAt)
+        $cut = @(Get-ChatqRunCutOff $Job.path $Launch.RunAt)
         if ($cut.Count) {
             $was = Get-ChatField $o 'note'
             $note = if ($was) { "$($was): $($cut -join ', ')" } else { "cut off as the run ended: $($cut -join ', ')" }
@@ -3750,6 +4509,40 @@ function Invoke-ChatqRun {
         }
     }
     return $o
+}
+
+function Invoke-ChatqRun {
+    # Deliver one job's prompt into its chat and read what came back. The
+    # caller owns the job's state; this only runs and classifies, between
+    # New-ChatqRunLaunch and Get-ChatqRunOutcome. -Permit: New-ChatqPermitRun's
+    # run, when a prompt mid-run is to ask the phone. -Carry: the watcher's
+    # Get-ChatqRunCarry, judged once for its log; $null judges it here.
+    # $st, the permit's St and $Prompt, now with its footer, stay here: OnLine
+    # and the caller's OnStart find $st and $prompt up the call stack when they
+    # run, and a function that had returned would take them with it
+    # (PowerShell's dynamic scoping).
+    param($Job, [string]$Prompt, [scriptblock]$OnTick, [scriptblock]$OnStart, [object[]]$Files,
+        $Permit, $Carry = $null)
+    $st = New-ChatqRunState
+    $launch = New-ChatqRunLaunch $Job $Prompt $Files $Permit $Carry
+    if ($launch.Out) { return $launch.Out }
+    $Prompt = $launch.StdIn
+    if ($Permit) { $Permit.St = $st }
+    try {
+        $proc = Invoke-ChatqProcess -Exe $launch.Exe -ArgList $launch.Args -WorkDir $Job.cwd -StdIn $Prompt -LogPath $launch.LogPath `
+            -SetEnv ([hashtable]$launch.SetEnv) -TimeoutSec $script:ChatqRunTimeoutSec -OnTick $OnTick -OnLine {
+            param($l)
+            if ($launch.Provider -eq 'codex') { Update-ChatqCodexState $st $l } else { Update-ChatqClaudeState $st $l }
+            if ($st.Init -and -not $st.Started) { $st.Started = $true; if ($OnStart) { & $OnStart $st } }
+        }
+    }
+    finally {
+        # read at the start only, and gone however the run ended - a start
+        # that threw included; one left by a watcher that died is written
+        # afresh by the job's next run
+        if ($launch.OwnSet) { Remove-Item -LiteralPath $launch.OwnSet -Force -EA SilentlyContinue }
+    }
+    return (Get-ChatqRunOutcome $Job $launch $st $proc $Permit)
 }
 
 #endregion

@@ -177,6 +177,53 @@ function Get-ChatqAlertLook {
     return [pscustomobject]@{ Title = "$mark$name"; Body = (& $body $Text); ToastBody = $(if ($ToastText) { & $body $ToastText } else { $ToastText }) }
 }
 
+function Format-ChatqWorktreeSay {
+    # A job that ran in a worktree of its own (chatq -New -Worktree) says
+    # where its work is at its end: " - branch chatq/12-x" on the done, failed
+    # and needs-input alerts, once the worktree is made; nothing before, and
+    # for any other event. Here, not in src/queue.ps1, so the parts that
+    # send alerts all have it. Pure.
+    param([string]$Event, $Job)
+    if ($Event -notin 'done', 'failed', 'needs input') { return '' }
+    $b = [string](Get-ChatField (Get-ChatField $Job 'worktree') 'branch')
+    if (-not $b) { return '' }
+    return " $($script:ChatqDot) branch $b"
+}
+
+# the most an ntfy publish may be: its JSON body is read up to twice the
+# server's message limit (4096 by default); also where the tests move it
+$script:ChatqNtfyMaxBytes = 8000
+
+function Test-ChatqPhoneButtons {
+    # Buttons on ntfy's notification (chatnotify -Buttons): on unless config.json
+    # phoneButtons is false.
+    param($Cfg)
+    if (-not $Cfg) { $Cfg = Get-ChatqConfig }
+    return -not ($Cfg.PSObject.Properties['phoneButtons'] -and $Cfg.phoneButtons -eq $false)
+}
+
+function Get-ChatqAlertButtons {
+    # The buttons ntfy's notification shows for an alert, as @{ Act; Label },
+    # left to right. Each is an act the reply page itself offers for the same
+    # link (buttonsFor in docs/reply.html; tests/fixtures/alert-buttons.json
+    # holds both to it), and opens that page with do=<act>: the page only
+    # marks that choice; picking it and tapping Send there is the answer. Pure.
+    param([string]$Event, $Job, [string]$UsageKind, [switch]$Card)
+    $e = ($Event -replace '[-_\s]+', ' ').Trim().ToLower()
+    $b = { param($a, $l) [pscustomobject]@{ Act = $a; Label = $l } }
+    if ($e -eq 'permission') { if ($Card) { return @((& $b 'permit' 'Allow once'), (& $b 'refuse' 'Deny')) }; return @() }
+    # about no chat (the same rule as the link's x=1)
+    if (-not ($Job -and $Job.sessionId)) { if ($e -eq 'usage' -and $UsageKind -eq 'soon') { return @(& $b 'wake' 'Send now') }; return @() }
+    $state = [string](Get-ChatField $Job 'state')
+    if ($state -eq 'live') { return @() }
+    switch ($e) {
+        'needs input' { $r = @(& $b 'retry' 'Continue'); if (([string]$Job.provider).Trim().ToLower() -eq 'claude') { $r += & $b 'allow' 'Allow edits' }; return @($r + (& $b 'skip' 'Skip')) }
+        'failed' { return @((& $b 'retry' 'Retry'), (& $b 'skip' 'Skip')) }
+        'limited' { if ($state -eq 'queued') { return @(& $b 'skip' "Don't continue") } }
+    }
+    return @()
+}
+
 function Send-ChatqAlert {
     <#
     Every alert goes to logs/alerts.log, then to whichever channels are set up:
@@ -232,6 +279,7 @@ function Send-ChatqAlert {
     param([string]$Event, [string]$Text, [int]$Priority = 0, [switch]$Loud, $Job,
         [switch]$Quick, [switch]$NoReply, [string]$PairLink,
         [string]$UsageKind, [string]$Card, $Permit, [string]$Tag, [string]$ToastText, $SeenAt)
+    $Text += Format-ChatqWorktreeSay $Event $Job
     if (-not $Quick -and -not $script:ChatqSendingSummary -and (Test-ChatqHeldWaiting)) { $null = Send-ChatqHeldSummary }
     $look = Get-ChatqAlertLook $Event $Text $Job $ToastText
     $title = $look.Title
@@ -330,6 +378,7 @@ function Send-ChatqAlert {
         }
         # tried, not only sent: a send that timed out may still have published
         if ($PairLink) { $script:ChatqLastPairVia += $ch }
+        # Deferred: DEFERRED.md "Buttons on Join's notification" (Join gets no buttons)
         $err = if ($ch -eq 'join') { Send-ChatqJoin $cfg $title $phoneText $Priority -Reply $reply -Job $Job -Quick:$Quick -Event $Event -NoSay:$quietIn -Tag $Tag }
         elseif ($ch -eq 'command') {
             # CHATQ_TEXT the toast's words, as on every other run of it; a
@@ -337,7 +386,13 @@ function Send-ChatqAlert {
             $ce = Invoke-ChatqAlertCommand $cfg $Event $title $look.Body $Priority $present -Link $(if ($reply) { $reply.Link } else { '' }) -Quick:$Quick
             if ($ce) { $ce -replace '^command: ', '' } else { $null }
         }
-        else { Send-ChatqNtfy $cfg $title $phoneText $Priority -Click $(if ($reply) { $reply.Link } else { '' }) -Quick:$Quick }
+        else {
+            # Buttons only open the reply page with an answer marked (do=):
+            # the page holds the phone's key and the tap there is the answer.
+            # None for the pairing push or -NoReply ($reply.Aid is empty).
+            $btn = if ($reply -and $reply.Aid -and (Test-ChatqPhoneButtons $cfg)) { @(Get-ChatqAlertButtons $Event $Job $UsageKind -Card:([bool]$Card)) } else { @() }
+            Send-ChatqNtfy $cfg $title $phoneText $Priority -Click $(if ($reply) { $reply.Link } else { '' }) -Buttons $btn -Quick:$Quick
+        }
         if ($err) { $script:ChatqAlertReport.Add("${ch}: $err"); $script:ChatqLastAlertError = "${ch}: $err" }
         else { $script:ChatqAlertReport.Add("${ch}: sent"); $sent = $true }
     }
@@ -399,8 +454,13 @@ function Send-ChatqNtfy {
     # -Click: the reply link, opened by a tap on the notification - only over
     # https: the pairing push's link names the reply topic, and a server
     # reached in the clear would show it to the whole network. -Quick: one
-    # try.
-    param($Cfg, [string]$Title, [string]$Text, [int]$Priority, [string]$Click, [switch]$Quick)
+    # try. -Buttons: @{ Act; Label } (Get-ChatqAlertButtons) as ntfy 'view'
+    # actions, each the -Click link with &do=<act> - the page marks that
+    # answer and the tap there sends it, sealed by the phone. Never an 'http'
+    # action: the ntfy app sends a fixed body it cannot sign at tap time, so
+    # whatever it held would answer for the phone to whoever reads the topic.
+    # Only with a click (https). A push past ChatqNtfyMaxBytes goes without.
+    param($Cfg, [string]$Title, [string]$Text, [int]$Priority, [string]$Click, [object[]]$Buttons, [switch]$Quick)
     $topic = Unprotect-ChatqSecret $Cfg.ntfy.topic
     if (-not $topic) { return 'no topic set' }
     $server = if ($Cfg.ntfy.server) { ([string]$Cfg.ntfy.server).TrimEnd('/') } else { 'https://ntfy.sh' }
@@ -411,7 +471,21 @@ function Send-ChatqNtfy {
     }
     if ($Click -and $server -match '^https://') { $msg['click'] = $Click }
     $body = $msg | ConvertTo-Json -Compress
-    $bytes = (New-Object System.Text.UTF8Encoding $false).GetBytes($body)
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    # (not @($Buttons).Count: @($null) is one element)
+    $Buttons = @($Buttons | Where-Object { $_ })
+    # (a link without a fragment would take &do= into the page's path)
+    if ($msg.Contains('click') -and $Click.Contains('#') -and $Buttons.Count) {
+        $withActions = [ordered]@{}
+        foreach ($k in $msg.Keys) { $withActions[$k] = $msg[$k] }
+        $withActions['actions'] = @(foreach ($x in $Buttons) { [ordered]@{ action = 'view'; label = $x.Label; url = "$Click&do=$($x.Act)"; clear = $true } })
+        $b2 = $withActions | ConvertTo-Json -Compress -Depth 4
+        # ntfy reads a JSON publish up to twice its message size limit (8192
+        # bytes on a default server); one past that is refused whole
+        if ($utf8.GetByteCount($b2) -le $script:ChatqNtfyMaxBytes) { $body = $b2 }
+        elseif ($script:ChatqAlertReport) { $script:ChatqAlertReport.Add("ntfy: buttons left out - the push would pass $($script:ChatqNtfyMaxBytes) bytes") }
+    }
+    $bytes = $utf8.GetBytes($body)
     $headers = @{}
     $tok = if ($Cfg.ntfy.PSObject.Properties['token']) { Unprotect-ChatqSecret $Cfg.ntfy.token } else { $null }
     if ($tok) { $headers['Authorization'] = "Bearer $tok" }
@@ -624,6 +698,56 @@ function Get-ChatqState {
     return $s
 }
 
+function Get-ChatqSlots {
+    # The N the watcher runs with: state.json's slots, a whole number 1 to 8
+    # (board::slots in Rust). 1 where the file has none - this watcher runs
+    # one job - so every words of one running job stays what it was.
+    $n = (Get-ChatqState).PSObject.Properties['slots']
+    if ($n -and ($n.Value -is [int] -or $n.Value -is [long])) { return [int][Math]::Min(8, [Math]::Max(1, [long]$n.Value)) }
+    return 1
+}
+
+function Format-ChatqGoWords {
+    # How $Queued jobs of $Chats different chats go when the watcher runs
+    # $Slots at once, one per chat: 'one at a time' where one goes at a time
+    # (N = 1's words), 'k at once' where all of them can, 'k at a time' where
+    # more are queued than k, k the smaller of the slots and the chats
+    # (board::go_words). Pure.
+    param([int]$Slots, [int]$Queued, [int]$Chats)
+    $k = [Math]::Min([Math]::Max($Slots, 1), [Math]::Max($Chats, 1))
+    if ($k -eq 1) { return 'one at a time' }
+    if ($Queued -gt $k) { return "$k at a time" }
+    return "$k at once"
+}
+
+function Get-ChatqChatKey {
+    # A job's chat: its lane and sessionId, case-blind; $null for a job with
+    # no session, which shares no chat. Jobs of one chat never run side by
+    # side (board::chat_key). Pure.
+    param($Job)
+    $sid = [string](Get-ChatField $Job 'sessionId')
+    if (-not $sid) { return $null }
+    return "$(Get-ChatqLane $Job)`n$sid".ToLowerInvariant()
+}
+
+function Get-ChatqBehind {
+    # The job one in $Chain waits behind when it comes next: the one $Slots
+    # places ahead of it, or its chat's latest, whichever is later in the
+    # chain; $null while a slot is free and its chat has none ahead. With one
+    # slot that is the last in the chain: the old chain of 'after #n'
+    # (board::behind). Pure.
+    param([object[]]$Chain, [int]$Slots, $Chat)
+    $at = @($Chain).Count - [Math]::Max($Slots, 1)
+    if ($Chat) {
+        for ($i = @($Chain).Count - 1; $i -ge 0; $i--) {
+            if ($i -le $at) { break }
+            if ([string](Get-ChatqChatKey $Chain[$i]) -ceq [string]$Chat) { $at = $i; break }
+        }
+    }
+    if ($at -ge 0) { return $Chain[$at] }
+    return $null
+}
+
 # Test-ChatqLockHeld is in shell.ps1: a lazy shell asks it before the tool
 # loads.
 
@@ -689,6 +813,20 @@ function Format-ChatqDeferWhy {
     return $null
 }
 
+function Format-ChatqSpareWhy {
+    # What a job for spare quota waits for (Get-ChatqSpareHold's answer), in
+    # the words the sends column shows. The one maker of these words; the
+    # watcher's board says them from Rust (board.rs spare_words). Pure.
+    param($Hold, [datetime]$Now = (Get-Date))
+    $at = Format-ChatqClockTime $Hold.Until $Now
+    switch ([string]$Hold.Kind) {
+        'starts' { return "waits for spare quota, from $at" }
+        'full' { return "waits for spare quota - the 5h window is used up until $at" }
+        'no-window' { return 'waits for spare quota - no 5h window is open' }
+        default { return 'waits for spare quota - no fresh usage figure' }
+    }
+}
+
 function Get-ChatqEta {
     # "sends" per queued job, the way the watcher picks: a job with a wait of
     # its own sends when that wait ends; one free now waits only behind the
@@ -701,15 +839,28 @@ function Get-ChatqEta {
     # whose words are that clock time - none tied behind another, none
     # waiting on words. The overlay's row clocks count down to it. Never -At:
     # names are case-blind, and a typed $At would be the loop's $at.
+    # -Slots: the N the watcher runs with, state.json's when not given (1 =
+    # everything above). With N the runs hold N places: a free job waits for
+    # 'next' while a place is free and no job of its chat is ahead, else
+    # 'after #n' of the later of the job N places ahead and its chat's last
+    # (Get-ChatqBehind); of the jobs due at one time the first N say the time
+    # (and get SendAt), the rest 'after #n' by the same rule (board::eta).
     # -Reserve: each lane's usage reserve hold (Get-ChatqReserveHolds), the
     # time a job not sent now waits for and "keeps 20% of 5h" for its words;
     # read as the watcher reads it when not given.
-    param([object[]]$Jobs, [hashtable]$Blocks, [hashtable]$SendAt, [hashtable]$Reserve)
+    # -Spare: each job for spare quota's wait (Get-ChatqSpareHolds), by job
+    # id: the time it waits for, and its own words (Format-ChatqSpareWhy)
+    # when that is the last it waits for.
+    param([object[]]$Jobs, [hashtable]$Blocks, [hashtable]$SendAt, [hashtable]$Reserve, [hashtable]$Spare, [int]$Slots)
     $eta = @{}
     $now = Get-Date
+    if ($Slots -lt 1) { $Slots = Get-ChatqSlots }
     if ($null -eq $Reserve) { $Reserve = Get-ChatqReserveHolds @($Jobs | Where-Object { $_.state -eq 'queued' }) $now }
-    $running = @($Jobs | Where-Object { $_.state -eq 'running' }) | Select-Object -First 1
-    $ahead = $running
+    if ($null -eq $Spare) { $Spare = Get-ChatqSpareHolds @($Jobs | Where-Object { $_.state -eq 'queued' }) $now }
+    # what holds the places: the runs, then each free job after them; at 1 the
+    # first run alone, as it was
+    $chain = New-Object System.Collections.ArrayList
+    foreach ($r in @($Jobs | Where-Object { $_.state -eq 'running' } | Select-Object -First $(if ($Slots -gt 1) { [int]::MaxValue } else { 1 }))) { [void]$chain.Add($r) }
     $tied = @{}
     foreach ($j in @($Jobs | Where-Object { $_.state -in 'queued', 'running' })) {
         if ($j.state -eq 'running') { $eta[$j.id] = 'running'; continue }
@@ -735,22 +886,28 @@ function Get-ChatqEta {
         if ($ra -and $ra -gt $now) { $times += $ra; if (-not $why) { $why = 'retry' } }
         $rv = if (-not (Get-ChatField $j 'sendNow')) { $Reserve[$lane] }
         if ($rv -and $rv.Until -gt $now) { $times += $rv.Until }
+        # a job for spare quota waits for its own last minutes
+        $sp = if (-not (Get-ChatField $j 'sendNow')) { $Spare[[string]$j.id] }
+        if ($sp -and $sp.Until -gt $now) { $times += $sp.Until }
         $at = $times | Where-Object { $_ -gt $now } | Sort-Object -Descending | Select-Object -First 1
         # the reserve's words only when it is what the job waits for last
         if ($rv -and $at -eq $rv.Until -and $why -ne 'overloaded') { $why = $rv.Why }
+        $spareSays = if ($sp -and $at -eq $sp.Until -and $why -ne 'overloaded') { Format-ChatqSpareWhy $sp $now }
         $eta[$j.id] = if ($why -eq 'overloaded') { "when $(Format-ChatqProvider $lane) is back" }
+        elseif ($spareSays) { $spareSays }
         elseif ($words -and $why -eq $words -and $at -eq $du) { $words }
         elseif ($at) {
             $s = Format-ChatqClockTime $at $now
-            $before = $tied[$s]
-            $tied[$s] = $j
+            if (-not $tied.ContainsKey($s)) { $tied[$s] = New-Object System.Collections.ArrayList }
+            $before = Get-ChatqBehind $tied[$s].ToArray() $Slots (Get-ChatqChatKey $j)
+            [void]$tied[$s].Add($j)
             if ($before) { $s = "after #$($before.seq)" }
             elseif ($null -ne $SendAt) { $SendAt[$j.id] = $at }
             if ($why) { "$s ($why)" } else { $s }
         }
-        elseif ($ahead) { "after #$($ahead.seq)" }
+        elseif ($ahead = Get-ChatqBehind $chain.ToArray() $Slots (Get-ChatqChatKey $j)) { "after #$($ahead.seq)" }
         else { 'next' }
-        if (-not $at -and -not $why) { $ahead = $j }
+        if (-not $at -and -not $why) { [void]$chain.Add($j) }
     }
     return $eta
 }
@@ -770,11 +927,12 @@ function Get-ChatqWidth {
 }
 
 function Get-ChatqStatusLine {
-    param([object[]]$Jobs, [hashtable]$Blocks)
+    param([object[]]$Jobs, [hashtable]$Blocks, [int]$Slots = (Get-ChatqSlots))
     $q = @($Jobs | Where-Object { $_.state -eq 'queued' }).Count
     $parts = @("$q queued")
     $run = @($Jobs | Where-Object { $_.state -eq 'running' })
-    if ($run) { $parts += "running #$($run[0].seq)" }
+    # every run going at N > 1 (`running #9 #11`); at 1 the first alone, as it always said
+    if ($run) { $parts += 'running ' + (@($run | Select-Object -First $(if ($Slots -gt 1) { $run.Count } else { 1 }) | ForEach-Object { "#$($_.seq)" }) -join ' ') }
     foreach ($lane in @($Blocks.Keys | Sort-Object)) {
         $b = $Blocks[$lane]
         $name = Format-ChatqLane $lane
@@ -1031,6 +1189,91 @@ function Format-ChatqEvery {
     "repeats $(if ($Text -match '^\d') { "every $Text" } else { $Text })"
 }
 
+function Get-ChatqServiceStatus {
+    <#
+    The service-incident badge as the overlay host last wrote it: header.service
+    in data/overlay.json (service.rs, Poll::value) - chatqlist's status line and
+    chatdoctor's read it here, and neither asks a network (the Rust host does
+    that, on Windows only). Its fields: on, checkedAt (epoch ms), why, and
+    providers [{provider, page, label, at (epoch ms), status, worst,
+    components, incidents [{name, status, impact, link, since (epoch ms)}]}];
+    a provider's reading counts for 600 s after its at, as there. State, in the
+    order it is decided:
+      notwatched  no overlay runs, or the one that does writes no header.service
+      off         overlay.serviceStatus is off (on: false)
+      unreadable  on, but no reading is fresh and the host said why (Why), or
+                  the last asking is over 10 minutes ago
+      unread      on, nothing fresh and nothing to say why (not asked yet, or
+                  the host dropped its readings)
+      ok          every counted component operational (Why is still set when
+                  the other provider's page failed: the host keeps its fresh
+                  reading and says why of the one it could not read)
+      incident    Items: one per provider whose status is not operational -
+                  Provider, Component (the host's label), Status, Tone (error,
+                  warn, or dim for a maintenance), Title and Since (the first
+                  incident's), Link, Line (the words) and Text (Line and the
+                  link, what chatqlist prints).
+    CheckedAt is when the host last asked, as a local time or $null.
+    #>
+    param([datetime]$Now = (Get-Date))
+    Set-StrictMode -Off
+    $nowMs = [DateTimeOffset]::new($Now).ToUnixTimeMilliseconds()
+    $res = [pscustomobject]@{ State = 'notwatched'; CheckedAt = $null; Why = $null; Items = @() }
+    if (-not (Test-ChatOverlayAlive)) { return $res }
+    $s = Read-ChatqJson $script:ChatOverlayPath
+    $svc = Get-ChatField (Get-ChatField $s 'header') 'service'
+    # missing, null or empty: an overlay that does not check
+    if ($null -eq $svc -or -not @($svc.PSObject.Properties).Count) { return $res }
+    # epoch milliseconds as the host writes them; null or anything else is $null
+    $ms = { param($v) if ($v -is [ValueType] -and $v -isnot [bool]) { try { [int64]$v } catch { $null } } else { $null } }
+    $local = { param($m) [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$m).LocalDateTime }
+    $checked = & $ms (Get-ChatField $svc 'checkedAt')
+    if ($null -ne $checked) { $res.CheckedAt = & $local $checked }
+    $why = [string](Get-ChatField $svc 'why')
+    if ($why) { $res.Why = $why }
+    if ((Get-ChatField $svc 'on') -eq $false) { $res.State = 'off'; return $res }
+    $rank = @{ operational = 0; under_maintenance = 1; degraded_performance = 2; partial_outage = 3; major_outage = 4 }
+    $fresh = @(@(Get-ChatField $svc 'providers') | Where-Object {
+            $at = & $ms (Get-ChatField $_ 'at')
+            # service.rs fresh(): not from the future (a clock set back), not over 600 s
+            $null -ne $at -and $at -le $nowMs -and ($nowMs - $at) -le 600000
+        })
+    if (-not $fresh.Count) {
+        if ($why) { $res.State = 'unreadable' }
+        elseif ($null -ne $checked -and ($nowMs - $checked) -gt 600000) { $res.State = 'unreadable'; $res.Why = 'the last reading is over 10 minutes old' }
+        else { $res.State = 'unread' }   # asked lately (or never) and nothing shown: the host dropped its readings
+        return $res
+    }
+    $items = @()
+    foreach ($p in $fresh) {
+        # the host's own pick of the worst counted component: its status, and
+        # its label as the name (Claude Code, Codex CLI)
+        $word = [string](Get-ChatField $p 'status')
+        if (-not $rank.ContainsKey($word) -or $rank[$word] -eq 0) { continue }
+        $tone = switch ($word) { 'major_outage' { 'error' } 'under_maintenance' { 'dim' } default { 'warn' } }
+        $inc = @(@(Get-ChatField $p 'incidents') | Where-Object { $_ -and [string](Get-ChatField $_ 'name') }) | Select-Object -First 1
+        $page = [string](Get-ChatField $p 'page')
+        $link = if ($inc -and ([string](Get-ChatField $inc 'link')) -match '^https://') { [string]$inc.link } else { $page }
+        $since = if ($inc) { & $ms (Get-ChatField $inc 'since') } else { $null }
+        $provider = [string](Get-ChatField $p 'provider')
+        $name = [string](Get-ChatField $p 'label')
+        if (-not $name) { $name = [string](Get-ChatField $p 'worst') }
+        if (-not $name) { $name = $provider }
+        $line = "${name}: $($word -replace '_', ' ')"
+        if ($inc) { $line += " - $([string]$inc.name)" }
+        if ($null -ne $since) { $line += " (since $((& $local $since).ToString('HH:mm')))" }
+        $text = if ($link) { "$line $($script:ChatqDot) $link" } else { $line }
+        $items += [pscustomobject]@{
+            Provider = $provider; Component = $name; Status = $word; Tone = $tone; Line = $line
+            Title = if ($inc) { [string]$inc.name } else { $null }
+            Since = if ($null -ne $since) { & $local $since } else { $null }; Link = $link; Text = $text
+        }
+    }
+    $res.Items = @($items)
+    $res.State = if ($items.Count) { 'incident' } else { 'ok' }
+    return $res
+}
+
 function Write-ChatqList {
     param([switch]$All)
     $jobs = @(Get-ChatqJobs)
@@ -1076,6 +1319,16 @@ function Write-ChatqList {
             "$($u.Provider) $($parts -join " $($script:ChatqDot) ")$a"
         })
     if ($use) { Write-Host ('  usage  ' + ($use -join "  $($script:ChatqDot)  ")) -ForegroundColor DarkGray }
+    # a provider's status page that names a component chatq runs as not
+    # operational, as the overlay's badge has it (Get-ChatqServiceStatus):
+    # nothing when all is well, or the overlay does not run or is not asking
+    $svc = try { Get-ChatqServiceStatus } catch { $null }
+    if ($svc -and $svc.State -eq 'incident') {
+        foreach ($it in $svc.Items) {
+            $col = switch ($it.Tone) { 'error' { 'Red' } 'dim' { 'DarkGray' } default { 'Yellow' } }
+            Write-Host ('  status  ' + $it.Text) -ForegroundColor $col
+        }
+    }
     # the chats the limit cut off that nothing is queued for, and what
     # auto-continue does about them (src/auto-continue.ps1)
     $cut = @(Get-ChatqCutOffChats $jobs)
@@ -1116,11 +1369,15 @@ function Write-ChatqList {
             $long = $ps.Lines -gt 1 -or (Get-ChatCells $ps.First) -gt $promptW
             $nf = @(Get-ChatqAttachments $j).Count
             $ev = [string](Get-ChatField $j 'every')
-            if ($long -or $nf -or $ev) {
+            # chatq -New -Worktree: its branch once made, else that it will be
+            $wtj = Get-ChatField $j 'worktree'
+            $wtb = [string](Get-ChatField $wtj 'branch')
+            if ($long -or $nf -or $ev -or $wtj) {
                 $bits = @()
                 if ($long) { $bits += '{0:N0} chars {1} {2} lines' -f $ps.Chars, $script:ChatqDot, $ps.Lines }
                 if ($nf) { $bits += "+$nf file$(if ($nf -ne 1) { 's' })" }
                 if ($ev) { $bits += Format-ChatqEvery $ev }
+                if ($wtj) { $bits += $(if ($wtb) { "branch $wtb" } else { 'in a new worktree' }) }
                 Write-Host ($pad + [char]0x21B3 + ' ' + ($bits -join " $($script:ChatqDot) ")) -ForegroundColor DarkGray
             }
             if ($j.state -in 'needs-input', 'failed' -and $j.result.reason) {
@@ -1148,7 +1405,8 @@ function Write-ChatqList {
         $end = ConvertTo-ChatqDate $j.endedAt
         $mark = if ($j.state -eq 'skipped') { '-' } else { [string][char]0x2713 }
         $x = if ($j.result.excerpt) { " $($script:ChatqDot) `"$($j.result.excerpt)`"" } elseif ($j.result.reason) { " $($script:ChatqDot) $($j.result.reason)" } else { '' }
-        $line = "  $mark #$($j.seq) $($j.title)$x"
+        $wtd = [string](Get-ChatField (Get-ChatField $j 'worktree') 'branch')
+        $line = "  $mark #$($j.seq) $($j.title)$(if ($wtd) { " $($script:ChatqDot) branch $wtd" })$x"
         Write-Host ((Format-ChatCell $line ($width - 8) -NoPad) + '  ' + $end.ToString('HH:mm')) -ForegroundColor DarkGray
     }
     Write-Host "  chatq <n> opens prompt n $($script:ChatqDot) chatqlist -Board = live board in VS Code $($script:ChatqDot) chatqlog <n> = what a run did" -ForegroundColor DarkGray

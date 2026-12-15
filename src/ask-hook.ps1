@@ -1,11 +1,18 @@
-# chatq's PermissionRequest hook for AskUserQuestion (docs/phone-ask-spec.md,
-# src/ask.ps1 Start-ChatqAskHook): what the chatq-ask plugin runs, as
+# chatq's PermissionRequest hook for AskUserQuestion
+# (src/ask.ps1 Start-ChatqAskHook): what the chatq-ask plugin runs, as
 #   powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <this file>
 # Not a part of the script: it loads the script, then holds one question for
 # the phone. Nothing but the one decision line may reach stdout - so the load
 # goes to *> $null, every stream, not | Out-Null, which lets Write-Host
 # through - and it always exits 0: exit 2 means block to Claude Code, and
 # any failure must leave the dialog exactly as it was.
+#
+# -Checkpoint: the plugin's other hook, a PostToolUse one (src/ask.ps1
+# Start-ChatqCheckpointHook), started by the few lines of bash in front of it
+# with the chat's id and whether a subagent called. It reads no stdin.
+param([switch]$Checkpoint, [string]$Session, [int]$Sub)
+# the loader below runs in this scope: its own variables must not meet these
+$ckOn = [bool]$Checkpoint; $ckSession = [string]$Session; $ckSub = [int]$Sub
 $ProgressPreference = 'SilentlyContinue'
 $env:CHATQ_OVERLAY = '1'
 # only the parts the hook reaches (the loader's CHATQ_ROLE)
@@ -21,7 +28,8 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
 try {
     . (Join-Path (Split-Path -Parent $PSScriptRoot) 'Chat-Session-Agent-Mk5.ps1') *> $null
     Remove-Item -LiteralPath 'env:PSExecutionPolicyPreference', 'env:CHATQ_OVERLAY' -EA SilentlyContinue
-    $null = Start-ChatqAskHook
+    if ($ckOn) { $null = Start-ChatqCheckpointHook -Session $ckSession -Sub $ckSub }
+    else { $null = Start-ChatqAskHook }
 }
 catch {
     try {

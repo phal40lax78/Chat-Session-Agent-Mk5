@@ -67,9 +67,13 @@ function Save-ChatqWatchState {
     # a helper step of chatqd names chatqd, the watcher that holds the lock
     $wPid = if ($script:ChatqWatcherPid) { $script:ChatqWatcherPid } else { $PID }
     $wAt = if ($script:ChatqWatcherStartedAt) { $script:ChatqWatcherStartedAt } else { $W.startedAt }
+    # the running jobs, in start order: this
+    # watcher runs one at a time, so its current job or none, and one slot
+    $runs = @(if ($W.current) { [string]$W.current })
     $s = [ordered]@{
         pid = $wPid; version = $script:ChatVersion; startedAt = $wAt; heartbeat = (Get-ChatqStamp)
-        current = $W.current; next = $W.next; blocked = $blocked; outage = $outage; authAlerted = $auth
+        current = $W.current; runs = $runs; slots = 1
+        next = $W.next; blocked = $blocked; outage = $outage; authAlerted = $auth
         # set by a watcher handing over to a newer copy of itself, so the one it
         # starts carries on from here instead of from nothing
         handoff = [bool]$W.handoff
@@ -270,7 +274,9 @@ function Confirm-ChatqAllowed {
     # A probe, unless one with this job's model and account said "allowed" in
     # the last three minutes. The model is part of the key: a weekly limit can
     # belong to one model, and a probe for another says nothing about it.
-    param($W, $Job)
+    # -NoReset: the reset alert is left to the caller, which has the block the
+    # lane had (the gate step).
+    param($W, $Job, [switch]$NoReset)
     $lane = Get-ChatqLane $Job
     $key = "$lane|$(Get-ChatqRunModel $Job)"
     # auto-continue's continue after a 529: waits as an outage the watcher
@@ -297,7 +303,7 @@ function Confirm-ChatqAllowed {
         }
         Write-ChatqWatchLog "$lane allowed"
         # a limit reset with prompts queued: said before the first one runs
-        $null = Send-ChatqUsageReset $W $Job $wasBlock
+        if (-not $NoReset) { $null = Send-ChatqUsageReset $W $Job $wasBlock }
         return $true
     }
     # what this job alone asks for cannot be handed to the CLI - a -Model
@@ -388,12 +394,16 @@ function Repair-ChatqInterrupted {
         # it was: whether a window closed the tab died with the watcher, and
         # a 30 s hold on the chat's next run (Get-ChatShowHold) costs less
         # than a run going in while a window puts the tab back.
-        $rs = Read-ChatRunState
+        # The job's own file is ended; the slot too only where it names the
+        # job: it may hold another run's, which this one must not replace.
+        $rs = Read-ChatRunState -JobId ([string]$j.id)
         if ($rs -and [string](Get-ChatField $rs 'jobId') -eq [string]$j.id -and [string](Get-ChatField $rs 'phase') -ne 'ended') {
+            $slot = Read-ChatRunState -Path $script:ChatRunStatePath
+            $onSlot = $slot -and [string](Get-ChatField $slot 'jobId') -eq [string]$j.id
             $null = Write-ChatRunState $j 'ended' @{
                 HostPids = [int[]]@(@(Get-ChatField $rs 'hostPids') | Where-Object { $_ }); OldProcess = [string](Get-ChatField $rs 'oldProcess')
                 Away = Get-ChatqAwayAtEnd (Get-ChatField $rs 'away'); Beside = Get-ChatField $rs 'beside'; HandoverId = Get-ChatField $rs 'handoverId'
-            }
+            } -NoSlot:(-not $onSlot)
         }
     }
     # and what such a run left for the phone's bridge (src/permit.ps1)
@@ -432,8 +442,8 @@ function Complete-ChatqJob {
     Set-ChatqProp $Job 'endLen' $endLen
     Set-ChatqProp $Job 'runnerPid' $null
     # a repeating job's next copy (Add-ChatqRepeat): here, so both watchers
-    # have it - chatqd's pick step and its job-write complete end a job
-    # through this function. The catch: a job already ended must not throw
+    # have it - chatqd's job-write complete ends a job through this
+    # function. The catch: a job already ended must not throw
     # for want of its next copy (a part set without commands.ps1, say).
     $again = { if ($State -in 'done', 'failed' -and (Get-ChatField $Job 'every')) { try { Add-ChatqRepeat $Job $Why } catch {} } }
     if ($Existing) {
@@ -701,6 +711,29 @@ function Invoke-ChatqHandover {
 }
 
 function Invoke-ChatqJob {
+    # One queued job, start to end: Start-ChatqJobRun (the checks, the handover,
+    # the start's saves and the launch), Invoke-ChatqJobProcess (the CLI) and
+    # Complete-ChatqJobRun (what the run's end does), the four functions of
+    # native/SPEC.md 3.8. A throw anywhere writes
+    # 'ended' on the way out, before Invoke-ChatqPick's catch hears of it.
+    param($W, $Job)
+    $plan = Start-ChatqJobRun $W $Job
+    if (-not $plan) { return }
+    try {
+        $ran = Invoke-ChatqJobProcess $W $plan
+        Complete-ChatqJobRun $W $plan $ran
+    }
+    finally { Write-ChatqRunEnded $plan.Job $plan.Ps.Run }
+}
+
+function Start-ChatqJobRun {
+    # Invoke-ChatqJob's first half: the re-read and the checks before the run,
+    # the handover, the start's saves, the launch (New-ChatqRunLaunch) - and
+    # nothing of the process. $null where the job does not run - dropped, held,
+    # deferred, failed, taken back, cancelled - else the plan the other two
+    # carry on with. The try's finally writes
+    # 'ended' for a start that hands no plan back, a throw included; the one
+    # that hands it back is ended by Invoke-ChatqJob's own finally.
     param($W, $Job)
     $now = Get-Date
     # The file as it is now: seconds went by in the probe, and the job may have
@@ -755,9 +788,33 @@ function Invoke-ChatqJob {
             return
         }
     }
+    # chatq -New -Worktree, the chat not made yet and its worktree's folder
+    # gone since the first try (a limit, then a clean-up): the cwd below is
+    # that folder, so it would fail "folder gone" for ever. Nothing is in it -
+    # the job is taken back to as queued and the worktree made again.
+    if ($fresh -and (Get-ChatField $Job 'worktree') -and (Reset-ChatqLostWorktree $Job)) {
+        Write-ChatqWatchLog "#$($Job.seq) its worktree folder was gone - its first try's is dropped, a new one is made"
+    }
+    # Never run in another folder than the one the job was queued with: the
+    # chat's tools, permissions and relative paths are that folder's. The
+    # usual cause is a renamed project folder, and the chat went on in the
+    # new one: the reason names it, so the job can be queued again there.
+    # Loud: past presence and quiet hours, since nothing will run until you
+    # act. The push stays folder-free, as every push does.
     if (-not $Job.cwd -or -not (Test-Path -LiteralPath $Job.cwd)) {
-        if (Complete-ChatqJob $Job 'failed' ([pscustomobject]@{ kind = 'failed'; reason = "the chat's folder is gone: $($Job.cwd)" }) 'folder gone' -Existing) {
-            [void](Send-ChatqAlert 'failed' "$($Job.title) $($script:ChatqDot) folder gone" 2 -Job $Job)
+        $movedTo = $null
+        if ($Job.path -and (Test-Path -LiteralPath $Job.path)) {
+            $ch = Read-ChatChunk $Job.path 262144
+            $live = if ($ch) { @(Get-ChatCwds ($ch.Head + "`n" + $ch.Tail) | Where-Object { $_ -ne $Job.cwd -and (Test-Path -LiteralPath $_) }) } else { @() }
+            $slug = Split-Path -Leaf (Split-Path -Parent $Job.path)
+            $bySlug = @($live | Where-Object { (Get-ChatSlug $_) -eq $slug })
+            $movedTo = if ($bySlug.Count) { $bySlug[-1] } elseif ($live.Count) { $live[-1] } else { $null }
+        }
+        $why = "the chat's folder is gone: $($Job.cwd) - moved or renamed?"
+        if ($movedTo) { $why += " The chat works in $movedTo now; queue it again there" }
+        if (Complete-ChatqJob $Job 'failed' ([pscustomobject]@{ kind = 'failed'; reason = $why }) 'folder gone' -Existing) {
+            Write-ChatqWatchLog "#$($Job.seq) failed: $why"
+            [void](Send-ChatqAlert 'failed' "$($Job.title) $($script:ChatqDot) folder gone - moved or renamed? queue it again" 2 -Loud -Job $Job)
         }
         return
     }
@@ -832,8 +889,14 @@ function Invoke-ChatqJob {
         return
     }
     # A "continue" goes alone: the files went with the prompt the first time.
+    # With the chat's own checkpoint note quoted when it wrote one before the
+    # limit cut it off (chatq -Checkpoint, Get-ChatqContinuePrompt).
     $files = @()
-    if ($sendsContinue) { $prompt = $script:ChatqContinueText }
+    if ($sendsContinue) {
+        $cp = Get-ChatqContinuePrompt $Job
+        $prompt = $cp.Text
+        if ($cp.NoteAt) { Write-ChatqWatchLog "#$($Job.seq) continue quotes its checkpoint note from $($cp.NoteAt.ToString('HH:mm'))" }
+    }
     else {
         # an image pasted into the prompt since it was queued comes along
         # too. A prompt typed on the phone had every link in it defused as
@@ -846,6 +909,22 @@ function Invoke-ChatqJob {
     if (-not $prompt) {
         $null = Complete-ChatqJob $Job 'failed' ([pscustomobject]@{ kind = 'failed'; reason = 'the prompt file is empty or gone' }) 'empty prompt' -Existing
         return
+    }
+    # chatq -New -Worktree: the first run makes the worktree the chat is made
+    # in - cwd, transcript path and group become its - or finds the one an
+    # earlier try made (src/queue.ps1). A job that cannot have it fails loud
+    # as a job with no folder does, never runs in the main checkout instead.
+    if ($fresh -and (Get-ChatField $Job 'worktree')) {
+        $wt = Initialize-ChatqWorktree $Job
+        if ($wt.Error) {
+            $why = "could not make its worktree: $($wt.Error)"
+            if (Complete-ChatqJob $Job 'failed' ([pscustomobject]@{ kind = 'failed'; reason = $why }) 'worktree' -Existing) {
+                Write-ChatqWatchLog "#$($Job.seq) failed: $why"
+                [void](Send-ChatqAlert 'failed' "$($Job.title) $($script:ChatqDot) could not make its worktree" 2 -Job $Job)
+            }
+            return
+        }
+        Write-ChatqWatchLog "#$($Job.seq) worktree $(if ($wt.Made) { 'made' } else { 'reused' }): $($wt.Branch) at $($wt.Path)"
     }
     # Ultracode and a session-only level as the chat last had them
     # (Get-ChatqRunCarry). It can read megabytes of the transcript, and a
@@ -899,6 +978,7 @@ function Invoke-ChatqJob {
     $run = @{ HostPids = [int[]]@(); OldProcess = 'none'; Away = $null; Beside = $null; HandoverId = $null; TabClosed = $false }
     if ($judge) { $run.HostPids = [int[]]@($judge.HostPids | Where-Object { $_ }); $run.OldProcess = [string]$judge.OldProcess }
     $stale = $false
+    $handed = $false
     try {
         $cfg = Get-ChatqConfig
         $run.Away = [bool](Test-ChatqUserAway $cfg)
@@ -968,294 +1048,384 @@ function Invoke-ChatqJob {
         $permitRun = $null
         try { if ((Test-ChatqPermitReady $null $Job).Ok) { $permitRun = New-ChatqPermitRun $Job } }
         catch { Write-ChatqWatchLog "#$($Job.seq) permit: $($_.Exception.Message) - the run denies prompts as before" }
-        $beat = @{ At = Get-Date; Poll = Get-Date; Every = 30 }
-        # chatqrun -Stop (data/stop) ending the run: a cancel of yours, as
-        # chatqcancel's is - noted as it ends the run, since a stop written
-        # just after a run ended by itself stops nothing of it
-        $byStop = @{ Hit = $false }
-        $onTick = {
-            if (((Get-Date) - $beat.At).TotalSeconds -ge 60) { $beat.At = Get-Date; Save-ChatqWatchState $W }
-            # a request the bridge wrote goes to the phone first; while one is
-            # open the reply topic is polled every 5 s, not every 30 (or 10)
-            $asking = if ($permitRun) { Update-ChatqPermitRequests $Job $permitRun } else { $false }
-            $every = if ($asking) { 5 } else { $beat.Every }
-            # the phone mid-run, every 30 s and briefly: a "stop" for this very
-            # run lands as the cancel file checked just below, a new prompt waits
-            # in the queue for this run to end. Two messages a tick at most, and
-            # their answers one short try each: the run's output is not read
-            # while this goes on. Every 10 s for the 2 minutes after the phone
-            # asked for its board (Get-ChatqReplyPollSeconds).
-            if (((Get-Date) - $beat.Poll).TotalSeconds -ge $every) {
-                $beat.Poll = Get-Date
-                $null = Invoke-ChatqReplyPoll -TimeoutSec 5 -MinSeconds $every -MaxMessages 2 -Quick
-                $beat.Every = Get-ChatqReplyPollSeconds -InRun
-            }
-            # an answer from the phone to a chat's question: did it land (src/ask.ps1)
-            if ($script:ChatqAskSent.Count) { $null = Test-ChatqAskLanded -Quick }
-            if (Test-Path -LiteralPath $script:ChatqStopPath) { $byStop.Hit = $true }
-            (Test-Path -LiteralPath $cancel) -or $byStop.Hit
-        }
-        $onStart = {
-            param($st)
-            $m = if ($st.Mode) { $st.Mode } else { $Job.mode }
-            $what = if ($prompt -eq $script:ChatqContinueText) { if (Get-ChatField $Job 'auto') { 'auto-continue' } else { 'continue' } } else { (Get-ChatqPromptStats $prompt).First }
-            if ($what.Length -gt 80) { $what = $what.Substring(0, 80) + $script:ChatqEllipsis }
-            [void](Send-ChatqAlert 'started' "$($Job.title) $($script:ChatqDot) $m $($script:ChatqDot) $what$keepOut" 0 -Job $Job)
-        }
+
         # the transcript's length as the run goes in: what it writes after is
         # its own, read as it ends for what it took of the carry
         $runLen = $null
         if ($carry.Ultracode -or $carry.Effort) { try { $runLen = [int64][System.IO.FileInfo]::new([string]$Job.path).Length } catch { $runLen = $null } }
-        $out = Invoke-ChatqRun $Job $prompt $onTick $onStart -Files $files -Permit $permitRun -Carry $carry
-        $W.current = $null
-        $wasCancelled = (Test-Path -LiteralPath $cancel) -or $byStop.Hit
-        if (Test-Path -LiteralPath $cancel) { Remove-Item -LiteralPath $cancel -Force -EA SilentlyContinue }
-        Set-ChatqProp $Job 'runnerPid' $null
-        # the bridge's folder and open requests, however the run ended - a run
-        # that never started leaves them too (Close-ChatqPermitRun is safe twice)
-        if ($permitRun -and (Test-Path -LiteralPath $permitRun.Dir)) { $null = Close-ChatqPermitRun $Job $permitRun }
-        # The bridge never came up: that one prompt ended the run. Once more
-        # without it, as after a dropped connection - as "continue" when the
-        # prompt reached the chat - and this job never asks the phone again.
-        if ($permitRun -and -not $wasCancelled -and (Get-ChatField $out 'permitFailed')) {
-            Complete-ChatqPermitStartFailure $W $Job $out $prompt
-            return
-        }
-        if ($permitRun) { Clear-ChatqPermitFailure }
-        # A window that opened the chat while the run went on - a click in its
-        # side bar, a Show it or the chip just before this run began - loaded it
-        # part way through: as stale as one held from before, and treated so.
-        # Not someone's own claude -p into it since: registered interactive
-        # too (Claude Code 2.1.283), but stamped sdk-*, and no window.
-        if (-not $wasLive -and -not $wasCancelled -and $Job.provider -eq 'claude' -and -not $fresh -and $Job.sessionId) {
-            $late = @(Get-ChatqLiveSessions $Job.home -RegistryOnly | Where-Object {
-                    [string]$_.SessionId -eq [string]$Job.sessionId -and (-not $_.Kind -or $_.Kind -eq 'interactive') -and
-                    [string](Get-ChatField $_ 'Entrypoint') -cnotin $script:ChatSdkEntrypoints -and
-                    (Get-ChatqEntryStart $_) -ge $runStart })
-            if ($late) {
-                $wasLive = $true
-                $stale = $true
-                Write-ChatqWatchLog "#$($Job.seq) a window opened the chat during the run"
+        $launch = New-ChatqRunLaunch $Job $prompt $files $permitRun $carry
+        # What the started alert says of the prompt, read from the prompt as the
+        # run sends it - its attachment footer, Codex's image note on the end -
+        # not from $prompt: a prompt of blank lines takes its first line from
+        # the footer, as it did when this ran as Invoke-ChatqRun's caller's
+        # $onStart, which found Invoke-ChatqRun's $Prompt up the call stack.
+        $what = if ($sendsContinue) { if (Get-ChatField $Job 'auto') { 'auto-continue' } else { 'continue' } } else { (Get-ChatqPromptStats $launch.StdIn).First }
+        if ($what.Length -gt 80) { $what = $what.Substring(0, 80) + $script:ChatqEllipsis }
+        $plan = [pscustomobject]@{
+            Job = $Job; Seq = $Job.seq; Id = $Job.id; Title = $Job.title; Provider = $Job.provider; Lane = $lane
+            Launch = $launch; Permit = $permitRun; Cancel = $cancel
+            Started = [pscustomobject]@{ KeepOut = $keepOut; What = $what }
+            Ps = [pscustomobject]@{
+                SendsContinue = $sendsContinue; Fresh = $fresh; Act = [pscustomobject]@{ Action = $act.Action; Beside = $act.Beside }
+                WasLive = $wasLive; Stale = $stale; Run = $run; RunStart = $runStart; RunLen = $runLen; Prompt = $prompt; Carry = $carry
             }
         }
-        if ($stale) { Set-ChatqProp $out 'stale' $true }
-        # the new chat's transcript, if this run made it where the slug did not say
-        Update-ChatqNewChatPath $Job
-        # a phone-made chat's neutral title gives way to Claude's own, so the
-        # alert this run ends with names the chat as Claude does
-        $null = Update-ChatqHeldTitle $Job
-        # What the run was given is not what it took: Claude Code refuses
-        # neither Ultracode nor a level, it only goes without - a model that
-        # cannot do xhigh, workflows off, a level capped. Its own records say
-        # (Get-ChatqRunTook): the job keeps what they say, and its history
-        # entry as it ends says what differed (after the switch below).
-        $tookSay = ''
-        if ($null -ne $runLen -and -not $wasCancelled) {
-            $tookSay = Confirm-ChatqRunCarry $Job (Get-ChatqRunTook ([string]$Job.path) $runLen)
-            if ($tookSay) { Write-ChatqWatchLog "#$($Job.seq) $tookSay - the run's own records say so" }
-        }
-        $histAt = @($Job.history).Count
-        # The run stamped its records sdk-cli, which leaves a chat whose head
-        # names no entrypoint out of Claude Code's lists - and out of every tab.
-        # Listed again now, however the run ended (Repair-ChatListed).
-        if ($Job.provider -eq 'claude' -and $Job.path -and $Job.sessionId) {
-            $listed = Repair-ChatListed -Path $Job.path -SessionId $Job.sessionId -Live @(Get-ChatqLiveSessions $Job.home -RegistryOnly)
-            if ($listed -eq 'relisted') { Write-ChatqWatchLog "#$($Job.seq) listed again: Claude Code had left the chat out of its lists" }
-        }
-        # The window still holding this chat shows none of the run until it
-        # redraws. The extension in extension/ shows it fresh - Reload Webviews,
-        # or a tab of its own - in that window only: the windows that held the
-        # chat, else the job's folder, never this process's own. Not for a run
-        # that goes back in the queue: it is not finished yet.
-        # Judged here, as the run ends: the window shows it by itself only when
-        # nobody is at the PC to be typing in it and no other chat in the folder
-        # is working - otherwise it asks. "Working" reaches back quietMinutes
-        # here, not one: a chat written that recently is someone's, at this PC or
-        # driving it from the phone, which the idle clock never sees.
-        # The chat's old process is never ended here, away or not: a tab still
-        # showing the chat went dead under it. The window closes the tab first
-        # and then ends what is left (its Show it). After a handover the process
-        # is gone and the request names the windows it asked all the same, with
-        # the job - so only the window that closed its tab acts on it.
-        # A chatqrun -Stop, a cancel otherwise, still shows it: what the run
-        # wrote before it stopped is in the chat all the same.
-        $shown = $null
-        if ($wasLive -and ($byStop.Hit -or -not $wasCancelled) -and $out.kind -notin 'limited', 'overloaded') {
-            $cfg = Get-ChatqConfig
-            $recent = [int][Math]::Max(60, (Get-ChatqQuietMinutes $cfg) * 60)
-            $asked = if ($run.HandoverId) { [int[]]@($run.HostPids) } else { [int[]]@() }
-            $shown = @(Show-ChatFresh -Via run -SessionId $Job.sessionId -Cwd $Job.cwd -Title $Job.title `
-                    -ConfigDir $Job.home -Transcript $Job.path -Seconds $recent -Away (Test-ChatqUserAway $cfg) -Auto:([bool](Get-ChatField $Job 'auto')) `
-                    -HandoverPids $asked -JobId ([string]$Job.id))[-1]
-        }
-        # A new chat is on disk now, and the chat list of a window on its folder
-        # shows it only after a reload - the same offer, in words of its own. On
-        # the first run that finishes rather than the first run: one the limit
-        # cut goes back in the queue, and its continue is no longer fresh.
-        elseif ($Job.kind -eq 'new' -and -not ($Job.PSObject.Properties['newOffered'] -and $Job.newOffered) -and -not $wasCancelled -and
-            $out.kind -notin 'limited', 'overloaded', 'network', 'auth' -and $Job.path -and (Test-Path -LiteralPath $Job.path)) {
-            Write-ChatReloadRequest -Title $Job.title -Cwd $Job.cwd -Kind 'new'
-            Set-ChatqProp $Job 'newOffered' $true
-        }
+        $handed = $true
+        return $plan
+    }
+    finally { if (-not $handed) { Write-ChatqRunEnded $Job $run } }
+}
 
-        $dur = ''
-        $s0 = ConvertTo-ChatqDate $Job.startedAt
-        if ($s0) { $dur = Get-ChatAge $s0; if ($dur -eq 'now') { $dur = '<1m' } }
-        # what to do before typing in the chat, by what became of its old process
-        $reload = ''
-        if ($wasLive) {
-            $old = if ($shown) { [string]$shown.OldProcess } else { $null }
-            $reload = " $($script:ChatqDot) " + $(switch ($old) {
-                    { $_ -in 'ended', 'none' } { 'Show it in VS Code to see the run'; break }
-                    'live' { 'Show it in VS Code before typing in this chat'; break }
-                    'other' { 'it is open in a terminal too: type there, not in VS Code'; break }
-                    default { 'reload the VS Code window before typing in this chat' }
-                })
+function Send-ChatqRunStarted {
+    # The started alert, sent as the run's CLI says it is up (its init line):
+    # the chat, the mode the CLI reports - the job's own until it does - and
+    # what the prompt asks, cut at start (Plan.Started). The plan's job is the
+    # one start saved, its title as it stood.
+    param($Plan, [string]$Mode)
+    $m = if ($Mode) { $Mode } else { $Plan.Job.mode }
+    [void](Send-ChatqAlert 'started' "$($Plan.Job.title) $($script:ChatqDot) $m $($script:ChatqDot) $($Plan.Started.What)$($Plan.Started.KeepOut)" 0 -Job $Plan.Job)
+}
+
+function Invoke-ChatqJobProcess {
+    # The run's CLI, from its start to its end: the tick (the watcher's own
+    # beat, the phone's permission requests and replies, a cancel or a stop),
+    # the stream state read line by line, the started alert at its init line.
+    # Returns the stream state, the process's answer and whether data/stop
+    # ended it. Where the launch refused (Launch.Out) nothing runs. The
+    # scriptblocks below are not closures: what they read is found up the call
+    # stack when they run, so they read only $W, $Plan and the locals named
+    # here, which the AST test in tests/sections/watcher.ps1 pins.
+    param($W, $Plan)
+    $st = New-ChatqRunState
+    $launch = $Plan.Launch
+    if ($launch.Out) { return [pscustomobject]@{ St = $st; Proc = $null; ByStop = $false } }
+    $permitRun = $Plan.Permit
+    $cancel = $Plan.Cancel
+    # the permit's gate reads the run's stream state: tool ids of this run's own
+    if ($permitRun) { $permitRun.St = $st }
+    $beat = @{ At = Get-Date; Poll = Get-Date; Every = 30 }
+    # chatqrun -Stop (data/stop) ending the run: a cancel of yours, as
+    # chatqcancel's is - noted as it ends the run, since a stop written
+    # just after a run ended by itself stops nothing of it
+    $byStop = @{ Hit = $false }
+    $onTick = {
+        if (((Get-Date) - $beat.At).TotalSeconds -ge 60) { $beat.At = Get-Date; Save-ChatqWatchState $W }
+        # a request the bridge wrote goes to the phone first; while one is
+        # open the reply topic is polled every 5 s, not every 30 (or 10)
+        $asking = if ($permitRun) { Update-ChatqPermitRequests $Plan.Job $permitRun } else { $false }
+        $every = if ($asking) { 5 } else { $beat.Every }
+        # the phone mid-run, every 30 s and briefly: a "stop" for this very
+        # run lands as the cancel file checked just below, a new prompt waits
+        # in the queue for this run to end. Two messages a tick at most, and
+        # their answers one short try each: the run's output is not read
+        # while this goes on. Every 10 s for the 2 minutes after the phone
+        # asked for its board (Get-ChatqReplyPollSeconds).
+        if (((Get-Date) - $beat.Poll).TotalSeconds -ge $every) {
+            $beat.Poll = Get-Date
+            $null = Invoke-ChatqReplyPoll -TimeoutSec 5 -MinSeconds $every -MaxMessages 2 -Quick
+            $beat.Every = Get-ChatqReplyPollSeconds -InRun
         }
-        # A limit, a 529, a dropped connection, a login gone: all go back in the
-        # queue. A prompt that already reached the chat comes back as "continue",
-        # never as itself a second time.
-        if ($out.kind -in 'limited', 'overloaded', 'network', 'auth' -and -not $wasCancelled) {
-            $landed = Test-ChatqPromptLanded $Job.path $prompt $Job.startedAt $Job.provider
-            if ($landed -and $prompt -ne $script:ChatqContinueText) { Set-ChatqProp $Job 'retryAs' 'continue' }
-            # Only a limit or a 529 leaves a record in the chat saying it was cut
-            # off. After anything else "has the chat moved on?" would read that
-            # missing record as yes, and drop the continue without sending it.
-            if ($out.kind -in 'network', 'auth') { Set-ChatqProp $Job 'autoContinue' $false }
-            elseif ($landed -and $prompt -ne $script:ChatqContinueText) { Set-ChatqProp $Job 'autoContinue' $true }
-            Set-ChatqProp $Job 'result' $out
-            # The cap counts runs that broke before a single reply. A long task that
-            # gets through several limit windows moves on each time and never
-            # meets it; one that keeps dying on the spot is going nowhere.
-            $stuck = if ([int]$out.assistant -gt 0) { 0 } else { [int]$Job.noProgress + 1 }
-            Set-ChatqProp $Job 'noProgress' $stuck
-            $cap = Get-ChatqMaxRetries
-            if ($stuck -ge $cap) {
-                $why = "gave up: $stuck tries in a row got no reply ($($out.kind): $($out.reason))"
-                Complete-ChatqJob $Job 'failed' ([pscustomobject]@{ kind = 'failed'; reason = $why }) 'gave up'
-                # an auto-continue that failed the second time in a row: that is
-                # what the alert says, and it is not tried again
-                if (Step-ChatqAutoStreak $Job) { [void](Send-ChatqAlert 'failed' (Get-ChatqAutoStopText $Job) 2 -Job $Job) }
-                else { [void](Send-ChatqAlert 'failed' "$($Job.title) $($script:ChatqDot) $why" 2 -Job $Job) }
-                Write-ChatqWatchLog "#$($Job.seq) $why"
-                Save-ChatqWatchState $W
-                Write-ChatqBoard
-                return
-            }
+        # an answer from the phone to a chat's question: did it land (src/ask.ps1)
+        if ($script:ChatqAskSent.Count) { $null = Test-ChatqAskLanded -Quick }
+        if (Test-Path -LiteralPath $script:ChatqStopPath) { $byStop.Hit = $true }
+        (Test-Path -LiteralPath $cancel) -or $byStop.Hit
+    }
+    try {
+        $proc = Invoke-ChatqProcess -Exe $launch.Exe -ArgList $launch.Args -WorkDir $Plan.Job.cwd -StdIn $launch.StdIn -LogPath $launch.LogPath `
+            -SetEnv ([hashtable]$launch.SetEnv) -TimeoutSec $script:ChatqRunTimeoutSec -OnTick $onTick -OnLine {
+            param($l)
+            if ($Plan.Launch.Provider -eq 'codex') { Update-ChatqCodexState $st $l } else { Update-ChatqClaudeState $st $l }
+            if ($st.Init -and -not $st.Started) { $st.Started = $true; Send-ChatqRunStarted $Plan $st.Mode }
         }
-        elseif (-not $wasCancelled) { Set-ChatqProp $Job 'noProgress' 0 }
-        if ($out.kind -ne 'network') { Set-ChatqProp $Job 'netRetries' 0 }
-        switch ($out.kind) {
-            'network' {
-                if ($wasCancelled) { Complete-ChatqJob $Job 'failed' $out 'cancelled'; break }
-                $k = [int]$Job.netRetries + 1
-                Set-ChatqProp $Job 'netRetries' $k
-                if ($k -gt 3) {
-                    $out.reason = "$($out.reason) - gave up after 3 retries"
-                    Complete-ChatqJob $Job 'failed' $out 'network'
-                    [void](Send-ChatqAlert 'failed' "$($Job.title) $($script:ChatqDot) $($out.reason)" 2 -Job $Job)
-                    Write-ChatqWatchLog "#$($Job.seq) $($out.reason)"
-                    break
-                }
-                # kept in the job, not in this process: a restart must not reset it
-                $at = (Get-Date).AddMinutes(@(1, 2, 5)[$k - 1])
-                Set-ChatqProp $Job 'retryAt' $at.ToUniversalTime().ToString('o')
-                Set-ChatqJobState $Job 'queued' "network drop - retry $k/3 at $($at.ToString('HH:mm'))"
-                Write-ChatqWatchLog "#$($Job.seq) $($out.reason) - retry $k/3 at $($at.ToString('HH:mm'))"
-            }
-            'auth' {
-                if ($wasCancelled) { Complete-ChatqJob $Job 'failed' $out 'cancelled'; break }
-                Block-ChatqLogin $W $Job $out.reason $out.detail
-                Set-ChatqJobState $Job 'queued' 'waiting for the login to work again'
-            }
-            'overloaded' {
-                if ($wasCancelled) { Complete-ChatqJob $Job 'failed' $out 'cancelled'; break }
-                # Codex has no status page read: it is tried again after 1, 2,
-                # 5, 10, then every 15 minutes (Test-ChatqOutageOver)
-                $wait = if ($Job.provider -eq 'claude') { 'waiting for status.claude.com' } else { "waiting for $(Format-ChatqProvider $lane) to be back" }
-                Set-ChatqJobState $Job 'queued' "overloaded - $wait"
-                Enter-ChatqOutage $W $Job $out.reason
-            }
-            'limited' {
-                if ($wasCancelled) { Complete-ChatqJob $Job 'failed' $out 'cancelled'; break }
-                $until = ConvertTo-ChatqDate $out.resetsAt
-                if (-not $until -and $Job.provider -eq 'claude') { $lt = Get-ChatqLastTurn $Job.path; if ($lt.ResetsAt) { $until = $lt.ResetsAt } }
-                $W.lastAllowed[$lane] = $null
-                if (-not $until) { Update-ChatqBlock $W $Job -Force; if ($W.blocked[$lane]) { $until = $W.blocked[$lane].Until } }
-                if (-not $until -or $until -le (Get-Date)) { $until = (Get-Date).AddMinutes(15) }
-                $W.blocked[$lane] = [pscustomobject]@{ Until = $until; Type = $out.limitType; Source = 'run' }
-                $W.blocked[$lane] | Add-Member -NotePropertyName At -NotePropertyValue (Get-Date) -Force
-                foreach ($k in @($W.lastAllowed.Keys)) { if ($k -like "$lane|*") { $W.lastAllowed[$k] = $null } }
-                Set-ChatqJobState $Job 'queued' "limited mid-run, continues at $($until.ToString('HH:mm'))"
-                if ($landed) { [void](Send-ChatqAlert 'limited' "$($Job.title) $($script:ChatqDot) hit the limit mid-run, continues at $($until.ToString('HH:mm'))" 0 -Job $Job) }
-                Write-ChatqWatchLog "#$($Job.seq) limited until $($until.ToString('HH:mm'))"
-            }
-            'needs-input' {
-                Complete-ChatqJob $Job 'needs-input' $out $out.reason
-                $x = if ($out.excerpt) { " $($script:ChatqDot) `"$($out.excerpt)`"" } else { '' }
-                if (Get-ChatField $out 'note') { $x = " $($script:ChatqDot) $($out.note)$x" }
-                [void](Send-ChatqAlert 'needs input' "$($Job.title) $($script:ChatqDot) $($out.reason)$x$reload" 2 -Job $Job)
-                Write-ChatqWatchLog "#$($Job.seq) needs input: $($out.reason)"
-            }
-            'done' {
-                Complete-ChatqJob $Job 'done' $out 'finished'
-                $turns = if ($out.turns) { ", $($out.turns) turns" } else { '' }
-                $ask = if ($out.asks) { 'asks: ' } else { '' }
-                $x = if ($out.excerpt) { " $($script:ChatqDot) $ask`"$($out.excerpt)`"" } else { '' }
-                # what the phone said no to, and the run went on without
-                if (Get-ChatField $out 'youDenied') { $x = " $($script:ChatqDot) you denied $(@($out.youDenied) -join ', ')$x" }
-                # and what a hook of the user's own blocked
-                if (Get-ChatField $out 'hookDenied') { $x = " $($script:ChatqDot) a hook blocked $(@($out.hookDenied) -join ', ')$x" }
-                # what it still waited on as the run ended - the 4 h deadline or
-                # print mode's own ceiling - was cut
-                if (Get-ChatField $out 'note') { $x = " $($script:ChatqDot) $($out.note)$x" }
-                [void](Send-ChatqAlert 'done' "$($Job.title) $($script:ChatqDot) $dur$turns$x$reload" 1 -Job $Job)
-                Write-ChatqWatchLog "#$($Job.seq) done"
-            }
-            default {
-                if ($wasCancelled) { $out.reason = 'cancelled' }
-                Complete-ChatqJob $Job 'failed' $out $out.reason
-                if (-not $wasCancelled) { [void](Send-ChatqAlert 'failed' "$($Job.title) $($script:ChatqDot) $($out.reason)" 2 -Job $Job) }
-                Write-ChatqWatchLog "#$($Job.seq) failed: $($out.reason)"
-            }
-        }
-        # what the run took, on the entry its end wrote
-        if ($tookSay -and @($Job.history).Count -gt $histAt) {
-            $h = @($Job.history)[-1]
-            $h.why = "$($h.why) - $tookSay"
-            $null = Save-ChatqJob $Job -Existing
-        }
-        # an auto-continue that finished starts its chat's streak over; one that
-        # failed adds to it (a cancel is yours, and counts for nothing)
-        if (-not $wasCancelled -and (Get-ChatField $Job 'auto') -and $Job.state -in 'done', 'failed') {
-            if ((Step-ChatqAutoStreak $Job) -and $Job.state -eq 'failed') { [void](Send-ChatqAlert 'failed' (Get-ChatqAutoStopText $Job) 2 -Job $Job) }
-        }
-        Save-ChatqWatchState $W
-        Write-ChatqBoard
     }
     finally {
-        # Over, however it went - done, back in the queue, cancelled, put
-        # off at the handover, or thrown: the extension takes its tab back
-        # from here. After the chat was listed again (Repair-ChatListed), so
-        # a tab opened on this is never refused. A throw leaves the job
-        # running for the watch loop to fail it: said as failed already.
-        # Never a throw of its own from here, which would hide the run's.
-        # Its handover's id only when a window closed the tab: that is what
-        # holds the chat's next run the 30 s the window takes to put it back
-        # (Get-ChatShowHold) - a tab in use, or one not told apart, closed
-        # nothing, and nothing is put back. Away judged again for this write
-        # (Get-ChatqAwayAtEnd); the run's own record is left as it started.
-        try {
-            $end = Find-ChatqJob $Job.id -Exact
-            if (-not $end) { $end = $Job }
-            if ($end.state -eq 'running') { Set-ChatqProp $end 'state' 'failed' }
-            $endRun = $run.Clone()
-            $endRun.Away = Get-ChatqAwayAtEnd $run.Away
-            if (-not $run.TabClosed) { $endRun.HandoverId = $null }
-            $null = Write-ChatRunState $end 'ended' $endRun
-        }
-        catch { Write-ChatqWatchLog "#$($Job.seq) run-state: $($_.Exception.Message)" }
+        # read at the start only, and gone however the run ended - a start
+        # that threw included; one left by a watcher that died is written
+        # afresh by the job's next run
+        if ($launch.OwnSet) { Remove-Item -LiteralPath $launch.OwnSet -Force -EA SilentlyContinue }
     }
+    return [pscustomobject]@{ St = $st; Proc = $proc; ByStop = [bool]$byStop.Hit }
+}
+
+function Complete-ChatqJobRun {
+    # Invoke-ChatqJob's second half: the run's end read as an outcome
+    # (Get-ChatqRunOutcome, or the launch's refusal), then what that does to
+    # the job - its state, the retry policy, the alerts, the chat shown fresh,
+    # the board. Everything it reads of the start is the plan's (Plan.Ps).
+    param($W, $Plan, $Ran)
+    $Job = $Plan.Job
+    $lane = $Plan.Lane
+    $cancel = $Plan.Cancel
+    $permitRun = $Plan.Permit
+    $ps = $Plan.Ps
+    $sendsContinue = $ps.SendsContinue
+    $fresh = $ps.Fresh
+    $wasLive = $ps.WasLive
+    $stale = $ps.Stale
+    $run = $ps.Run
+    $runStart = $ps.RunStart
+    $runLen = $ps.RunLen
+    $prompt = $ps.Prompt
+    $byStop = $Ran.ByStop
+    $out = if ($Plan.Launch.Out) { $Plan.Launch.Out } else { Get-ChatqRunOutcome $Job $Plan.Launch $Ran.St $Ran.Proc $permitRun }
+    $W.current = $null
+    $wasCancelled = (Test-Path -LiteralPath $cancel) -or $byStop
+    if (Test-Path -LiteralPath $cancel) { Remove-Item -LiteralPath $cancel -Force -EA SilentlyContinue }
+    Set-ChatqProp $Job 'runnerPid' $null
+    # the bridge's folder and open requests, however the run ended - a run
+    # that never started leaves them too (Close-ChatqPermitRun is safe twice)
+    if ($permitRun -and (Test-Path -LiteralPath $permitRun.Dir)) { $null = Close-ChatqPermitRun $Job $permitRun }
+    # The bridge never came up: that one prompt ended the run. Once more
+    # without it, as after a dropped connection - as "continue" when the
+    # prompt reached the chat - and this job never asks the phone again.
+    if ($permitRun -and -not $wasCancelled -and (Get-ChatField $out 'permitFailed')) {
+        Complete-ChatqPermitStartFailure $W $Job $out $prompt
+        return
+    }
+    if ($permitRun) { Clear-ChatqPermitFailure }
+    # A window that opened the chat while the run went on - a click in its
+    # side bar, a Show it or the chip just before this run began - loaded it
+    # part way through: as stale as one held from before, and treated so.
+    # Not someone's own claude -p into it since: registered interactive
+    # too (Claude Code 2.1.283), but stamped sdk-*, and no window.
+    if (-not $wasLive -and -not $wasCancelled -and $Job.provider -eq 'claude' -and -not $fresh -and $Job.sessionId) {
+        $late = @(Get-ChatqLiveSessions $Job.home -RegistryOnly | Where-Object {
+                [string]$_.SessionId -eq [string]$Job.sessionId -and (-not $_.Kind -or $_.Kind -eq 'interactive') -and
+                [string](Get-ChatField $_ 'Entrypoint') -cnotin $script:ChatSdkEntrypoints -and
+                (Get-ChatqEntryStart $_) -ge $runStart })
+        if ($late) {
+            $wasLive = $true
+            $stale = $true
+            Write-ChatqWatchLog "#$($Job.seq) a window opened the chat during the run"
+        }
+    }
+    if ($stale) { Set-ChatqProp $out 'stale' $true }
+    # the new chat's transcript, if this run made it where the slug did not say
+    Update-ChatqNewChatPath $Job
+    # a phone-made chat's neutral title gives way to Claude's own, so the
+    # alert this run ends with names the chat as Claude does
+    $null = Update-ChatqHeldTitle $Job
+    # What the run was given is not what it took: Claude Code refuses
+    # neither Ultracode nor a level, it only goes without - a model that
+    # cannot do xhigh, workflows off, a level capped. Its own records say
+    # (Get-ChatqRunTook): the job keeps what they say, and its history
+    # entry as it ends says what differed (after the switch below).
+    $tookSay = ''
+    if ($null -ne $runLen -and -not $wasCancelled) {
+        $tookSay = Confirm-ChatqRunCarry $Job (Get-ChatqRunTook ([string]$Job.path) $runLen)
+        if ($tookSay) { Write-ChatqWatchLog "#$($Job.seq) $tookSay - the run's own records say so" }
+    }
+    $histAt = @($Job.history).Count
+    # The run stamped its records sdk-cli, which leaves a chat whose head
+    # names no entrypoint out of Claude Code's lists - and out of every tab.
+    # Listed again now, however the run ended (Repair-ChatListed).
+    if ($Job.provider -eq 'claude' -and $Job.path -and $Job.sessionId) {
+        $listed = Repair-ChatListed -Path $Job.path -SessionId $Job.sessionId -Live @(Get-ChatqLiveSessions $Job.home -RegistryOnly)
+        if ($listed -eq 'relisted') { Write-ChatqWatchLog "#$($Job.seq) listed again: Claude Code had left the chat out of its lists" }
+    }
+    # The window still holding this chat shows none of the run until it
+    # redraws. The extension in extension/ shows it fresh - Reload Webviews,
+    # or a tab of its own - in that window only: the windows that held the
+    # chat, else the job's folder, never this process's own. Not for a run
+    # that goes back in the queue: it is not finished yet.
+    # Judged here, as the run ends: the window shows it by itself only when
+    # nobody is at the PC to be typing in it and no other chat in the folder
+    # is working - otherwise it asks. "Working" reaches back quietMinutes
+    # here, not one: a chat written that recently is someone's, at this PC or
+    # driving it from the phone, which the idle clock never sees.
+    # The chat's old process is never ended here, away or not: a tab still
+    # showing the chat went dead under it. The window closes the tab first
+    # and then ends what is left (its Show it). After a handover the process
+    # is gone and the request names the windows it asked all the same, with
+    # the job - so only the window that closed its tab acts on it.
+    # A chatqrun -Stop, a cancel otherwise, still shows it: what the run
+    # wrote before it stopped is in the chat all the same.
+    $shown = $null
+    if ($wasLive -and ($byStop -or -not $wasCancelled) -and $out.kind -notin 'limited', 'overloaded') {
+        $cfg = Get-ChatqConfig
+        $recent = [int][Math]::Max(60, (Get-ChatqQuietMinutes $cfg) * 60)
+        $asked = if ($run.HandoverId) { [int[]]@($run.HostPids) } else { [int[]]@() }
+        $shown = @(Show-ChatFresh -Via run -SessionId $Job.sessionId -Cwd $Job.cwd -Title $Job.title `
+                -ConfigDir $Job.home -Transcript $Job.path -Seconds $recent -Away (Test-ChatqUserAway $cfg) -Auto:([bool](Get-ChatField $Job 'auto')) `
+                -HandoverPids $asked -JobId ([string]$Job.id))[-1]
+    }
+    # A new chat is on disk now, and the chat list of a window on its folder
+    # shows it only after a reload - the same offer, in words of its own. On
+    # the first run that finishes rather than the first run: one the limit
+    # cut goes back in the queue, and its continue is no longer fresh.
+    elseif ($Job.kind -eq 'new' -and -not ($Job.PSObject.Properties['newOffered'] -and $Job.newOffered) -and -not $wasCancelled -and
+        $out.kind -notin 'limited', 'overloaded', 'network', 'auth' -and $Job.path -and (Test-Path -LiteralPath $Job.path)) {
+        Write-ChatReloadRequest -Title $Job.title -Cwd $Job.cwd -Kind 'new'
+        Set-ChatqProp $Job 'newOffered' $true
+    }
+
+    $dur = ''
+    $s0 = ConvertTo-ChatqDate $Job.startedAt
+    if ($s0) { $dur = Get-ChatAge $s0; if ($dur -eq 'now') { $dur = '<1m' } }
+    # what to do before typing in the chat, by what became of its old process
+    $reload = ''
+    if ($wasLive) {
+        $old = if ($shown) { [string]$shown.OldProcess } else { $null }
+        $reload = " $($script:ChatqDot) " + $(switch ($old) {
+                { $_ -in 'ended', 'none' } { 'Show it in VS Code to see the run'; break }
+                'live' { 'Show it in VS Code before typing in this chat'; break }
+                'other' { 'it is open in a terminal too: type there, not in VS Code'; break }
+                default { 'reload the VS Code window before typing in this chat' }
+            })
+    }
+    # A limit, a 529, a dropped connection, a login gone: all go back in the
+    # queue. A prompt that already reached the chat comes back as "continue",
+    # never as itself a second time.
+    if ($out.kind -in 'limited', 'overloaded', 'network', 'auth' -and -not $wasCancelled) {
+        $landed = Test-ChatqPromptLanded $Job.path $prompt $Job.startedAt $Job.provider
+        if ($landed -and -not $sendsContinue) { Set-ChatqProp $Job 'retryAs' 'continue' }
+        # Only a limit or a 529 leaves a record in the chat saying it was cut
+        # off. After anything else "has the chat moved on?" would read that
+        # missing record as yes, and drop the continue without sending it.
+        if ($out.kind -in 'network', 'auth') { Set-ChatqProp $Job 'autoContinue' $false }
+        elseif ($landed -and -not $sendsContinue) { Set-ChatqProp $Job 'autoContinue' $true }
+        Set-ChatqProp $Job 'result' $out
+        # The cap counts runs that broke before a single reply. A long task that
+        # gets through several limit windows moves on each time and never
+        # meets it; one that keeps dying on the spot is going nowhere.
+        $stuck = if ([int]$out.assistant -gt 0) { 0 } else { [int]$Job.noProgress + 1 }
+        Set-ChatqProp $Job 'noProgress' $stuck
+        $cap = Get-ChatqMaxRetries
+        if ($stuck -ge $cap) {
+            $why = "gave up: $stuck tries in a row got no reply ($($out.kind): $($out.reason))"
+            Complete-ChatqJob $Job 'failed' ([pscustomobject]@{ kind = 'failed'; reason = $why }) 'gave up'
+            # an auto-continue that failed the second time in a row: that is
+            # what the alert says, and it is not tried again
+            if (Step-ChatqAutoStreak $Job) { [void](Send-ChatqAlert 'failed' (Get-ChatqAutoStopText $Job) 2 -Job $Job) }
+            else { [void](Send-ChatqAlert 'failed' "$($Job.title) $($script:ChatqDot) $why" 2 -Job $Job) }
+            Write-ChatqWatchLog "#$($Job.seq) $why"
+            Save-ChatqWatchState $W
+            Write-ChatqBoard
+            return
+        }
+    }
+    elseif (-not $wasCancelled) { Set-ChatqProp $Job 'noProgress' 0 }
+    if ($out.kind -ne 'network') { Set-ChatqProp $Job 'netRetries' 0 }
+    switch ($out.kind) {
+        'network' {
+            if ($wasCancelled) { Complete-ChatqJob $Job 'failed' $out 'cancelled'; break }
+            $k = [int]$Job.netRetries + 1
+            Set-ChatqProp $Job 'netRetries' $k
+            if ($k -gt 3) {
+                $out.reason = "$($out.reason) - gave up after 3 retries"
+                Complete-ChatqJob $Job 'failed' $out 'network'
+                [void](Send-ChatqAlert 'failed' "$($Job.title) $($script:ChatqDot) $($out.reason)" 2 -Job $Job)
+                Write-ChatqWatchLog "#$($Job.seq) $($out.reason)"
+                break
+            }
+            # kept in the job, not in this process: a restart must not reset it
+            $at = (Get-Date).AddMinutes(@(1, 2, 5)[$k - 1])
+            Set-ChatqProp $Job 'retryAt' $at.ToUniversalTime().ToString('o')
+            Set-ChatqJobState $Job 'queued' "network drop - retry $k/3 at $($at.ToString('HH:mm'))"
+            Write-ChatqWatchLog "#$($Job.seq) $($out.reason) - retry $k/3 at $($at.ToString('HH:mm'))"
+        }
+        'auth' {
+            if ($wasCancelled) { Complete-ChatqJob $Job 'failed' $out 'cancelled'; break }
+            Block-ChatqLogin $W $Job $out.reason $out.detail
+            Set-ChatqJobState $Job 'queued' 'waiting for the login to work again'
+        }
+        'overloaded' {
+            if ($wasCancelled) { Complete-ChatqJob $Job 'failed' $out 'cancelled'; break }
+            # Codex has no status page read: it is tried again after 1, 2,
+            # 5, 10, then every 15 minutes (Test-ChatqOutageOver)
+            $wait = if ($Job.provider -eq 'claude') { 'waiting for status.claude.com' } else { "waiting for $(Format-ChatqProvider $lane) to be back" }
+            Set-ChatqJobState $Job 'queued' "overloaded - $wait"
+            Enter-ChatqOutage $W $Job $out.reason
+        }
+        'limited' {
+            if ($wasCancelled) { Complete-ChatqJob $Job 'failed' $out 'cancelled'; break }
+            $until = ConvertTo-ChatqDate $out.resetsAt
+            if (-not $until -and $Job.provider -eq 'claude') { $lt = Get-ChatqLastTurn $Job.path; if ($lt.ResetsAt) { $until = $lt.ResetsAt } }
+            $W.lastAllowed[$lane] = $null
+            if (-not $until) { Update-ChatqBlock $W $Job -Force; if ($W.blocked[$lane]) { $until = $W.blocked[$lane].Until } }
+            if (-not $until -or $until -le (Get-Date)) { $until = (Get-Date).AddMinutes(15) }
+            $W.blocked[$lane] = [pscustomobject]@{ Until = $until; Type = $out.limitType; Source = 'run' }
+            $W.blocked[$lane] | Add-Member -NotePropertyName At -NotePropertyValue (Get-Date) -Force
+            foreach ($k in @($W.lastAllowed.Keys)) { if ($k -like "$lane|*") { $W.lastAllowed[$k] = $null } }
+            Set-ChatqJobState $Job 'queued' "limited mid-run, continues at $($until.ToString('HH:mm'))"
+            if ($landed) { [void](Send-ChatqAlert 'limited' "$($Job.title) $($script:ChatqDot) hit the limit mid-run, continues at $($until.ToString('HH:mm'))" 0 -Job $Job) }
+            Write-ChatqWatchLog "#$($Job.seq) limited until $($until.ToString('HH:mm'))"
+        }
+        'needs-input' {
+            Complete-ChatqJob $Job 'needs-input' $out $out.reason
+            $x = if ($out.excerpt) { " $($script:ChatqDot) `"$($out.excerpt)`"" } else { '' }
+            if (Get-ChatField $out 'note') { $x = " $($script:ChatqDot) $($out.note)$x" }
+            [void](Send-ChatqAlert 'needs input' "$($Job.title) $($script:ChatqDot) $($out.reason)$x$reload" 2 -Job $Job)
+            Write-ChatqWatchLog "#$($Job.seq) needs input: $($out.reason)"
+        }
+        'done' {
+            Complete-ChatqJob $Job 'done' $out 'finished'
+            $turns = if ($out.turns) { ", $($out.turns) turns" } else { '' }
+            $ask = if ($out.asks) { 'asks: ' } else { '' }
+            $x = if ($out.excerpt) { " $($script:ChatqDot) $ask`"$($out.excerpt)`"" } else { '' }
+            # what the phone said no to, and the run went on without
+            if (Get-ChatField $out 'youDenied') { $x = " $($script:ChatqDot) you denied $(@($out.youDenied) -join ', ')$x" }
+            # and what a hook of the user's own blocked
+            if (Get-ChatField $out 'hookDenied') { $x = " $($script:ChatqDot) a hook blocked $(@($out.hookDenied) -join ', ')$x" }
+            # what it still waited on as the run ended - the 4 h deadline or
+            # print mode's own ceiling - was cut
+            if (Get-ChatField $out 'note') { $x = " $($script:ChatqDot) $($out.note)$x" }
+            [void](Send-ChatqAlert 'done' "$($Job.title) $($script:ChatqDot) $dur$turns$x$reload" 1 -Job $Job)
+            Write-ChatqWatchLog "#$($Job.seq) done"
+        }
+        default {
+            if ($wasCancelled) { $out.reason = 'cancelled' }
+            Complete-ChatqJob $Job 'failed' $out $out.reason
+            if (-not $wasCancelled) { [void](Send-ChatqAlert 'failed' "$($Job.title) $($script:ChatqDot) $($out.reason)" 2 -Job $Job) }
+            Write-ChatqWatchLog "#$($Job.seq) failed: $($out.reason)"
+        }
+    }
+    # a job in a worktree of its own: what it left there, where the work is
+    $wtMade = Get-ChatField $Job 'worktree'
+    if ([string](Get-ChatField $wtMade 'branch') -and $Job.state -in 'done', 'failed', 'needs-input') {
+        $wtNow = Get-ChatqWorktreeStatus $wtMade
+        if (-not $wtNow.Error) { Write-ChatqJobLog "#$($Job.seq) its work: branch $($wtMade.branch) - $(Format-ChatqWorktreeWork $wtNow) $($script:ChatqDot) $($Job.title)" }
+    }
+    # what the run took, on the entry its end wrote
+    if ($tookSay -and @($Job.history).Count -gt $histAt) {
+        $h = @($Job.history)[-1]
+        $h.why = "$($h.why) - $tookSay"
+        $null = Save-ChatqJob $Job -Existing
+    }
+    # an auto-continue that finished starts its chat's streak over; one that
+    # failed adds to it (a cancel is yours, and counts for nothing)
+    if (-not $wasCancelled -and (Get-ChatField $Job 'auto') -and $Job.state -in 'done', 'failed') {
+        if ((Step-ChatqAutoStreak $Job) -and $Job.state -eq 'failed') { [void](Send-ChatqAlert 'failed' (Get-ChatqAutoStopText $Job) 2 -Job $Job) }
+    }
+    Save-ChatqWatchState $W
+    Write-ChatqBoard
+}
+
+function Write-ChatqRunEnded {
+    # Over, however it went - done, back in the queue, cancelled, put
+    # off at the handover, or thrown: the extension takes its tab back
+    # from here. After the chat was listed again (Repair-ChatListed), so
+    # a tab opened on this is never refused. A throw leaves the job
+    # running for the watch loop to fail it: said as failed already.
+    # Never a throw of its own from here, which would hide the run's.
+    # Its handover's id only when a window closed the tab: that is what
+    # holds the chat's next run the 30 s the window takes to put it back
+    # (Get-ChatShowHold) - a tab in use, or one not told apart, closed
+    # nothing, and nothing is put back. Away judged again for this write
+    # (Get-ChatqAwayAtEnd); the run's own record is left as it started.
+    # Invoke-ChatqJob's finally, and each place that ends a run's ownership
+    # call it: -Run is the record the run's start wrote.
+    param($Job, [hashtable]$Run)
+    try {
+        $end = Find-ChatqJob $Job.id -Exact
+        if (-not $end) { $end = $Job }
+        if ($end.state -eq 'running') { Set-ChatqProp $end 'state' 'failed' }
+        $endRun = $Run.Clone()
+        $endRun.Away = Get-ChatqAwayAtEnd $Run.Away
+        if (-not $Run.TabClosed) { $endRun.HandoverId = $null }
+        $null = Write-ChatRunState $end 'ended' $endRun
+    }
+    catch { Write-ChatqWatchLog "#$($Job.seq) run-state: $($_.Exception.Message)" }
 }
 
 function Get-ChatqAwayAtEnd {
@@ -1298,8 +1468,9 @@ function Test-ChatqJobFound {
 function Get-ChatqDueTime {
     # when the watcher may next pick this job: the latest of its lane's limit
     # (a minute after the reset), its lane's next overload check, its lane's
-    # usage reserve ($W.reserve, set once a pass; not for a job sent now),
-    # -At/-In, and a busy chat's deferral. $null means now.
+    # usage reserve ($W.reserve, set once a pass; not for a job sent now), its
+    # own wait for spare quota ($W.spare by job id, likewise; chatq
+    # -WhenSpare), -At/-In, and a busy chat's deferral. $null means now.
     param($W, $Job, [datetime]$Now)
     $lane = Get-ChatqLane $Job
     $times = @()
@@ -1309,6 +1480,8 @@ function Get-ChatqDueTime {
     if ($o -and $o.NextCheck -gt $Now) { $times += $o.NextCheck }
     $rv = if ($W.reserve -and -not (Get-ChatField $Job 'sendNow')) { $W.reserve[$lane] }
     if ($rv -and $rv.Until -gt $Now) { $times += $rv.Until }
+    $sp = if ($W.spare -and -not (Get-ChatField $Job 'sendNow')) { $W.spare[[string]$Job.id] }
+    if ($sp -and $sp.Until -gt $Now) { $times += $sp.Until }
     $nb = ConvertTo-ChatqDate $Job.notBefore
     if ($nb -and $nb -gt $Now) { $times += $nb }
     $du = ConvertTo-ChatqDate $Job.deferUntil
@@ -1326,9 +1499,92 @@ function Get-ChatqMaxRetries {
     return $n
 }
 
+function Get-ChatqRepingMinutes {
+    # config repingMinutes (chatnotify -Reping): 15 to 720, else 0 = off
+    param($Cfg)
+    $v = if ($Cfg -and $Cfg.PSObject.Properties['repingMinutes']) { $Cfg.repingMinutes } else { $null }
+    if ($null -ne $v -and [string]$v -match '^\d{1,3}$' -and [int]$v -ge 15 -and [int]$v -le 720) { return [int]$v }
+    return 0
+}
+
+function Invoke-ChatqReping {
+    <#
+    A second ping for a needs-input nobody answered: with chatnotify -Reping
+    <minutes> on, a job still parked on needs-input that long after it ended
+    sends its 'needs input' alert again - "still waiting on you" - and once
+    more that long after, then never again. Each is recorded on the job
+    (repingAt, UTC stamps; only those after endedAt count, so a job that
+    runs again and stops again starts afresh) before it goes, so a restart
+    or the other watcher never sends one twice. A job answered, skipped,
+    removed or run again is no longer needs-input and is left alone; one
+    whose chat was typed into since it stopped is answered at the PC. The
+    alert goes through the gates every alert does - presence, quiet hours -
+    and not past them: a reminder is no reason to wake the phone.
+    Called once a pass, so while a job runs (Invoke-ChatqPick blocks for
+    all of it) one that falls due waits for the job's end. Returns the time
+    the next one falls due, for the loop to wait for and to stay up for, or
+    $null when none is. -Now is the test seam's.
+    #>
+    param([datetime]$Now = (Get-ChatqNow))
+    $mins = Get-ChatqRepingMinutes (Get-ChatqConfig)
+    if (-not $mins) { return $null }
+    $next = $null
+    $jobs = @(Get-ChatqJobs)
+    foreach ($j in @($jobs | Where-Object { $_.state -eq 'needs-input' })) {
+        $end = ConvertTo-ChatqDate (Get-ChatField $j 'endedAt')
+        if (-not $end) { continue }
+        $sent = @(@(Get-ChatField $j 'repingAt') | ForEach-Object { ConvertTo-ChatqDate $_ } | Where-Object { $_ -and $_ -gt $end } | Sort-Object)
+        if ($sent.Count -ge 2) { continue }
+        $from = if ($sent.Count) { $sent[-1] } else { $end }
+        $due = $from.AddMinutes($mins)
+        # a reminder that fell due over 3 hours ago (past a long job's
+        # run) is a job left for days, or the setting just turned on: not
+        # worth a ping, and never a burst
+        if ($Now -gt $due.AddHours(3)) { continue }
+        # an answer from the phone queues a job on the same chat: it is
+        # answered, though it waits behind another job and the transcript
+        # has nothing yet
+        $sid = [string](Get-ChatField $j 'sessionId')
+        if ($sid -and @($jobs | Where-Object { $_.state -in 'queued', 'running' -and [string](Get-ChatField $_ 'sessionId') -eq $sid -and (ConvertTo-ChatqDate (Get-ChatField $_ 'createdAt')) -gt $end }).Count) { continue }
+        if ($due -gt $Now) {
+            if (-not $next -or $due -lt $next) { $next = $due }
+            continue
+        }
+        # typed into at the PC since it stopped: answered, whatever the job says
+        $typed = $null
+        $jp = [string](Get-ChatField $j 'path')
+        if ($jp -and [string](Get-ChatField $j 'provider') -eq 'claude') {
+            try {
+                $fi = [System.IO.FileInfo]::new($jp)
+                if ($fi.Exists -and $fi.LastWriteTime -gt $end) { $typed = Get-ChatTypedAt (Find-ChatTailRecords $fi.FullName) }
+            }
+            catch {}
+        }
+        if (Test-ChatqJobAnswered $j $typed) { continue }
+        # looked up again right before it is recorded: a reply may have moved it
+        $job = Find-ChatqJob ([string]$j.id) -Exact
+        if (-not $job -or $job.state -ne 'needs-input' -or [string](Get-ChatField $job 'endedAt') -ne [string](Get-ChatField $j 'endedAt')) { continue }
+        $stamps = @(@($sent | ForEach-Object { $_.ToUniversalTime().ToString('o') }) + $Now.ToUniversalTime().ToString('o'))
+        Set-ChatqProp $job 'repingAt' $stamps
+        if (-not (Save-ChatqJob $job -Existing)) { continue }
+        $d = $script:ChatqDot
+        $why = [string](Get-ChatField (Get-ChatField $job 'result') 'reason')
+        $text = "$($job.title) $d still waiting on you$(if ($why) { " $d $why" })$(if ($stamps.Count -ge 2) { " $d last reminder" })"
+        [void](Send-ChatqAlert 'needs input' $text 2 -Job $job)
+        Write-ChatqWatchLog "#$($job.seq) still needs input: reminder $($stamps.Count) of 2"
+        if ($stamps.Count -lt 2) {
+            $again = $Now.AddMinutes($mins)
+            if (-not $next -or $again -lt $next) { $next = $again }
+        }
+    }
+    return $next
+}
+
 function Invoke-ChatqPick {
     # the job the watch loop picked: allowed, then run. The loop sets
-    # ChatqAlertJob around it and saves the state and the board after.
+    # ChatqAlertJob around it and saves the state and the board after. The
+    # PowerShell watcher's alone: chatqd runs its jobs itself and has no step
+    # for this.
     param($W, $Job)
     try {
         if (Confirm-ChatqAllowed $W $Job) { Invoke-ChatqJob $W $Job }
@@ -1431,6 +1687,9 @@ function Invoke-ChatqWatchLoop {
             # quiet hours over with alerts held: the summary, once a pass at
             # most - nothing but a look for a file when there is none
             if (Test-ChatqHeldWaiting) { $null = Send-ChatqHeldSummary }
+            # a needs-input nobody answered, pinged again (chatnotify -Reping);
+            # when the next is due, or none, never a reason to stop the pass
+            $repingAt = try { Invoke-ChatqReping } catch { $null }
             # Phone replies: while an alert that can be answered is out, look
             # at the reply topic - at most every 15 s, however often this
             # loop comes round. What a reply queues is picked up below.
@@ -1490,6 +1749,14 @@ function Invoke-ChatqWatchLoop {
                 # the same for an alert sent meanwhile by a shell, which saw
                 # this watcher alive and so started none of its own
                 if (Test-ChatqReplyOpen) { continue }
+                # a reminder still to send keeps the watcher up for it: the
+                # same idle wait as queued jobs' (15 minutes at most)
+                if ($repingAt) {
+                    $wr = $repingAt
+                    if ($wr -gt (Get-Date).AddMinutes(15)) { $wr = (Get-Date).AddMinutes(15) }
+                    Wait-ChatqUntil $wr
+                    continue
+                }
                 Write-ChatqWatchLog 'queue empty'
                 $emptied = $true
                 break
@@ -1505,6 +1772,8 @@ function Invoke-ChatqWatchLoop {
             # the usage reserve's hold on each lane (Get-ChatqDueTime); a
             # figure that cannot be read holds nothing, never the watcher
             $W.reserve = try { Get-ChatqReserveHolds $queued $now } catch { @{} }
+            # and each job for spare quota's own wait (chatq -WhenSpare)
+            $W.spare = Get-ChatqSpareHolds $queued $now
             foreach ($j in $queued) {
                 # A job its own id does not find is passed over, as a job
                 # file that does not read is: left queued and unwritten - a
@@ -1520,6 +1789,11 @@ function Invoke-ChatqWatchLoop {
                 $due = Get-ChatqDueTime $W $j $now
                 if ($due) {
                     if ($due -lt $nextAt) { $nextAt = $due }
+                    # a job for spare quota with no figure or no open window
+                    # only looks again: it wakes the loop, and holds the
+                    # machine awake for nothing (Get-ChatqSpareHold's Soft)
+                    $sp = $W.spare[[string]$j.id]
+                    if ($sp -and $sp.Soft -and $due -eq $sp.Until) { continue }
                     if (-not $dueAt -or $due -lt $dueAt) { $dueAt = $due }
                     # its -At/-In is the latest of its times: no limit or
                     # deferral holds it past that (Get-ChatqDueTime)
@@ -1559,6 +1833,7 @@ function Invoke-ChatqWatchLoop {
                 $boardAt = Get-Date
             }
             $wakeAt = $nextAt
+            if ($repingAt -and $repingAt -lt $wakeAt) { $wakeAt = $repingAt }
             if ($replyOpen -and $wakeAt -gt (Get-Date).AddSeconds($pollEvery)) { $wakeAt = (Get-Date).AddSeconds($pollEvery) }
             Wait-ChatqUntil $wakeAt
         }
@@ -1639,8 +1914,11 @@ function Get-ChatqWatcherLaunch {
         $cj = [ordered]@{ name = $ci.Name; timeSep = $ci.DateTimeFormat.TimeSeparator; groupSep = $ci.NumberFormat.NumberGroupSeparator
             groupSizes = @($ci.NumberFormat.NumberGroupSizes) } | ConvertTo-Json -Compress
         $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($cj)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
-        $argv = @('watch', '--root', $script:ChatRoot, '--script', $Path, '--ps', (Get-Process -Id $PID).Path, '--culture', $b64)
-        return [pscustomobject]@{ Exe = $Native; Args = $argv; Command = $null; Engine = 'native' }
+        # this launch's id: the record it writes before the start, and the
+        # ack by which the child deletes it (launch.rs write_pending_id)
+        $id = [guid]::NewGuid().ToString()
+        $argv = @('watch', '--root', $script:ChatRoot, '--script', $Path, '--ps', (Get-Process -Id $PID).Path, '--culture', $b64, '--launch-id', $id)
+        return [pscustomobject]@{ Exe = $Native; Args = $argv; Command = $null; Engine = 'native'; Id = $id }
     }
     $q = { param($s) "'" + [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent([string]$s) + "'" }
     $pre = '$env:CHATQ_WATCHER=''1''; '
@@ -1824,18 +2102,44 @@ function Get-ChatqNativeFuse {
     return [pscustomobject]@{ Strikes = @(); Alerted = $false }
 }
 
+$script:ChatqNativeLockHeld = $false
+function Invoke-ChatqNativeLocked {
+    # Runs the block with data/native/launch.lock held, as launch.rs's
+    # launch_lock holds it: pending.json and fuse.json are read, changed and
+    # written under it, by this launcher, chatqd and the overlay alike. A lock
+    # not got in 3 s is not held and the block runs, as every lock here does.
+    # Not re-entrant on the file, so a block already inside one just runs.
+    param([scriptblock]$Do)
+    if ($script:ChatqNativeLockHeld) { return (& $Do) }
+    $lk = $null
+    try {
+        New-ChatqDir (Join-Path $script:ChatqData 'native')
+        $lk = Open-ChatqLock (Get-ChatqNativeFile 'launch.lock')
+    }
+    catch {}
+    $script:ChatqNativeLockHeld = $true
+    try { return (& $Do) }
+    finally {
+        $script:ChatqNativeLockHeld = $false
+        if ($lk) { $lk.Dispose() }
+    }
+}
+
 function Save-ChatqNativeFuse {
     param($Strikes, [bool]$Alerted, [string]$Version = $script:ChatVersion)
     foreach ($s in @($Strikes)) { if ($s.PSObject.Properties['at']) { $s.at = ConvertTo-ChatqNativeStamp $s.at } }
-    Save-ChatqJson (Get-ChatqNativeFile 'fuse.json') ([ordered]@{ version = $Version; strikes = @($Strikes); alerted = $Alerted })
+    Invoke-ChatqNativeLocked { Save-ChatqJson (Get-ChatqNativeFile 'fuse.json') ([ordered]@{ version = $Version; strikes = @($Strikes); alerted = $Alerted }) }
 }
 
 function Add-ChatqNativeStrike {
     # one strike against this version, kept with the ones before it, and
-    # said in chatqd.log beside chatqd's own lines
+    # said in chatqd.log beside chatqd's own lines. Read, changed and written
+    # under launch.lock, so two strikes do not overwrite each other
     param([string]$Why, $ProcessId, [string]$Text, [string]$Version = $script:ChatVersion)
-    $f = Get-ChatqNativeFuse $Version
-    try { Save-ChatqNativeFuse (@($f.Strikes) + @([pscustomobject]@{ at = Get-ChatqStamp; why = $Why; pid = $ProcessId })) $f.Alerted $Version } catch {}
+    Invoke-ChatqNativeLocked {
+        $f = Get-ChatqNativeFuse $Version
+        try { Save-ChatqNativeFuse (@($f.Strikes) + @([pscustomobject]@{ at = Get-ChatqStamp; why = $Why; pid = $ProcessId })) $f.Alerted $Version } catch {}
+    }
     try { Add-ChatqLogLine 'chatqd.log' "fuse strike: $Text" } catch {}
 }
 
@@ -1847,17 +2151,21 @@ function Test-ChatqNativeFuseBlown {
     return (@((Get-ChatqNativeFuse $Version).Strikes | Where-Object { $d = ConvertTo-ChatqDate $_.at; $d -and $d -gt $day }).Count -ge 3)
 }
 
-# Deferred: DEFERRED.md "Two launches of a native watcher at once"
 function Send-ChatqNativeFuseAlert {
     # Once a fuse is blown, and only from PowerShell: chatqd has no alert of
     # its own yet, so a fuse it blows is said by the next launch from here.
     # Marked before it goes, as a push can take seconds and a launch
-    # meanwhile must not say it again.
+    # meanwhile must not say it again: the caller that sets alerted under
+    # launch.lock is the one that sends it.
     param([string]$Version = $script:ChatVersion)
-    if (-not (Test-ChatqNativeFuseBlown $Version)) { return }
-    $f = Get-ChatqNativeFuse $Version
-    if ($f.Alerted) { return }
-    try { Save-ChatqNativeFuse $f.Strikes $true $Version } catch { return }
+    $mine = Invoke-ChatqNativeLocked {
+        if (-not (Test-ChatqNativeFuseBlown $Version)) { return $false }
+        $f = Get-ChatqNativeFuse $Version
+        if ($f.Alerted) { return $false }
+        try { $null = Save-ChatqNativeFuse $f.Strikes $true $Version } catch { return $false }
+        return $true
+    }
+    if ($mine -ne $true) { return }
     try { Add-ChatqLogLine 'chatqd.log' "the native watcher failed 3 times for $Version - the PowerShell watcher runs instead" } catch {}
     try { [void](Send-ChatqAlert 'failed' 'the native watcher failed 3 times - the PowerShell watcher runs instead' -NoReply) } catch {}
 }
@@ -1874,36 +2182,39 @@ function Find-ChatqNativeStrikes {
               clean exit deletes. Once per pid; a kill by hand counts too.
     #>
     param([string]$Version = $script:ChatVersion)
-    $found = @()
-    $pp = Get-ChatqNativeFile 'pending.json'
-    $p = Read-ChatqJson $pp
-    if ($p) {
-        $n = Get-ChatqNativeInt $p.pid
-        $at = ConvertTo-ChatqDate $p.at
-        $old = -not $at -or ((Get-Date) - $at).TotalMilliseconds -gt 15000
-        if ($old -and -not ($null -ne $n -and (Test-ChatqNativeAlive $n -Chatqd))) {
-            if ([string]$p.version -ceq $Version) {
-                $t = "a launch was never acked (pid $([long]$n))"
-                Add-ChatqNativeStrike 'no ack' $n $t $Version
+    # under launch.lock, so a launcher between its two writes is not looked
+    # at half-way and a strike is not written over
+    return (Invoke-ChatqNativeLocked {
+        $found = @()
+        $pp = Get-ChatqNativeFile 'pending.json'
+        $p = Read-ChatqJson $pp
+        if ($p) {
+            $n = Get-ChatqNativeInt $p.pid
+            $at = ConvertTo-ChatqDate $p.at
+            $old = -not $at -or ((Get-Date) - $at).TotalMilliseconds -gt 15000
+            if ($old -and -not ($null -ne $n -and (Test-ChatqNativeAlive $n -Chatqd))) {
+                if ([string]$p.version -ceq $Version) {
+                    $t = "a launch was never acked (pid $([long]$n))"
+                    Add-ChatqNativeStrike 'no ack' $n $t $Version
+                    $found += $t
+                }
+                Remove-Item -LiteralPath $pp -Force -EA SilentlyContinue
+            }
+        }
+        $l = Read-ChatqJson (Get-ChatqNativeFile 'last.json')
+        $n = if ($l) { Get-ChatqNativeInt $l.pid } else { $null }
+        if ($null -ne $n -and $l.engine -eq 'native' -and $l.state -eq 'holding' -and [string]$l.version -ceq $Version -and
+            -not (Test-ChatqNativeAlive $n) -and -not (Test-ChatqLockHeld $script:ChatqLockPath) -and (Test-Path -LiteralPath $script:ChatqPidPath)) {
+            if (-not @((Get-ChatqNativeFuse $Version).Strikes | Where-Object { $_.why -eq 'crash' -and (Get-ChatqNativeInt $_.pid) -eq $n })) {
+                $t = "the native watcher $n died holding the lock"
+                Add-ChatqNativeStrike 'crash' $n $t $Version
                 $found += $t
             }
-            Remove-Item -LiteralPath $pp -Force -EA SilentlyContinue
         }
-    }
-    $l = Read-ChatqJson (Get-ChatqNativeFile 'last.json')
-    $n = if ($l) { Get-ChatqNativeInt $l.pid } else { $null }
-    if ($null -ne $n -and $l.engine -eq 'native' -and $l.state -eq 'holding' -and [string]$l.version -ceq $Version -and
-        -not (Test-ChatqNativeAlive $n) -and -not (Test-ChatqLockHeld $script:ChatqLockPath) -and (Test-Path -LiteralPath $script:ChatqPidPath)) {
-        if (-not @((Get-ChatqNativeFuse $Version).Strikes | Where-Object { $_.why -eq 'crash' -and (Get-ChatqNativeInt $_.pid) -eq $n })) {
-            $t = "the native watcher $n died holding the lock"
-            Add-ChatqNativeStrike 'crash' $n $t $Version
-            $found += $t
-        }
-    }
-    return $found
+        return $found
+    })
 }
 
-# Deferred: DEFERRED.md "A CHATQ_CHATQD in 8.3 short names"
 function Get-ChatqNativeIdentity {
     # a binary as preflight knows it: its full path as FullName gives it -
     # absolute, / and .. resolved, as launch.rs's Identity.of does -
@@ -1993,6 +2304,91 @@ function Invoke-ChatqNativePreflight {
     finally { $p.Dispose() }
 }
 
+function Select-ChatqNativeBinary {
+    <#
+    The binary choice the watcher's decision and the hooks' decision share
+    (launch.rs choose): @{ Exe; Why; Struck }. The stable copy when it says
+    $Ver - asked as a plain look, so one of another version, or one that does
+    not answer, is no strike - else bin/<version>/ (Get-ChatqNativePath),
+    whose failed preflight records a strike (Struck says so) unless
+    -NoStrike: the hooks' call, which a preflight must never be able to
+    count toward the watcher's fuse (docs/m8-spec.md 6.2). CHATQ_CHATQD,
+    when set, is the binary and the stable copy is not looked at.
+    #>
+    param([string]$Ver, [switch]$NoStrike)
+    Set-StrictMode -Off
+    $why = $null
+    $struck = $false
+    $id = $null
+    $not = ''
+    $bin = Get-ChatqNativePath $Ver
+    $cur = if (-not $env:CHATQ_CHATQD) { Get-ChatqNativeStablePath } else { $null }
+    $cid = if (Test-ChatqNativeRunnable $cur) { Get-ChatqNativeIdentity $cur } else { $null }
+    if ($cid) {
+        if (Test-ChatqNativeVerified $cid $Ver) { $id = $cid }
+        elseif (Test-ChatqNativeMissed $cid $Ver) { $not = " (the one at $cur is not $Ver)" }
+        else {
+            $said = Invoke-ChatqNativePreflight $cid.path $Ver
+            if ($said) { try { Add-ChatqNativeMissed $cid $Ver } catch {}; $not = " (the one at $cur is not ${Ver}: $said)" }
+            else { try { Add-ChatqNativeVerified $cid $Ver } catch {}; $id = $cid }
+        }
+    }
+    if (-not $id) {
+        if (-not (Test-ChatqNativeRunnable $bin)) { $why = "no runnable chatqd at $bin$not" }
+        else {
+            $id = Get-ChatqNativeIdentity $bin
+            if (-not $id) { $why = "cannot read $bin" }
+            elseif (-not (Test-ChatqNativeVerified $id $Ver)) {
+                $no = Invoke-ChatqNativePreflight $id.path $Ver
+                if ($no) {
+                    $why = "preflight failed: $no"
+                    if (-not $NoStrike) { Add-ChatqNativeStrike 'preflight' $null $why $Ver; $struck = $true }
+                }
+                else { try { Add-ChatqNativeVerified $id $Ver } catch {} }
+            }
+        }
+    }
+    return [pscustomobject]@{ Exe = $(if ($why) { $null } else { $id.path }); Why = $why; Struck = $struck }
+}
+
+function Get-ChatqHookEngine {
+    <#
+    Which engine the two hooks run on (docs/m8-spec.md 6.2), the question
+    hook the plugin's command names and the permit bridge mcp.json names:
+    @{ Engine; Exe; Why }, Engine native only when all of these hold, else ps:
+      - CHATQ_ENGINE_HOOKS, or else config's hooks, is not ps (each says
+        native or ps; anything else is ignored; neither is native);
+      - a Windows PC, where both hooks exist;
+      - a binary the watcher's choice picks (Select-ChatqNativeBinary), for
+        this process's ChatVersion, the plugin's own: the stable copy, else
+        bin/<ChatVersion>/, preflighted once per build and version.
+    No strike is looked for or recorded and no fuse is read: a hook's call
+    never counts toward the watcher's, and a failed preflight turns the next
+    Sync back to PowerShell. launch.rs hooks_native is the same table
+    (native/vectors/launch.json's hooks set). With no bin/ folder and no
+    CHATQ_CHATQD - every user until a release carries chatqd - nothing is
+    read but that folder.
+    #>
+    param($Cfg)
+    Set-StrictMode -Off
+    $word = { param($s) $s = ([string]$s).Trim(); if ($s -eq 'native') { $true } elseif ($s -eq 'ps') { $false } else { $null } }
+    $none = { param($why) [pscustomobject]@{ Engine = 'ps'; Exe = $null; Why = $why } }
+    if (-not $script:ChatqIsWindows -or -not $script:ChatqNativeTarget) { return (& $none 'no native hooks for this system') }
+    $want = & $word $env:CHATQ_ENGINE_HOOKS
+    if ($null -ne $want -and -not $want) { return (& $none "the hooks' engine is set to ps") }
+    if (-not ($env:CHATQ_CHATQD -or ($script:ChatRoot -and (Test-Path -LiteralPath (Join-Path $script:ChatRoot 'bin') -PathType Container)))) {
+        return (& $none 'no chatqd: no bin folder and no CHATQ_CHATQD')
+    }
+    if ($null -eq $want) {
+        if (-not $Cfg) { $Cfg = Get-ChatqConfig }
+        $want = & $word (Get-ChatField $Cfg 'hooks')
+        if ($null -ne $want -and -not $want) { return (& $none "the hooks' engine is set to ps") }
+    }
+    $pick = Select-ChatqNativeBinary $script:ChatVersion -NoStrike
+    if ($pick.Exe) { return [pscustomobject]@{ Engine = 'native'; Exe = $pick.Exe; Why = $null } }
+    return (& $none $pick.Why)
+}
+
 function Get-ChatqWatcherEngine {
     <#
     Which watcher a launch of the loader at $Path starts (native/SPEC.md
@@ -2041,35 +2437,10 @@ function Get-ChatqWatcherEngine {
     elseif ($struck) { $why = 'a strike was just recorded' }
     elseif (Test-ChatqNativeFuseBlown $ver) { $why = "the native watcher failed 3 times for $ver" }
     else {
-        $id = $null
-        $not = ''
-        $cid = if ($curRuns) { Get-ChatqNativeIdentity $cur } else { $null }
-        if ($cid) {
-            if (Test-ChatqNativeVerified $cid $ver) { $id = $cid }
-            elseif (Test-ChatqNativeMissed $cid $ver) { $not = " (the one at $cur is not $ver)" }
-            else {
-                $said = Invoke-ChatqNativePreflight $cid.path $ver
-                if ($said) { try { Add-ChatqNativeMissed $cid $ver } catch {}; $not = " (the one at $cur is not ${ver}: $said)" }
-                else { try { Add-ChatqNativeVerified $cid $ver } catch {}; $id = $cid }
-            }
-        }
-        if (-not $id) {
-            if (-not (Test-ChatqNativeRunnable $bin)) { $why = "no runnable chatqd at $bin$not" }
-            else {
-                $id = Get-ChatqNativeIdentity $bin
-                if (-not $id) { $why = "cannot read $bin" }
-                elseif (-not (Test-ChatqNativeVerified $id $ver)) {
-                    $no = Invoke-ChatqNativePreflight $id.path $ver
-                    if ($no) {
-                        $why = "preflight failed: $no"
-                        Add-ChatqNativeStrike 'preflight' $null $why $ver
-                        $seen = $true
-                    }
-                    else { try { Add-ChatqNativeVerified $id $ver } catch {} }
-                }
-            }
-        }
-        if (-not $why) { $exe = $id.path }
+        $pick = Select-ChatqNativeBinary $ver
+        $why = $pick.Why
+        $exe = $pick.Exe
+        if ($pick.Struck) { $seen = $true }
     }
     # the alert says the fuse keeps a binary from running: with none to run,
     # a developer's build since deleted, there is nothing for it to say
@@ -2082,17 +2453,21 @@ function Start-ChatqNativeProcess {
     The native launch (native/SPEC.md 4.1): what the start said, or $null
     when chatqd would not start - a strike, and the caller's launch is the
     PowerShell watcher's. In your home folder, for Start-ChatqWatcherProcess's
-    reasons. Every launch leaves pending.json, which the child deletes as its
-    ack once it holds the lock or finds it busy; still there 15 s on with no
-    chatqd at its pid, it is a strike (Find-ChatqNativeStrikes). $Version is
-    the decision's, which records and strikes are kept under.
+    reasons. Every launch leaves pending.json, written with the launch's id
+    before the start and given its pid after, which the child deletes as its
+    ack (--launch-id) once it holds the lock or finds it busy; still there
+    15 s on with no chatqd at its pid, or with no pid, it is a strike
+    (Find-ChatqNativeStrikes). $Version is the decision's, which records and
+    strikes are kept under.
     #>
     param($Launch, [string]$Version = $script:ChatVersion)
     Set-StrictMode -Off
     $p = $null
+    $id = [string]$Launch.Id
     try {
         # tests: no real process, and a seam that throws is a start that failed
         if ($script:ChatqSpawn) { return [bool](& $script:ChatqSpawn $Launch) }
+        Write-ChatqNativePending $id $Version
         $wd = [WildcardPattern]::Escape($HOME)
         # one line, quoted here: Start-Process joins a list with spaces and
         # quotes nothing, and the tool's folder may have a space in it
@@ -2108,39 +2483,65 @@ function Start-ChatqNativeProcess {
         }
     }
     catch {
+        # a start that failed is no launch waiting for an ack: its own
+        # record goes, or this one failure would be a second strike later
+        Remove-ChatqNativePending $id
         Add-ChatqNativeStrike 'start failed' $null "chatqd did not start: $($_.Exception.Message)" $Version
         Send-ChatqNativeFuseAlert $Version
         return $null
     }
-    if ($p) { Write-ChatqNativePending $p $Version }
+    if ($p) { Add-ChatqNativePendingPid $id $p.Id }
     return $true
 }
 
-# Deferred: DEFERRED.md "Two launches of a native watcher at once"
 function Write-ChatqNativePending {
-    # pending.json, for a child already running: Start-Process gives the pid
-    # only then, so the child may have acked first - it holds or held the
-    # lock (last.json names it), or has exited 0, as every ack does - and its
-    # record would wait for nobody, a false strike 15 s on. One that exited
-    # otherwise keeps it, for the strike it is.
-    param($Process, [string]$Version = $script:ChatVersion)
+    # pending.json, before the child exists: {id, version, at}, under
+    # launch.lock (launch.rs write_pending_id). The child acks by deleting it
+    # under the same id, so a child that finds the lock busy and acks before
+    # Start-Process has given this launcher a pid deletes a record that is
+    # there, and no false strike follows.
+    param([string]$Id, [string]$Version = $script:ChatVersion)
     try {
-        # held now: a child gone by the look below has no exit code to ask
-        $null = $Process.Handle
-        Save-ChatqJson (Get-ChatqNativeFile 'pending.json') ([ordered]@{ pid = $Process.Id; version = $Version; at = Get-ChatqStamp })
-        $l = Read-ChatqJson (Get-ChatqNativeFile 'last.json')
-        if (($l -and (Get-ChatqNativeInt $l.pid) -eq $Process.Id) -or ($Process.HasExited -and $Process.ExitCode -eq 0)) { Remove-ChatqNativePending $Process.Id }
+        Invoke-ChatqNativeLocked { Save-ChatqJson (Get-ChatqNativeFile 'pending.json') ([ordered]@{ id = $Id; version = $Version; at = Get-ChatqStamp }) }
+    }
+    catch {}
+}
+
+function Add-ChatqNativePendingPid {
+    # the launcher's second write: the pid added to the record, only if it is
+    # still there with this id (launch.rs add_pending_pid). A child that acked
+    # first has deleted it, and nothing is written
+    param([string]$Id, [long]$ProcessId)
+    try {
+        Invoke-ChatqNativeLocked {
+            $pp = Get-ChatqNativeFile 'pending.json'
+            $p = Read-ChatqJson $pp
+            if ($p -and $p.PSObject.Properties['id'] -and [string]$p.id -ceq $Id) {
+                $r = [ordered]@{ id = $Id; version = [string]$p.version }
+                if ($p.PSObject.Properties['at']) { $r.at = ConvertTo-ChatqNativeStamp $p.at }
+                $r.pid = $ProcessId
+                Save-ChatqJson $pp $r
+            }
+        }
     }
     catch {}
 }
 
 function Remove-ChatqNativePending {
-    # the ack: only a record naming that pid, so a launch still in flight
-    # for another keeps its own
-    param([long]$ProcessId)
-    $pp = Get-ChatqNativeFile 'pending.json'
-    $p = Read-ChatqJson $pp
-    if ($p -and (Get-ChatqNativeInt $p.pid) -eq $ProcessId) { Remove-Item -LiteralPath $pp -Force -EA SilentlyContinue }
+    # the ack (launch.rs ack_pending_id): the record goes when its id is this
+    # one, or when it has none - an older launcher's - and this pid. A launch
+    # still in flight for another keeps its own
+    param([string]$Id, [long]$ProcessId)
+    try {
+        Invoke-ChatqNativeLocked {
+            $pp = Get-ChatqNativeFile 'pending.json'
+            $p = Read-ChatqJson $pp
+            if (-not $p) { return }
+            $named = if ($p.PSObject.Properties['id']) { [string]$p.id -ceq $Id } else { (Get-ChatqNativeInt $p.pid) -eq $ProcessId }
+            if ($named) { Remove-Item -LiteralPath $pp -Force -EA SilentlyContinue }
+        }
+    }
+    catch {}
 }
 
 #endregion
@@ -2426,6 +2827,38 @@ function Import-ChatqStepCarry {
     }
 }
 
+function Invoke-ChatqStepPermitTick {
+    # The permit-tick op: the run's Seen and Open as
+    # chatqd holds them, built into the object Update-ChatqPermitRequests
+    # takes, the .sent.json a step that died left read back in, the function
+    # called, and Seen and Open as they now stand. $Job is null for a job
+    # removed: nothing is called, and the answer is what was asked.
+    param($Job, $A)
+    $ids = @{}
+    if ($A.toolIds) { foreach ($p in $A.toolIds.PSObject.Properties) { $ids[$p.Name] = [string](ConvertFrom-ChatqStepText $p.Value) } }
+    $run = [pscustomobject]@{
+        JobId = [string]$A.jobId; RunId = [string](ConvertFrom-ChatqStepText $A.permit.runId); Dir = [string](ConvertFrom-ChatqStepText $A.permit.dir)
+        WaitMinutes = [int]$A.permit.waitMinutes; St = [pscustomobject]@{ ToolIds = $ids }; Seen = @{}; Open = @{}
+    }
+    if ($A.seen) {
+        foreach ($p in $A.seen.PSObject.Properties) { $run.Seen[$p.Name] = @{ First = (ConvertTo-ChatqDate (ConvertFrom-ChatqStepText $p.Value.first)); Done = [bool]$p.Value.done } }
+    }
+    if ($A.open) {
+        foreach ($p in $A.open.PSObject.Properties) { $run.Open[$p.Name] = @{ Until = (ConvertTo-ChatqDate (ConvertFrom-ChatqStepText $p.Value.until)); Tool = [string](ConvertFrom-ChatqStepText $p.Value.tool) } }
+    }
+    $asking = $false
+    if ($Job) {
+        Restore-ChatqPermitSent $Job $run
+        $asking = [bool](Update-ChatqPermitRequests $Job $run)
+    }
+    $keys = { param($H) $k = [string[]]@($H.Keys); [Array]::Sort($k, [StringComparer]::Ordinal); $k }
+    $seenOut = [ordered]@{}
+    foreach ($k in (& $keys $run.Seen)) { $seenOut[$k] = [ordered]@{ first = ([datetime]$run.Seen[$k].First).ToUniversalTime().ToString('o'); done = [bool]$run.Seen[$k].Done } }
+    $openOut = [ordered]@{}
+    foreach ($k in (& $keys $run.Open)) { $openOut[$k] = [ordered]@{ until = ([datetime]$run.Open[$k].Until).ToUniversalTime().ToString('o'); tool = [string]$run.Open[$k].Tool } }
+    return [ordered]@{ asking = $asking; seen = $seenOut; open = $openOut }
+}
+
 function Invoke-ChatqNativeStep {
     <#
     One helper step's op (native/SPEC.md 3.6), from src/native-step.ps1: In
@@ -2441,7 +2874,7 @@ function Invoke-ChatqNativeStep {
     $op = if ($q) { ConvertFrom-ChatqStepText $q.op } else { $null }
     $d = $null
     if ($q -and (Get-ChatqNativeInt $q.v) -eq 1 -and $op -is [string] -and
-        $op -cin 'repair', 'pick', 'block', 'auto', 'stray', 'soon', 'held', 'ask-landed', 'alert', 'job-write', 'reply', 'board') {
+        $op -cin 'repair', 'reping', 'ask-landed', 'job-write', 'reply', 'board', 'run-exe', 'gate', 'permit-tick') {
         $d = try { ConvertFrom-ChatqStepW $q.w } catch { $null }
     }
     if (-not $d) { Save-ChatqText $Out ($r | ConvertTo-Json -Depth 12); return }
@@ -2470,61 +2903,55 @@ function Invoke-ChatqNativeStep {
                 $W.CutCache = @{}
                 $res = [ordered]@{}
             }
-            'pick' {
-                # gone, or no longer queued: nothing done at all, as
-                # Invoke-ChatqJob's own re-read leaves it
-                $job = Find-ChatqJob ([string](& $arg 'jobId')) -Exact
-                $gone = -not $job -or $job.state -ne 'queued'
-                if (-not $gone) { Invoke-ChatqPick $W $job }
-                $res = [ordered]@{ gone = $gone }
-            }
-            'block' {
-                foreach ($id in @($a.jobIds)) {
-                    $job = Find-ChatqJob ([string](ConvertFrom-ChatqStepText $id)) -Exact
-                    if ($job) { Update-ChatqBlock $W $job }
-                }
-                $res = [ordered]@{}
-            }
-            'auto' {
-                $null = Invoke-ChatqWatchAutoScan $W
-                $res = [ordered]@{}
-            }
-            'stray' {
-                # the loop's own sweep and line
-                $swept = @(try { Clear-ChatqStrayFiles } catch { })
-                if ($swept.Count) { Write-ChatqWatchLog "removed $($swept.Count) stray file(s) and folder(s) from data/queue" }
-                $res = [ordered]@{ removed = $swept.Count }
-            }
-            'soon' {
-                $queued = @(Get-ChatqJobs | Where-Object { $_.state -eq 'queued' })
-                $soonAt = Send-ChatqUsageSoon $W $queued
-                $res = [ordered]@{ soonAt = $(if ($soonAt) { $soonAt.ToUniversalTime().ToString('o') } else { $null }) }
-            }
-            'held' {
-                $res = [ordered]@{ sent = [bool](Send-ChatqHeldSummary) }
+            'reping' {
+                # the reminders due now go; next is the time the following
+                # one falls due, or null
+                $next = Invoke-ChatqReping
+                $res = [ordered]@{ next = $(if ($next) { ([datetime]$next).ToUniversalTime().ToString('o') } else { $null }) }
             }
             'ask-landed' {
                 $null = Test-ChatqAskLanded -Quick:([bool](& $arg 'quick'))
                 $res = [ordered]@{}
             }
-            'alert' {
-                $id = & $arg 'jobId'
-                $job = if ($id) { Find-ChatqJob ([string]$id) -Exact } else { $null }
-                $sent = Send-ChatqAlert ([string](& $arg 'event')) ([string](& $arg 'text')) ([int](& $arg 'priority')) -Loud:([bool](& $arg 'loud')) -Job $job `
-                    -Quick:([bool](& $arg 'quick')) -NoReply:([bool](& $arg 'noReply')) -UsageKind ([string](& $arg 'usageKind'))
-                $res = [ordered]@{ sent = [bool]$sent }
-            }
             'job-write' {
                 $job = Find-ChatqJob ([string](& $arg 'jobId')) -Exact
                 $saved = $false
-                if ($job -and $a.PSObject.Properties['set']) {
+                # An end (`complete`: while queued or running) or a move
+                # (`move`: while running) is acted on only while the job is
+                # in that state, so a step run late never moves a job
+                # something else has ended; `set` goes first, saved by it, and
+                # `took` is appended to the entry it wrote (Invoke-ChatqJob's
+                # tookSay; jobs.log keeps the why without it). `set` alone is
+                # Save-ChatqJob -Existing.
+                $act = if ($a.PSObject.Properties['complete']) { 'complete' } elseif ($a.PSObject.Properties['move']) { 'move' } else { $null }
+                if ($job -and $act) {
+                    $open = if ($act -eq 'complete') { $job.state -in 'queued', 'running' } else { $job.state -eq 'running' }
+                    if ($open) {
+                        if ($a.PSObject.Properties['set']) {
+                            foreach ($p in $a.set.PSObject.Properties) { Set-ChatqProp $job $p.Name (ConvertFrom-ChatqStepText $p.Value) }
+                        }
+                        $histAt = @($job.history).Count
+                        if ($act -eq 'complete') {
+                            $cp = $a.complete
+                            $saved = [bool](Complete-ChatqJob $job ([string](ConvertFrom-ChatqStepText $cp.state)) $cp.result ([string](ConvertFrom-ChatqStepText $cp.why)) -Existing)
+                        }
+                        else {
+                            $mv = $a.move
+                            $saved = [bool](Set-ChatqJobState $job ([string](ConvertFrom-ChatqStepText $mv.state)) ([string](ConvertFrom-ChatqStepText $mv.why)) -Existing)
+                        }
+                        $took = [string](& $arg 'took')
+                        if ($saved -and $took -and @($job.history).Count -gt $histAt) {
+                            $h = @($job.history)[-1]
+                            $h.why = "$($h.why) - $took"
+                            $null = Save-ChatqJob $job -Existing
+                        }
+                    }
+                }
+                elseif ($job -and $a.PSObject.Properties['set']) {
                     foreach ($p in $a.set.PSObject.Properties) { Set-ChatqProp $job $p.Name (ConvertFrom-ChatqStepText $p.Value) }
                     $saved = [bool](Save-ChatqJob $job -Existing)
                 }
-                elseif ($job -and $a.PSObject.Properties['complete'] -and $job.state -in 'queued', 'running') {
-                    $cp = $a.complete
-                    $saved = [bool](Complete-ChatqJob $job ([string](ConvertFrom-ChatqStepText $cp.state)) $cp.result ([string](ConvertFrom-ChatqStepText $cp.why)) -Existing)
-                }
+                # chatqd sends the alert, once it has this answer
                 $res = [ordered]@{ saved = $saved }
             }
             'reply' {
@@ -2543,6 +2970,44 @@ function Invoke-ChatqNativeStep {
                 # the board while listening: Get-ChatqBlocks scans transcripts
                 Write-ChatqBoard
                 $res = [ordered]@{}
+            }
+            'run-exe' {
+                # the run's CLI, found as PowerShell finds it (D18): the path,
+                # and Claude's version (a Codex run reads none)
+                $prov = [string](& $arg 'provider')
+                $exe = Find-ChatqExe $prov
+                $ver = if ($exe -and $prov -ne 'codex') { Get-ChatqCliVersion $exe } else { $null }
+                $res = [ordered]@{ exe = $(if ($exe) { [string]$exe } else { $null }); version = $(if ($ver) { [string]$ver } else { $null }) }
+            }
+            'gate' {
+                # Confirm-ChatqAllowed for a Fallback pass, whole, its writes
+                # to W going back to chatqd with the rest of W. The reset alert
+                # is left to chatqd, which sends it as the run starts: `was` is
+                # the block the lane had when this probe cleared it
+                $job = Find-ChatqJob ([string](& $arg 'jobId')) -Exact
+                $allowed = $false
+                $was = $null
+                if ($job) {
+                    $lane = Get-ChatqLane $job
+                    $before = $W.blocked[$lane]
+                    $allowed = [bool](Confirm-ChatqAllowed $W $job -NoReset)
+                    if ($allowed -and $before -and -not $W.blocked[$lane]) {
+                        $was = [ordered]@{
+                            Until  = ([datetime]$before.Until).ToUniversalTime().ToString('o')
+                            Type   = $before.Type
+                            Source = $before.Source
+                        }
+                        if ($before.PSObject.Properties['At'] -and $before.At) { $was['At'] = ([datetime]$before.At).ToUniversalTime().ToString('o') }
+                    }
+                }
+                $res = [ordered]@{ allowed = $allowed; was = $was }
+            }
+            'permit-tick' {
+                # the run's permission requests, as the PS tick looked at them
+                # (Update-ChatqPermitRequests), for chatqd's gate (4.3): the
+                # rebuild of what a step that died left, then the function
+                $job = Find-ChatqJob ([string](& $arg 'jobId')) -Exact
+                $res = Invoke-ChatqStepPermitTick $job $a
             }
         }
         $r.ok = $true

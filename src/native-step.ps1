@@ -17,6 +17,8 @@ Remove-Item -LiteralPath 'env:PSExecutionPolicyPreference' -EA SilentlyContinue
 # the self-test sets in-process. capture records a toast, a push, a Join or
 # down call, a live chat's alert and (with spawn) a watcher's launch as
 # <capture>/<kind>-<n>.json, the first n free, instead of making it.
+# chatqd writes the same files by the same first-free rule for the alerts it
+# sends itself, so the rule is shared.
 function Save-StepCapture([string]$Kind, $Record) {
     $dir = $script:StepCaptureDir
     for ($n = 1; ; $n++) {
@@ -60,6 +62,22 @@ if (& $stepHas 'ntfyBase') {
     if ([Uri]::TryCreate([string]$stepSeams.ntfyBase, 'Absolute', [ref]$stepBase) -and $stepBase.IsLoopback) { $script:ChatqReplyServer = [string]$stepSeams.ntfyBase }
 }
 if (& $stepHas 'handoverOff') { $script:ChatHandoverOff = [bool]$stepSeams.handoverOff }
+# handoverWait {ackSeconds, pollMs}: how long the windows are given to answer a
+# handover and how often it looks; a name it lacks keeps the real one. The wait
+# for a closing tab's processes to leave stays ChatHandoverLeaveSeconds.
+if (& $stepHas 'handoverWait') {
+    $stepWait = $stepSeams.handoverWait
+    if ($stepWait -and $stepWait.PSObject.Properties['ackSeconds']) { $script:ChatHandoverAckSeconds = [double]$stepWait.ackSeconds }
+    if ($stepWait -and $stepWait.PSObject.Properties['pollMs']) { $script:ChatHandoverPollMs = [int]$stepWait.pollMs }
+}
+# runTimeout (M5): a run's deadline in seconds in place of ChatqRunTimeoutSec's 14400,
+# which Invoke-ChatqJobProcess reads when the run starts; chatqd's `run_timeout`
+if (& $stepHas 'runTimeout') { $script:ChatqRunTimeoutSec = [int]$stepSeams.runTimeout }
+# permitWait and permitExe (M5): the permit bridge's deadline in seconds and the exe
+# its launch names (permit.ps1's ChatqPermitWaitSeconds and ChatqPermitExeSeam, read
+# when a run's New-ChatqPermitRun makes the launch); chatqd's `permit_wait` and `permit_exe`
+if (& $stepHas 'permitWait') { $script:ChatqPermitWaitSeconds = $stepSeams.permitWait }
+if (& $stepHas 'permitExe') { $script:ChatqPermitExeSeam = $stepSeams.permitExe }
 
 # The parent test: chatqd is alive while a process has its pid and its start
 # time, to the second. None, or one whose start cannot be read, is a pid

@@ -318,6 +318,30 @@ function Get-ChatDoctorChecks {
         else { & $add 'ok' 'the overlay is not running (auto-start is off)' $null }
     }
 
+    # What the overlay last wrote of the providers' status pages
+    # (Get-ChatqServiceStatus): its data/overlay.json is read, nothing asked.
+    & $try 'service status' {
+        $sv = Get-ChatqServiceStatus
+        $at = if ($sv.CheckedAt) { ", checked $($sv.CheckedAt.ToString('HH:mm'))" } else { '' }
+        switch ($sv.State) {
+            'notwatched' { & $add 'ok' 'service status: not watched here (no overlay runs, or this one does not check)' $null }
+            'off' { & $add 'ok' 'service status: off (chatoverlay -ServiceStatus on turns it on)' $null }
+            'unread' { & $add 'ok' 'service status: not read yet (the overlay asks about every 2 minutes)' $null }
+            'unreadable' { & $add 'warn' "service status: could not be read - $($sv.Why)" 'data/logs/overlay.log says why; chatoverlay -ServiceStatus off stops the asking' }
+            'ok' {
+                # a fresh reading of one page and a failed other: not "all"
+                if ($sv.Why) { & $add 'warn' "service status: all operational for what was read, but $($sv.Why)" 'data/logs/overlay.log says why; chatoverlay -ServiceStatus off stops the asking' }
+                else { & $add 'ok' "service status: all operational$at" $null }
+            }
+            default {
+                foreach ($it in $sv.Items) {
+                    if ($it.Tone -eq 'dim') { & $add 'ok' "service status: $($it.Line)" $null }
+                    else { & $add 'warn' "service status: $($it.Line)" $(if ($it.Link) { $it.Link } else { 'chatoverlay -ServiceStatus off stops the asking' }) }
+                }
+            }
+        }
+    }
+
     # Only found, not run: Get-ChatqCliReport asks each one its version, and
     # a CLI that hangs there would hang this; chatinstall prints those
     & $try 'claude' {
@@ -416,10 +440,12 @@ function Write-ChatCliReport {
 
 function Restart-ChatBackground {
     # A watcher already running is still the old code. It hands over to one
-    # running this copy after its current job - never in the middle of one.
+    # running this copy after its current job - never in the middle of one;
+    # with N jobs side by side (state.json's slots), after the jobs it is
+    # running.
     if (Test-ChatqWatcherAlive) {
         Save-ChatqText $script:ChatqRestartPath 'restart'
-        Write-Host '    the running watcher switches to this copy after its current job' -ForegroundColor DarkGray
+        Write-Host "    the running watcher switches to this copy after $(if ((Get-ChatqSlots) -gt 1) { 'the jobs it is running' } else { 'its current job' })" -ForegroundColor DarkGray
     }
     # the overlay has no job to finish: it starts again on this copy now
     if (Test-ChatOverlayAlive) {
@@ -531,9 +557,11 @@ function chatuninstall {
     .PARAMETER All
     Also delete the script's own folder, including data/ and every queued
     prompt in it. Refused while data/archive/ holds archived chats, since
-    those are the only copy - chatrestore them first, or add -Force.
+    those are the only copy - chatrestore them first, or add -Force. Also
+    refused while data/backups/ holds an import-* folder (what Undo import
+    needs): move it out, or add -Force.
     .PARAMETER Force
-    With -All: delete the archive too.
+    With -All: delete the archive and the import backups too.
     .EXAMPLE
     chatuninstall
     .EXAMPLE
@@ -552,6 +580,14 @@ function chatuninstall {
     if ($All -and $kept -and -not $Force) {
         Write-Host "  $($kept.Count) archived chat$(if ($kept.Count -ne 1) { 's are' } else { ' is' }) in data/archive/ - the only copy there is" -ForegroundColor Yellow
         Write-Host '  chatrestore brings them back; chatuninstall -All -Force deletes them with the rest' -ForegroundColor DarkGray
+        return
+    }
+    # what Undo import needs (Maintenance, data/backups/import-<stamp>/) is
+    # only a copy, but the only one: counted as the archive is, -Force too
+    $imports = @(Get-ChildItem -LiteralPath (Join-Path (Join-Path $script:ChatRoot 'data') 'backups') -Directory -Filter 'import-*' -EA SilentlyContinue)
+    if ($All -and $imports -and -not $Force) {
+        Write-Host "  $($imports.Count) import backup$(if ($imports.Count -ne 1) { 's are' } else { ' is' }) in data/backups/ - what Undo import needs" -ForegroundColor Yellow
+        Write-Host '  move them out, or chatuninstall -All -Force deletes them with the rest' -ForegroundColor DarkGray
         return
     }
     # the question hook (src/ask.ps1) runs a file in this folder from every
@@ -597,8 +633,17 @@ function chatuninstall {
     }
     if (Test-ChatqWatcherAlive) {
         Save-ChatqText $script:ChatqStopPath 'stop'
-        for ($i = 0; $i -lt 40 -and (Test-ChatqWatcherAlive); $i++) { Start-Sleep -Milliseconds 250 }
-        Write-Host '  stopped the watcher' -ForegroundColor DarkGray
+        # chatqd lets go of data/watcher.lock as it exits, after every run it holds has ended and
+        # finished (up to 25 s of exit waits for each run), so the
+        # lock is what is waited on, not a fixed 10 s: -All would delete data/ under post-runs still
+        # writing to it. A watcher still there after 10 minutes is hung, and nothing is deleted.
+        $until = (Get-Date).AddMinutes(10)
+        while ((Test-ChatqWatcherAlive) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 250 }
+        if (Test-ChatqWatcherAlive) {
+            Write-Host "  the watcher is still running 10 minutes after the stop$(if ($All) { ' - nothing deleted' })" -ForegroundColor Yellow
+            if ($All) { return }
+        }
+        else { Write-Host '  stopped the watcher' -ForegroundColor DarkGray }
     }
     # and the overlay, whose open lock file would keep -All from deleting data/
     if ((Test-ChatOverlayAlive) -and (Stop-ChatOverlay)) { Write-Host '  stopped the overlay' -ForegroundColor DarkGray }
@@ -667,6 +712,9 @@ function chat {
     Write-Host '  find and delete' -ForegroundColor DarkGray
     Write-Host '  chatfind "text"        find chats by title or message' -ForegroundColor Cyan
     Write-Host '  chatdigest [-Since 12h]  what each chat did since then, in one screen' -ForegroundColor Cyan
+    Write-Host '  chatchanges ["title"] [-Turns 5]  the files each turn of a chat changed' -ForegroundColor Cyan
+    Write-Host '  chatusage [-Days 7] [-ByProject]  tokens and turns per day, from the transcripts' -ForegroundColor Cyan
+    Write-Host '  chatcache [-AllProjects]  which chats'' prompt cache is still warm, and for how long' -ForegroundColor Cyan
     Write-Host '  chatrm <id> | "title"  delete a chat, permanently' -ForegroundColor Cyan
     Write-Host '  chatarchive ...        put it away instead; chatrestore brings it back' -ForegroundColor Cyan
     Write-Host '  chatarchive -OlderThan 25   archive chats before Claude Code''s 30-day cleanup' -ForegroundColor Cyan
@@ -677,12 +725,19 @@ function chat {
     Write-Host '  queue prompts for when the usage limit resets' -ForegroundColor DarkGray
     Write-Host '  chatq "title" [-Prompt s]  queue a prompt for that chat' -ForegroundColor Cyan
     Write-Host '  chatq "title" -Prompt s -Every 2h|daily 09:00|weekdays 09:00  repeat it on a schedule' -ForegroundColor Cyan
+    Write-Host '  chatq "title" -Prompt s -WhenSpare [30]  run it only in the 5h window''s last minutes, if quota is left' -ForegroundColor Cyan
+    Write-Host '  chatq -Checkpoint 90|off  near the usage limit, chats at work write a handoff note the continue quotes' -ForegroundColor Cyan
+    Write-Host '  chatprompts [-Save n t]  saved prompts; chatq "title" -Use n sends one' -ForegroundColor Cyan
     Write-Host '  chatqlist [-Board]     what is queued, when it sends, what ran' -ForegroundColor Cyan
+    Write-Host '  chatq -New "folder" -Worktree [-Prompt s]  a new chat on a branch of its own, in a worktree beside the repo' -ForegroundColor Cyan
     Write-Host '  chatqrm / chatqrun     drop a job / requeue one, or -Now' -ForegroundColor Cyan
+    Write-Host '  chatqrm -Worktrees     remove the clean worktrees of finished jobs' -ForegroundColor Cyan
     Write-Host '  chatqlog / chatnotify  what a run did / phone alerts' -ForegroundColor Cyan
     Write-Host '  chatnotify -Setup      phone alerts and replies from the phone, in a window' -ForegroundColor Cyan
+    Write-Host '  chatnotify -Pair -Qr   pair the phone by its camera: a QR code in this console' -ForegroundColor Cyan
     Write-Host ''
     Write-Host '  see what is running' -ForegroundColor DarkGray
+    Write-Host '  chatrun "cmd" [-Name n]  a long command that outlives the chat; chatruns lists, -Wait n / -Stop n (not chatqrun, which starts the queue)' -ForegroundColor Cyan
     Write-Host '  chatoverlay                every open chat and live usage, always on top' -ForegroundColor Cyan
     Write-Host '  chatoverlay -Print         the same, once, in this console' -ForegroundColor Cyan
     Write-Host '  chatoverlay -Theme         dark, light or system; -Opacity 85' -ForegroundColor Cyan
@@ -690,6 +745,7 @@ function chat {
     Write-Host '  chatoverlay -UsageView     lines, or bars with reset countdowns (macOS, -Print)' -ForegroundColor Cyan
     Write-Host '  chatoverlay -Compact       on: no prompt lines (macOS, -Print); -ChipDelay 400 ms' -ForegroundColor Cyan
     Write-Host '  chatoverlay -Recent        0 to 20 chats not open listed under them' -ForegroundColor Cyan
+    Write-Host '  chatoverlay -ServiceStatus on|off  a badge when Claude Code or Codex is down on its status page' -ForegroundColor Cyan
     Write-Host '  chatconsole            write, queue and continue chats in a window' -ForegroundColor Cyan
     Write-Host ''
     Write-Host '  chatinstall            load these in every new shell (once)' -ForegroundColor DarkGray
@@ -697,7 +753,7 @@ function chat {
     Write-Host '  chatdoctor             check the install: what is wrong and how to fix it' -ForegroundColor DarkGray
     Write-Host ''
     Write-Host '  Tab fills in the argument: type any part of a title, no quotes needed'
-    Write-Host '  -Provider claude|copilot|codex   -Deep   -All   -AllProjects   -Force'
+    Write-Host '  -Provider claude|copilot|codex|gemini   -Deep   -All   -AllProjects   -Force'
     Write-Host '  Get-Help chatfind -Full           full help, examples and notes'
     Write-Host ''
     $stamp = Get-ChatBuildStamp
@@ -711,7 +767,7 @@ Set-ChatShellAliases
 
 Register-ArgumentCompleter -CommandName chatfind, chatdigest, chatrm, chatarchive, chatindex -ParameterName Provider -ScriptBlock {
     param($cmd, $param, $word)
-    @('claude', 'copilot', 'codex') | Where-Object { $_ -like "$word*" } | ForEach-Object {
+    @('claude', 'copilot', 'codex', 'gemini') | Where-Object { $_ -like "$word*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
     }
 }
@@ -903,7 +959,21 @@ $script:ChatTitleCompleter = {
 # the same titles for all four, under their own parameter names
 Register-ArgumentCompleter -CommandName chatrm, chatarchive -ParameterName Target -ScriptBlock $script:ChatTitleCompleter
 Register-ArgumentCompleter -CommandName chatfind -ParameterName Text -ScriptBlock $script:ChatTitleCompleter
-Register-ArgumentCompleter -CommandName chatq -ParameterName Target -ScriptBlock $script:ChatTitleCompleter
+Register-ArgumentCompleter -CommandName chatq, chatchanges -ParameterName Target -ScriptBlock $script:ChatTitleCompleter
+
+# the saved prompts' names (chatprompts), for chatq -Use and chatprompts -Remove
+Register-ArgumentCompleter -CommandName chatq -ParameterName Use -ScriptBlock {
+    param($cmd, $param, $word)
+    @(Get-ChatqSavedPrompts) | Where-Object { $_.Name -like "$word*" } | Sort-Object Name | ForEach-Object {
+        [System.Management.Automation.CompletionResult]::new($_.Name, $_.Name, 'ParameterValue', $_.Name)
+    }
+}
+Register-ArgumentCompleter -CommandName chatprompts -ParameterName Remove -ScriptBlock {
+    param($cmd, $param, $word)
+    @(Get-ChatqSavedPrompts) | Where-Object { $_.Name -like "$word*" } | Sort-Object Name | ForEach-Object {
+        [System.Management.Automation.CompletionResult]::new($_.Name, $_.Name, 'ParameterValue', $_.Name)
+    }
+}
 
 # ---------------------------- the one-line cycler ----------------------------
 # Tab does not open a list, and does not complete the word under the cursor. It

@@ -7,3 +7,10 @@
 *.md text eol=lf
 *.jsonl text eol=lf
 LICENSE text eol=lf
+
+# The frozen reference copies (maintenance-spec 9) keep their bytes on any checkout;
+# the parity vectors keep LF so the generator run again gives the same bytes.
+tests/setup/VSCode_init.py -text
+tests/setup/guard-wait.py -text
+native/vectors/setup-export.json text eol=lf
+native/vectors/setup-import.json text eol=lf

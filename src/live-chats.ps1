@@ -775,11 +775,11 @@ function Show-ChatFresh {
     $printLive = Test-ChatPrintLive $live $SessionId
     if ($Via -ne 'run' -and ($runJob -or $printLive)) {
         # The chip on a chat a chatq job is going into: that run's live view
-        # instead, in the window its handover asked (data/run-state) - else
+        # instead, in the window its handover asked (its run-state) - else
         # the one on exactly its folder - brought forward as for an open.
         # Someone's own claude -p has no live view: running, as before.
         if ($Via -eq 'chip' -and $runJob) {
-            $rs = Read-ChatRunState
+            $rs = Read-ChatRunState -JobId ([string]$runJob.id)
             $hp = [int[]]@()
             if ($rs -and [string](Get-ChatField $rs 'jobId') -eq [string]$runJob.id -and [string](Get-ChatField $rs 'phase') -in 'handover', 'running') {
                 $hp = [int[]]@(@(Get-ChatField $rs 'hostPids') | Where-Object { $_ })

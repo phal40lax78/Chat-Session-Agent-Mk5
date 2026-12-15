@@ -4,8 +4,8 @@
 #region phone: the board and any chat, from the phone ---------------------------
 # The paired phone opens the reply page from a bookmark - no alert - and gets
 # the overlay's board on it: usage, the chats waiting, working, cut off and
-# idle, the queue and the recent ones (docs/phone-board-spec.md, and its
-# addendum). It asks for it, and for everything it does there, with a sealed
+# idle, the queue and the recent ones.
+# It asks for it, and for everything it does there, with a sealed
 # message of its own to the reply topic: "chatq3c." + cid, keyed from the
 # phone's key D and the message's own id (Unprotect-ChatqComposeMessage), and
 # bound to no alert. The PC answers on the down topic (Send-ChatqDown), under
@@ -65,11 +65,12 @@ function Get-ChatqDownChanges {
     Set-ChatqNotifyConfig's keys for the PC -> phone channel, checked before
     anything is saved: FullText (on/off/bool), FullMax (2000 to 200000),
     Compose (on/off/bool), NewMode (a mode on the ladder), Listen (alerts or
-    always). @{ Error; Full; FullMax; Compose; NewMode; Listen } - a key not
-    given is $null. -Say is the caller's way to say a line.
+    always), Tunnel (this PC's VS Code Remote Tunnel name, or off - '' in
+    the result). @{ Error; Full; FullMax; Compose; NewMode; Listen; Tunnel }
+    - a key not given is $null. -Say is the caller's way to say a line.
     #>
     param([hashtable]$Ch, $Say)
-    $r = @{ Error = $null; Full = $null; FullMax = $null; Compose = $null; NewMode = $null; Listen = $null }
+    $r = @{ Error = $null; Full = $null; FullMax = $null; Compose = $null; NewMode = $null; Listen = $null; Tunnel = $null }
     $given = { param($k) $Ch.ContainsKey($k) -and $null -ne $Ch[$k] -and '' -ne $Ch[$k] }
     if (& $given 'FullText') {
         $r.Full = ConvertFrom-ChatqOnOff $Ch['FullText']
@@ -93,6 +94,12 @@ function Get-ChatqDownChanges {
         $l = ([string]$Ch['Listen']).Trim().ToLower()
         if ($l -notin 'alerts', 'always') { & $Say "-Listen takes alerts or always, not '$($Ch['Listen'])'" 'Yellow'; $r.Error = 'bad listen value'; return $r }
         $r.Listen = $l
+    }
+    if (& $given 'Tunnel') {
+        $t = ([string]$Ch['Tunnel']).Trim()
+        if ($t -eq 'off') { $r.Tunnel = '' }
+        elseif ($t -cmatch $script:ChatqTunnelNameRx) { $r.Tunnel = $t }
+        else { & $Say "-Tunnel takes the tunnel's name as code tunnel says it (letters, digits, - and _), or off - not '$t'" 'Yellow'; $r.Error = 'bad tunnel name'; return $r }
     }
     return $r
 }
@@ -124,6 +131,16 @@ function Set-ChatqDownChanges {
         Set-ChatqProp $rp 'listen' $D.Listen; $any = $true
         if ($D.Listen -eq 'always') { & $Say 'listening all the time while a phone is paired - a hidden PowerShell stays running and asks ntfy.sh every 20 s' 'Green' }
         else { & $Say 'listening only while an alert is out' 'Green' }
+    }
+    if ($null -ne $D.Tunnel) {
+        if ($D.Tunnel) {
+            Set-ChatqProp $rp 'tunnel' ([string]$D.Tunnel); $any = $true
+            & $Say "the phone's board links to https://vscode.dev/tunnel/$($D.Tunnel) - the name goes sealed, with the board only; chatq does not start the tunnel" 'Green'
+        }
+        else {
+            if ($rp.PSObject.Properties['tunnel']) { $rp.PSObject.Properties.Remove('tunnel'); $any = $true }
+            & $Say 'the phone''s board has no link to VS Code' 'Green'
+        }
     }
     if ($any) { Set-ChatqProp $Cfg 'reply' $rp }
     return $any
@@ -163,6 +180,7 @@ function Write-ChatqBoardNotifyStatus {
     $d = $script:ChatqDot
     $parts = @("whole answers $(if ($rc.Full) { 'on' } else { 'off' })", "board and new chats $(if ($rc.Compose) { 'on' } else { 'off' })",
         "listen $(if ($rc.Listen -eq 'always') { 'always' } else { 'while an alert is out' })")
+    if ($rc.Tunnel) { $parts += "VS Code tunnel $($rc.Tunnel)" }
     Write-Host "    $($parts -join " $d ")" -ForegroundColor DarkGray
     if ($rc.Compose -and $rc.Listen -ne 'always') { Write-Host '    the board reaches the PC only while an alert is out - chatnotify -Listen always for any time' -ForegroundColor DarkGray }
 }
@@ -195,7 +213,9 @@ function Receive-ChatqCompose {
     refused: compose off, sent too long ago (10 minutes for a look, 30 for
     a change), too many this hour, a handle unknown or of the wrong kind.
     A save that fails is 'unsaved': nothing done, the message comes back.
-    A refusal is said to the phone on the down topic, at most once a minute.
+    A refusal is said to the phone on the down topic, at most once a minute,
+    and a refused change pushed as well, with no link: the ack reaches only
+    a page still open, and none goes once the day's down budget is used.
     The rest goes to Invoke-ChatqCompose. Returns its answer, $null, or
     'unsaved'.
     #>
@@ -293,6 +313,12 @@ function Receive-ChatqCompose {
         if ([string]$rec.Fail -like 'handle *') { $script:ChatqBoardCache = $null }
         if ($rec.Fail -ne 'seen before') { Write-ChatqReplyLog "compose $Id refused - $composeAct - $($rec.Fail)" }
         if ($rec.Say -and $rec.Budget) { $null = Send-ChatqComposeAck $Rc $cid $composeAct $false $rec.Say }
+        # a change refused is pushed too, as an alert reply's refusal is: the
+        # page may be closed by now, or the day's budget used. A look is not -
+        # the page that asked waits for its answer. One unreadable, or an act
+        # this PC does not know, may have been a change. $rec.Say is set once
+        # a minute at most, so the push keeps the refusal's rate limit.
+        if ($rec.Say -and $composeAct -notin 'board', 'list', 'status', 'read') { [void](Send-ChatqAlert 'reply' $rec.Say 1 -Loud -NoReply -Quick:$Quick) }
         return $null
     }
     Write-ChatqReplyLog "compose $Id - $composeAct$(if ($pl.h) { " $($pl.h)" })"
@@ -319,7 +345,8 @@ function Invoke-ChatqCompose {
     under -Cid: the board, the list, the status, a chat's last answer, or an
     ack - and, for anything that changed the queue, the usual reply push as
     well, which reaches a phone whose page was closed and whose link answers
-    the job. -NoAck: the day's budget is used, so nothing goes on the down
+    the job; a change refused is pushed too, with no link, so it is said
+    with the page closed or under -NoAck. -NoAck: the day's budget is used, so nothing goes on the down
     topic. Returns @{ Act; Ok; Say; Job }. A send or continue into a chat
     that took a prompt since the board showed it (the handle's at,
     Get-ChatqMovedOn) is refused as out of date, as a job act on a job that
@@ -424,7 +451,13 @@ function Invoke-ChatqCompose {
         }
         'new' {
             $made = New-ChatqPhoneNewChat -Cwd $Pick.cwd -Name ([string]$Payload.name) -Text ([string]$Payload.text) -Rc $Rc
-            if ($made.Error) { $say = $made.Error; break }
+            if ($made.Error) {
+                $say = $made.Error
+                # refused, it is pushed too (below); New-ChatqJob's own words
+                # can name the folder, which the push never carries
+                $push = if ($say -like 'nothing queued:*') { 'no new chat queued - the folder could not be used' } else { $say }
+                break
+            }
             $job = $made.Job
             $ok = $true
             $seq = [int]$job.seq
@@ -469,8 +502,9 @@ function Invoke-ChatqCompose {
         }
         # an answer to the question the chat waits on, for chatq's hook to
         # hand to Claude (src/ask.ps1): the chat's transcript found from the
-        # handle's chat, never from a request. The ack says it; no push - the
-        # page is open, and Test-ChatqAskLanded pushes if it did not land
+        # handle's chat, never from a request. The ack says it; no push when
+        # it goes - the page is open, and Test-ChatqAskLanded pushes if it did
+        # not land - but a refusal is pushed, as any change's is (below)
         'answer' {
             $tp = [string]$Pick.path
             if (-not ($tp -and (Test-Path -LiteralPath $tp -PathType Leaf))) { $tp = Get-ChatqAskTranscript ([string]$Pick.sessionId) ([string]$Pick.cwd) $Pick['home'] }
@@ -497,6 +531,11 @@ function Invoke-ChatqCompose {
     # link answers it. A job queued (send, new, continue) gets no link: the
     # push only confirms what the board page, still open, just sent
     if ($ok -and $act -notin 'status', 'answer') { [void](Send-ChatqAlert 'reply' $(if ($push) { $push } else { $say }) 1 -Loud -Job $job -NoReply:($act -in 'send', 'new', 'continue') -Quick:$Quick) }
+    # a change refused is pushed as well, with no link, as a refusal goes:
+    # the ack reaches only a page still open, and none goes under -NoAck, so
+    # a send typed and the phone locked was refused unheard. A look is not:
+    # the page that asked is waiting for it.
+    if (-not $ok -and $act -notin 'board', 'list', 'status', 'read') { [void](Send-ChatqAlert 'reply' $(if ($push) { $push } else { $say }) 1 -Loud -Job $job -NoReply -Quick:$Quick) }
     return [pscustomobject]@{ Act = $act; Ok = $ok; Say = $say; Job = $job }
 }
 
@@ -1236,7 +1275,10 @@ function Get-ChatqPhoneBoard {
 function Complete-ChatqDownHeader {
     # what every board and list says about the PC: its name, the phone's
     # mode cap, a new chat's mode, whether it listens all the time or until
-    # when, and how many messages today's budget has left
+    # when, and how many messages today's budget has left - and, only when
+    # reply.tunnel is set, the VS Code Remote Tunnel's address for the page's
+    # Open in VS Code link. It goes here alone, sealed: a push's text is
+    # readable to Join and ntfy.
     param($Body, $Rc, [string]$Cid)
     $st = try { Get-ChatqReplyState } catch { $null }
     $h = [string][Environment]::MachineName
@@ -1253,6 +1295,10 @@ function Complete-ChatqDownHeader {
     $Body['until'] = $(if ($u -and $u -gt (Get-Date)) { $u.ToUniversalTime().ToString('o') } else { $null })
     $Body['compose'] = [bool]$Rc.Compose
     $Body['left'] = [int](Get-ChatqDownLeft $Rc $st)
+    # the address whole: docs/reply.html holds none of its own (tunnelUrl
+    # there checks this one). Taken off a board kept from before
+    # (Get-ChatqPhoneBoardAnswer's 10 s) once -Tunnel off is saved.
+    if ($Rc.Tunnel) { $Body['tunnel'] = "https://vscode.dev/tunnel/$($Rc.Tunnel)" } else { $Body.Remove('tunnel') }
 }
 
 function Get-ChatqPhoneBoardAnswer {
@@ -1334,7 +1380,8 @@ function Get-ChatqPhoneChatMeta {
 function Get-ChatqPhoneList {
     <#
     Chats and folders for the phone's list: the index's 30 newest Claude and
-    Codex chats (synced first, but not with -Quick, inside a run), plus every
+    Codex chats (synced first, but not with -Quick, inside a run: a Claude
+    row whose file is gone is found again by its id), plus every
     chat open in VS Code or a terminal not among them; each with its folder,
     the mode a job for it would run in once capped, whether it is open and
     how, and its jobs. Folders chatq already knows, 15 at most. Returns
@@ -1348,7 +1395,16 @@ function Get-ChatqPhoneList {
     # file's write time: opening a chat writes to it with nothing said
     $whenOf = { param($r) $w = ConvertTo-ChatqDate (Get-ChatField $r 'When'); if ($w) { $w } else { [datetime]::new([int64]$r.Mtime, [System.DateTimeKind]::Utc).ToLocalTime() } }
     $rows = @($all | Sort-Object { & $whenOf $_ } -Descending | Select-Object -First 30)
-    $live = @(try { Get-ChatqLiveSessions $script:ChatClaudeHome -RegistryOnly | Where-Object { -not $_.Kind -or $_.Kind -eq 'interactive' } } catch { @() })
+    # a Claude chat's transcript moves when its project folder is renamed,
+    # and the index keeps the old path until it is synced, which -Quick does
+    # not do: only a row whose file is gone is looked for again, so the list
+    # has its folder and mode and the pick its path (Get-ChatqRowById)
+    $rows = @(foreach ($r in $rows) {
+            if ($r.Provider -ne 'claude' -or ($r.Path -and (Test-Path -LiteralPath $r.Path))) { $r; continue }
+            $n = try { Get-ChatqRowById -Id ([string]$r.Id) -Provider claude } catch { $null }
+            if ($n) { $n } else { $r }
+        })
+    $live =@(try { Get-ChatqLiveSessions $script:ChatClaudeHome -RegistryOnly | Where-Object { -not $_.Kind -or $_.Kind -eq 'interactive' } } catch { @() })
     $state = @{}
     foreach ($e in $live) { if ($e.SessionId) { $state[[string]$e.SessionId] = if ($e.Status -in 'waiting', 'busy') { [string]$e.Status } else { 'idle' } } }
     $ids = @{}
@@ -1434,11 +1490,14 @@ function Get-ChatqPhoneListAnswer {
 #region the setup window's part
 
 function Initialize-ChatqBoardSetup {
-    # the three boxes in the setup window's Replies: found, explained, wired
-    # to the window's own dirty check (New-ChatqPhoneSetupWindow)
+    # the three boxes in the setup window's Replies, and the tunnel's name
+    # under them: found, explained, wired to the window's own dirty check
+    # (New-ChatqPhoneSetupWindow)
     param($U)
-    foreach ($n in 'FullBox', 'ComposeBox', 'ListenBox', 'ListenNote') { $U[$n] = $U.Win.FindName($n) }
+    foreach ($n in 'FullBox', 'ComposeBox', 'ListenBox', 'ListenNote', 'TunnelBox') { $U[$n] = $U.Win.FindName($n) }
     if (-not $U.FullBox) { return }
+    $U.TunnelBox.ToolTip = 'The name code tunnel gave this PC. The phone''s board then has Open in VS Code, to vscode.dev/tunnel/<name>. chatq does not start the tunnel. Empty for no link.'
+    $U.TunnelBox.add_TextChanged({ param($src, $e) Invoke-ChatqPhoneSetupAction $src { param($U) Update-ChatqPhoneSetupDirty $U } })
     $U.FullBox.ToolTip = 'With done, needs input and failed: the reply page shows the whole answer, not the alert''s excerpt. Sealed; ntfy.sh keeps it 12 hours (3 for a long one).'
     $U.ComposeBox.ToolTip = 'The reply page opened from a bookmark shows the overlay''s board: queue to any chat, act on the queue, start a chat in a folder chatq knows.'
     $U.ListenBox.ToolTip = 'For the phone board and new chats: without it the PC reads the phone only while an alert is out.'
@@ -1458,13 +1517,15 @@ function Read-ChatqBoardSetupForm {
     $U.FullBox.IsChecked = $U.FullWas
     $U.ComposeBox.IsChecked = $U.ComposeWas
     $U.ListenBox.IsChecked = $U.ListenWas
+    $U.TunnelWas = [string]$rc.Tunnel
+    $U.TunnelBox.Text = $U.TunnelWas
 }
 
 function Get-ChatqBoardSetupSnapshot {
     # the three boxes as one string, for the window's snapshot
     param($U)
     if (-not $U.FullBox) { return '' }
-    return "$([bool]$U.FullBox.IsChecked)|$([bool]$U.ComposeBox.IsChecked)|$([bool]$U.ListenBox.IsChecked)"
+    return "$([bool]$U.FullBox.IsChecked)|$([bool]$U.ComposeBox.IsChecked)|$([bool]$U.ListenBox.IsChecked)|$(([string]$U.TunnelBox.Text).Trim())"
 }
 
 function Add-ChatqBoardSetupChanges {
@@ -1475,6 +1536,9 @@ function Add-ChatqBoardSetupChanges {
     if ([bool]$U.FullBox.IsChecked -ne [bool]$U.FullWas) { $C.FullText = [bool]$U.FullBox.IsChecked }
     if ([bool]$U.ComposeBox.IsChecked -ne [bool]$U.ComposeWas) { $C.Compose = [bool]$U.ComposeBox.IsChecked }
     if ([bool]$U.ListenBox.IsChecked -ne [bool]$U.ListenWas) { $C.Listen = $(if ($U.ListenBox.IsChecked) { 'always' } else { 'alerts' }) }
+    # emptied is off; a name that is not one is refused at Save, with the rest
+    $tn = ([string]$U.TunnelBox.Text).Trim()
+    if ($tn -cne [string]$U.TunnelWas) { $C.Tunnel = $(if ($tn) { $tn } else { 'off' }) }
 }
 
 #endregion

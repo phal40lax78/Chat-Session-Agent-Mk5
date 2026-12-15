@@ -1273,6 +1273,11 @@ function Find-ChatTailRecords {
                 # records too, and there can be dozens after the prompt
                 $up = Find-ChatRecordBack $text '"type":"user"' $userPrompt 64
                 $cr = Find-ChatRecordBack $text '"content":"<command-name>/' $slash 4
+                # the newer of that and one led by its message tag, as 2.1.334
+                # writes a command typed; a skill the model loads is led by it
+                # too, so that look goes further back
+                $cm = Find-ChatRecordBack $text '"content":"<command-message>' $slash 16
+                if ($cm -and (-not $cr -or $cm.At -gt $cr.At)) { $cr = $cm }
                 if ($lp) { $out.Last = $lp.Value }
                 if ($up) { $out.UserAt = Get-ChatLineStamp $text $up.At }
                 if ($cr) { $out.CommandAt = Get-ChatLineStamp $text $cr.At }
@@ -2273,6 +2278,26 @@ function Get-ChatOverlayResetWindow {
         if ($r -and [int64]$r -gt $nowMs) { return '5h' }
     }
     return $null
+}
+
+function Get-ChatOverlayResetGone {
+    # The share gone, 0 to 1, of the window whose reset comes first, the 5h
+    # one's (5 hours long) or the week's (7 days), or $null with neither
+    # ahead: the time line over a usage gauge (Add-ChatOverlayGauge), the
+    # native card's next_reset. Pure.
+    param($Windows, [datetime]$Now = (Get-Date))
+    $nowMs = ConvertTo-ChatOverlayMs $Now
+    $span = @{ '5h' = [int64]5 * 3600000; 'week' = [int64]7 * 86400000 }
+    $best = $null
+    foreach ($label in '5h', 'week') {
+        $w = @(@($Windows) | Where-Object { $_ -and ([string](Get-ChatField $_ 'label')).Trim() -eq $label })[0]
+        if (-not $w) { continue }
+        $r = Get-ChatField $w 'resetsAt'
+        if (-not $r -or [int64]$r -le $nowMs) { continue }
+        if (-not $best -or [int64]$r -lt $best.At) { $best = @{ At = [int64]$r; Span = $span[$label] } }
+    }
+    if (-not $best) { return $null }
+    return [Math]::Max(0.0, [Math]::Min(1.0, 1.0 - ($best.At - $nowMs) / [double]$best.Span))
 }
 
 function Get-ChatOverlayWhere {
@@ -3351,6 +3376,8 @@ function Invoke-ChatOverlayCycle {
     }
     # the epoch ms the ask is continued by itself (Update-ChatOverlayAskTimer)
     if ($askDue -and $header.ask) { $header.ask | Add-Member -NotePropertyName deadline -NotePropertyValue ([int64](ConvertTo-ChatOverlayMs $askDue)) }
+    # and the N the watcher runs with where it is more than one: how a Continue's chats go
+    if ($header.ask) { $sl = Get-ChatqSlots; if ($sl -gt 1) { $header.ask | Add-Member -NotePropertyName slots -NotePropertyValue $sl } }
     $header.notes = @(Get-ChatOverlayNotes $header)
     # recent beside rows, not in them: the macOS panel and any older reader
     # draw rows alone, and pass it by. recentMore - the Windows panel's
@@ -3769,47 +3796,6 @@ function Format-ChatOverlayReset {
     return "$([int][Math]::Ceiling($s))s"
 }
 
-function Format-ChatOverlayTooltip {
-    # the tray icon's tooltip, cut to the 127 characters Windows keeps;
-    # Set-ChatOverlayTrayText gets it past .NET Framework's own 63
-    param($Snap, [datetime]$Now = (Get-Date))
-    $c = $Snap.counts
-    $bits = @()
-    $need = [int]$c.waiting + [int]$c.needsInput
-    if ($need) { $bits += "$need need you" }
-    # a VS Code window asking to reload
-    $rl = @(Get-ChatField $Snap.header 'reload' | Where-Object { $_ }).Count
-    if ($rl) { $bits += "$rl reload$(if ($rl -ne 1) { 's' }) asked" }
-    # finished a turn while you were elsewhere, since you last opened them
-    # from the overlay (Update-ChatOverlayUnread): a tooltip holds no more
-    # than "N new"
-    if ($c -and $c.PSObject.Properties['unread'] -and [int]$c.unread) { $bits += "$($c.unread) new" }
-    # the reset ask's chats, and cut off only for the rest, so none counts twice
-    $ask = Get-ChatField $Snap.header 'ask'
-    $canGo = if ($ask) { [int](Get-ChatField $ask 'count') } else { 0 }
-    if ($canGo) { $bits += "$canGo can continue" }
-    $cutN = if ($c -and $c.PSObject.Properties['cutOff']) { [Math]::Max(0, [int]$c.cutOff - $canGo) } else { 0 }
-    if ($cutN) { $bits += "$cutN cut off" }
-    if ($c.busy) { $bits += "$($c.busy) working" }
-    if ($c.running) { $bits += "$($c.running) running" }
-    if ($c.idle) { $bits += "$($c.idle) idle" }
-    if ($c.queued) { $bits += "$($c.queued) queued" }
-    if (-not $bits) { $bits += 'no chats open' }
-    $t = 'Mk.5: ' + ($bits -join ', ')
-    $u = @($Snap.header.usage | Where-Object { $_ -and $_.provider -eq 'Claude' })[0]
-    $w = if ($u) { @($u.windows | Where-Object { $_.label -eq '5h' })[0] } else { $null }
-    if ($w) {
-        $t += " - 5h $($w.percent)%"
-        # its reset too, when 5h is the one that holds you (Get-ChatOverlayResetWindow)
-        if ((Get-ChatOverlayResetWindow @($u.windows) $Now) -eq '5h') {
-            $at = Format-ChatOverlayResetAt $w.resetsAt $Now
-            if ($at) { $t += ", resets $at" }
-        }
-    }
-    if ($t.Length -gt 127) { $t = $t.Substring(0, 126) + $script:ChatqEllipsis }
-    return $t
-}
-
 # Deferred: DEFERRED.md "Row tiles on macOS, in -Print and on the phone's board"
 function Write-ChatOverlayPrint {
     # chatoverlay -Print: one pass, drawn in the console. Linux's only view,
@@ -3906,7 +3892,7 @@ function Write-ChatOverlayPrint {
 # chat is doing or waits on, its last few tool calls, your newest prompt and
 # the end of Claude's last reply. Read from the transcript's tail as a card
 # opens, and again only while one shows and the transcript grew
-# (Update-ChatOverlayCard) - never by a pass of its own.
+# - never by a pass of its own.
 
 # The input keys that say what a tool call works on, tried in this order and
 # the first one there winning. A key nested deeper - an option's description
@@ -3920,6 +3906,11 @@ $script:ChatOverlayLastPromptRx = [regex]'"lastPrompt":"([^"\\]*(?:\\.[^"\\]*)*)
 # a card's talk before the newest prompt and reply (Read-ChatOverlayCardTail):
 # ten turns in all, which the card scrolls
 $script:ChatOverlayCardTalk = 8
+# the tool calls a tail keeps for the chat's stream, the newest of them: they
+# join the talk in time order and count nowhere toward its eight. The model
+# leaves out the call at work, which the foot shows, so a busy chat's stream
+# has 39 of them at most.
+$script:ChatOverlayCardCalls = 40
 
 function Get-ChatOverlayJsonText {
     # The first line of a JSON string as it sits between its quotes, escapes
@@ -4026,6 +4017,10 @@ function Read-ChatOverlayCardTail {
     newline yet is still being written. Times are epoch ms.
       Steps      the newest tool calls since your newest prompt, newest
                  first, at most 4: @{ Id; Name; Arg; At }
+      Calls      the tool calls of every turn the window reaches, the
+                 older first, at most $ChatOverlayCardCalls of the newest,
+                 TodoWrite's left out: the same @{ Id; Name; Arg; At }. They
+                 count nowhere toward Talk's limit
       Open       one of those still going: no result yet, and nothing after
                  it but its batch's results. A chat at work runs it, one
                  waiting on you asks to; only the registry tells which.
@@ -4052,7 +4047,7 @@ function Read-ChatOverlayCardTail {
     A side chat's lines - a subagent's - are passed over.
     #>
     param([string]$Path, [int]$Size = 262144, [switch]$Grown)
-    $out = [pscustomobject]@{ Length = [int64]0; Steps = @(); Open = $null; Reply = $null; ReplyAt = $null; Prompt = $null; PromptAt = $null
+    $out = [pscustomobject]@{ Length = [int64]0; Steps = @(); Calls = @(); Open = $null; Reply = $null; ReplyAt = $null; Prompt = $null; PromptAt = $null
         LastPrompt = $null; Stopped = $false; StoppedAt = $null; Todo = $null; Talk = @() }
     try { $fs = Open-ChatRead $Path } catch { return $out }
     try {
@@ -4107,6 +4102,7 @@ function Read-ChatOverlayCardTail {
     }
     $seen = [System.Collections.Generic.HashSet[string]]::new()
     $steps = [System.Collections.Generic.List[object]]::new()
+    $calls = [System.Collections.Generic.List[object]]::new()
     $front = $true      # nothing met yet but tool calls and their results
     $newest = $true     # no record met yet that says anything
     $turn = $true       # still in the newest turn: no prompt met
@@ -4120,7 +4116,13 @@ function Read-ChatOverlayCardTail {
         $e = $s - 1
         if ($ln -le 0 -or $t.IndexOf('"isSidechain":true', $s, [Math]::Min($ln, 200), $ord) -ge 0) { continue }
         $head = [Math]::Min($ln, 600)
-        if ($t.IndexOf('"role":"assistant"', $s, $head, $ord) -ge 0) {
+        # a record that names its kind first and is no message: Claude Code's
+        # api-request-blob replays a request's messages, roles and all, after
+        # their results, so a finished call would read as open
+        $other = [string]::CompareOrdinal($t, $s, '{"type":"', 0, 9) -eq 0 -and
+            [string]::CompareOrdinal($t, $s, '{"type":"assistant"', 0, 19) -ne 0 -and
+            [string]::CompareOrdinal($t, $s, '{"type":"user"', 0, 14) -ne 0
+        if (-not $other -and $t.IndexOf('"role":"assistant"', $s, $head, $ord) -ge 0) {
             $newest = $false
             # one block a line: thinking, text or a tool call - or the words
             # of a limit or an error, which Claude Code writes itself
@@ -4134,13 +4136,22 @@ function Read-ChatOverlayCardTail {
                 $id = $m.Groups[1].Value
                 # a batch's calls each get a line, its results after them all
                 $open = $front -and -not $seen.Contains($id)
-                if ($turn -and ($steps.Count -lt 4 -or $open)) {
+                $wantStep = $turn -and ($steps.Count -lt 4 -or $open)
+                # a todo list's call says nothing TASKS does not
+                $wantCall = $calls.Count -lt $script:ChatOverlayCardCalls -and $m.Groups[2].Value -ne 'TodoWrite'
+                if ($wantStep -or $wantCall) {
                     $j = $c + $m.Index + $m.Length
                     $step = [pscustomobject]@{ Id = $id; Name = $m.Groups[2].Value; At = (Get-ChatOverlayCardStamp $t $s $end -Last)
                         Arg = (Get-ChatOverlayToolArg $m.Groups[2].Value $t.Substring($j, [Math]::Min(6000, $end - $j)))
                     }
-                    if ($steps.Count -lt 4) { $steps.Add($step) }
-                    if ($open) { $out.Open = $step }
+                    if ($wantCall) { $calls.Add($step) }
+                    if ($wantStep) {
+                        if ($steps.Count -lt 4) { $steps.Add($step) }
+                        # read from the end, the batch's oldest unanswered is
+                        # met last and kept, the first one started; the rest
+                        # still unanswered stay calls in the stream
+                        if ($open) { $out.Open = $step }
+                    }
                 }
                 continue
             }
@@ -4181,9 +4192,12 @@ function Read-ChatOverlayCardTail {
                 continue
             }
             # not typed: a background task's news, a command's own output.
-            # Typed, Claude Code says since 2.1.263; any record left is too
+            # Typed, Claude Code says since 2.1.263; any record left is too.
+            # A slash command typed is marked typed too (2.1.334 does), its
+            # words still the tags: read as the command when they lead
             $typed = $t.IndexOf('"origin":{"kind":"human"}', $s, $ln, $ord) -ge 0
-            $cmd = -not $typed -and $t.IndexOf('<command-name>/', $s, [Math]::Min($ln, 4096), $ord) -ge 0
+            $cmd = $t.IndexOf('<command-name>/', $s, [Math]::Min($ln, 4096), $ord) -ge 0 -and
+                (-not $typed -or $t.IndexOf('"content":"<command-', $s, $head, $ord) -ge 0)
             if (-not $typed -and -not $cmd -and $t.IndexOf('"content":"<', $s, $head, $ord) -ge 0) { continue }
             $front = $false
             $said = $false
@@ -4206,6 +4220,8 @@ function Read-ChatOverlayCardTail {
         return Read-ChatOverlayCardTail -Path $Path -Size ([Math]::Min($Size * 4, 4194304)) -Grown
     }
     $out.Steps = $steps.ToArray()
+    $calls.Reverse()
+    $out.Calls = $calls.ToArray()
     $talk.Reverse()
     $out.Talk = $talk.ToArray()
     return $out
@@ -4283,7 +4299,7 @@ function Get-ChatOverlayCardSource {
 # Deferred: DEFERRED.md "The hover card: what it leaves out"
 function Get-ChatOverlayCardModel {
     <#
-    What a row's hover card shows (New-ChatOverlayCardContent), from the row,
+    What a row's hover card shows, from the row,
     its transcript's tail (Read-ChatOverlayCardTail; $null for none) and the
     prompts known for it (Get-ChatOverlayCardSource). Pure.
       Project, Title         whose it is: the panel's row is a tile alone
@@ -4303,9 +4319,14 @@ function Get-ChatOverlayCardModel {
                              with State done, doing or todo; Text hidden of
                              secrets and cut at 120 characters. Under Tasks'
                              condition; else $null
-      Turns                  your prompt and Claude's reply, the older first,
-                             and the tail's Talk before them: @{ Who; At;
-                             Text }, at most ten
+      Turns                  the chat in the order it happened: your prompt
+                             and Claude's reply, the older first, the tail's
+                             Talk before them - @{ Who; At; Text }, at most
+                             ten - and the tail's Calls among them, each
+                             after the last of those said at or before it:
+                             @{ Who = 'CALL'; At; Tool; What }, formatted as
+                             Steps are. The call shown as Tool and What is
+                             not repeated among them, nor is a todo list's
     A row's own state says whether it works or waits - the transcript cannot
     tell a call that runs from one that asks you.
     #>
@@ -4368,25 +4389,54 @@ function Get-ChatOverlayCardModel {
     elseif ($Source -and $Source.Known) { $you = $Source.Known }
     elseif ($Tail -and $Tail.LastPrompt) { $you = @{ Text = $Tail.LastPrompt; At = $null } }
     $turns = [System.Collections.Generic.List[object]]::new()
+    # $turnMs: the time each turn item was said, in step with $turns, for the
+    # calls to sit among them
+    $turnMs = [System.Collections.Generic.List[object]]::new()
     if ($you -and $you.Text) {
         $turns.Add([pscustomobject]@{ Who = 'YOU'; At = (Format-ChatOverlayCardTime $you.At $now); Text = (Limit-ChatqText ([string]$you.Text) 280 -Ellipsis) })
+        $turnMs.Add($you.At)
     }
     if ($Tail -and $Tail.Reply) {
         $c = [pscustomobject]@{ Who = 'CLAUDE'; At = (Format-ChatOverlayCardTime $Tail.ReplyAt $now); Text = (Get-ChatqExcerpt $Tail.Reply 280) }
         # a prompt sent after it, not yet answered: the reply came first
-        if ($turns.Count -and $you.At -and $Tail.ReplyAt -and [int64]$you.At -gt [int64]$Tail.ReplyAt) { $turns.Insert(0, $c) } else { $turns.Add($c) }
+        if ($turns.Count -and $you.At -and $Tail.ReplyAt -and [int64]$you.At -gt [int64]$Tail.ReplyAt) { $turns.Insert(0, $c); $turnMs.Insert(0, $Tail.ReplyAt) }
+        else { $turns.Add($c); $turnMs.Add($Tail.ReplyAt) }
     }
     # the talk before them, as far back as the tail reached
+    $olderMs = [System.Collections.Generic.List[object]]::new()
     $older = @(foreach ($u in @(if ($Tail -and $turns.Count) { $Tail.Talk })) {
             if (-not $u) { continue }
             $text = if ($u.Who -eq 'YOU') { Limit-ChatqText ([string]$u.Text) 280 -Ellipsis } else { Get-ChatqExcerpt $u.Text 280 }
+            $olderMs.Add($u.At)
             [pscustomobject]@{ Who = [string]$u.Who; At = (Format-ChatOverlayCardTime $u.At $now); Text = $text }
         })
-    if ($older.Count) { $turns.InsertRange(0, [object[]]$older) }
+    if ($older.Count) { $turns.InsertRange(0, [object[]]$older); $turnMs.InsertRange(0, $olderMs) }
+    # the calls among them, oldest first: each after the last turn item said
+    # at or before it, an item with no time counting as before; a call with
+    # no time of its own is taken to be at the time of the call before it.
+    # The call at the foot ($shown) and a todo list's are not in the stream
+    $after = @{}
+    $prev = $null
+    foreach ($k in @(if ($Tail) { $Tail.Calls })) {
+        if (-not $k -or ($shown -and $k.Id -eq $shown.Id) -or $k.Name -eq 'TodoWrite') { continue }
+        $when = if ($k.At) { $k.At } else { $prev }
+        $prev = $when
+        $slot = 0
+        for ($i = $turns.Count - 1; $i -ge 0; $i--) {
+            if (-not $turnMs[$i] -or ($when -and [int64]$turnMs[$i] -le [int64]$when)) { $slot = $i + 1; break }
+        }
+        if (-not $after.ContainsKey($slot)) { $after[$slot] = [System.Collections.Generic.List[object]]::new() }
+        $after[$slot].Add([pscustomobject]@{ Who = 'CALL'; At = (Format-ChatOverlayCardTime $k.At $now); Tool = (& $name $k.Name); What = (Format-ChatOverlayCardArg $k.Name $k.Arg $cwd) })
+    }
+    $stream = [System.Collections.Generic.List[object]]::new()
+    for ($i = 0; $i -le $turns.Count; $i++) {
+        if ($i -gt 0) { $stream.Add($turns[$i - 1]) }
+        if ($after.ContainsKey($i)) { $stream.AddRange($after[$i]) }
+    }
     return [pscustomobject]@{
         Project = [string](Get-ChatField $Row 'project'); Title = [string](Get-ChatField $Row 'title')
         Label = $label; Tone = $tone; Tool = $tool; What = [string]$what; From = $from; At = $at
-        Steps = @($steps | Select-Object -First 3); Tasks = $tasks; Todos = $todos; Turns = $turns.ToArray()
+        Steps = @($steps | Select-Object -First 3); Tasks = $tasks; Todos = $todos; Turns = $stream.ToArray()
     }
 }
 

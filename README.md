@@ -133,11 +133,13 @@ topic, key or login is printed, only whether it is there
 - [Find and delete](#find-and-delete)
 - [Archive and restore](#archive-and-restore)
 - [Queue prompts for when the limit resets](#queue-prompts-for-when-the-limit-resets)
+- [Runs](#runs)
 - [Alerts](#alerts)
 - [The overlay](#the-overlay)
 - [The console](#the-console)
 - [Chats open in VS Code, and the extension](#chats-open-in-vs-code-and-the-extension)
 - [Codex](#codex)
+- [chatq in Claude Desktop](#chatq-in-claude-desktop)
 - [Where it looks, and what it writes](#where-it-looks-and-what-it-writes)
 - [How it compares](#how-it-compares)
 - [Things to know](#things-to-know)
@@ -149,7 +151,11 @@ topic, key or login is printed, only whether it is there
 |---|---|
 | `chatfind "text"` | find chats by title or message; emits objects |
 | `chatdigest [-Since 12h] [-AllProjects]` | what each chat did since then: working, waiting, idle, the last prompt, the queue's jobs ([a digest of the day](#a-digest-of-the-day)) |
+| `chatusage [-Days 7] [-ByProject] [-AllProjects]` | the tokens spent per day or per project, from the Claude transcripts ([usage by day](#usage-by-day)) |
+| `chatchanges ["title"] [-Turns 5] [-Since 09:00]` | the files each turn of a chat changed, newest last: the prompt, then each file with its edits ([the files a turn changed](#the-files-a-turn-changed)) |
+| `chatcache [-AllProjects]` | which chats' prompt cache is still warm, the time left and the tokens in it ([the prompt cache's clock](#the-prompt-caches-clock)) |
 | `chatdoctor` | check the install, one line per check, and the command that mends each warn or fail ([checking the install](#checking-the-install)) |
+| `chatprompts [-Save <name> [text]] [-Remove <name>] [<name>]` | keep prompts by name: list them, print one, save one (no text: the editor), drop one ([saved prompts](#saved-prompts)) |
 | `chatrm <id>` / `chatrm "title"` | delete a chat, permanently |
 | `chatarchive <id>` / `chatarchive "title"` / `chatrestore [<title>]` | put a chat away / list the archive, bring one back |
 | `chatarchive -OlderThan <days> [-WhatIf]` | put away the Claude chats idle that long, before Claude Code's own cleanup deletes them |
@@ -157,25 +163,34 @@ topic, key or login is printed, only whether it is there
 | `chatq <title\|id> [-Prompt s]` | queue a prompt for that chat; without `-Prompt` an editor tab opens |
 | `chatq <title> -Continue` | queue *"Continue from where you left off."* for a chat the limit cut off |
 | `chatq -New <folder> [<name>] [-Prompt s]` | queue a prompt for a [new chat](#a-new-chat) in that folder |
+| `chatq -New <folder> [<name>] -Worktree [-Prompt s]` | the new chat works in a git worktree of its own, on a branch of its own, beside the repo ([a chat in a worktree](#a-chat-in-a-worktree)) |
 | `chatq -AutoContinue ask\|on\|off` | once the limit is over, ask to continue what it cut off (the default); [continue each by itself](#auto-continue); or only mark them |
 | `chatq -Reserve '5h=20,week=15'` / `off` | keep that much of each usage window free: queued jobs wait past it ([a usage reserve](#a-usage-reserve)) |
+| `chatq -Checkpoint 90` / `off` | near the usage limit, chats at work write a handoff note that the continue after the reset quotes ([a checkpoint before the limit](#a-checkpoint-before-the-limit)) |
+| `chatq <title> -Prompt s -WhenSpare [30]` | run it only in the last 30 minutes (5 to 120) of the 5h window, while quota is left ([jobs for spare quota](#jobs-for-spare-quota)) |
 | `chatq <title> -Prompt s -Every 'weekdays 09:00'` | send the prompt again on a schedule: `2h`, `daily 09:00`, `mon,thu 09:00` ([a prompt that repeats](#a-prompt-that-repeats)) |
+| `chatq <title> -Use <name>` | queue a [saved prompt](#saved-prompts) by name, where `-Prompt` would go: `-New`, `-Every`, `-In` and `-At` too |
 | `chatq <title> -AutoContinue always\|never\|default` | one chat's own [auto-continue](#auto-continue) |
 | `chatq <title> -Attach a.png, b.pdf` / `-Paste` | send files, a screenshot or the clipboard with the prompt |
 | `chatq <n>` | open queued prompt *n* in the editor — edits count until it is sent |
 | `chatqlist [-Board] [-All]` | what is queued, when it sends, what ran, the usage |
+| `chatqlist -Worktrees` | the worktrees chatq made: branch, what each holds, its job's state |
 | `chatqrm <n> [-Force]` / `chatqrm -Finished` | drop a job; `-Force` cancels a running one / drop every job that is done, skipped, failed or needs input |
+| `chatqrm -Worktrees` | remove the clean worktrees of finished jobs; a branch with commits stays |
 | `chatqrun [<n>] [-Now] [-First] [-Foreground] [-Stop] [-Mode <m>] [-Sandbox <s>]` | requeue *n* (in a mode, or in a sandbox for a Codex job), move it up, stop waiting and try now, run the watcher in this console to watch, stop the watcher (a run under way ends cancelled, with no alert) |
 | `chatqlog <n> [-Raw]` | what a run did |
+| `chatrun "<command>" [-Name <n>] [-Cwd <dir>]` | run a long command in the background, hidden, past this chat and this shell; not `chatqrun`, which starts the queue ([runs](#runs)) |
+| `chatrun -Wait <ref>` / `-Stop <ref>` | say nothing until a run ends, then how it ended, with its own exit code / end it and the processes it started |
+| `chatruns [-All] [-Json]` | the runs that are open and those that ended in the last day; `-All` every one still kept |
 | `chatnotify [-Setup] [-Pair] [-Test]` | desktop, phone and command alerts, and replies from the phone; `-Setup` has all of it in a window (Windows) |
 | `chatoverlay [-Stop] [-Collapse] [-Refresh] [-Console] [-Theme dark\|light\|system] [-Print]` | every open chat, the queue and live usage in a panel that stays on top; `-Console` opens the console; every other flag (`-Unlock`/`-Lock`, `-Reset`, `-AutoStart`, `-Opacity`, `-Rows`, `-Recent` ...) is in [The overlay](#the-overlay); `charlie`, its name from 0.10.11 to 0.11.10, still works |
 | `chatconsole` | all of the above in the panel, grown into a console: write, send next or queue, continue, new chats; Esc for the panel again (Windows) |
-| `chatproviders` / `chatindex [-Provider claude\|copilot\|codex] [-Force]` | which tools were found, and the `claude` / `codex` each runs with: its path, version, and whether it came off PATH or is the VS Code extension's copy / rebuild the index; `-Force` discards the cache and re-reads every transcript |
+| `chatproviders` / `chatindex [-Provider claude\|copilot\|codex\|gemini] [-Force]` | which tools were found, and the `claude` / `codex` each runs with: its path, version, and whether it came off PATH or is the VS Code extension's copy / rebuild the index; `-Force` discards the cache and re-reads every transcript |
 | `chatinstall [-Force] [-NoRestart]` / `chatuninstall [-All [-Force]]` | add to, or drop from, your profile; `-Force` rewrites the line anyway / with `-All`, deletes the archive too; `-NoRestart` leaves a running watcher and overlay alone |
 | `chat` | cheat sheet |
 
 `chatrm` and `chatarchive` flags: `-Force` `-AllProjects` `-NoWait`
-`-DropJobs` `-Provider claude|copilot|codex`. `chatrm` has no `-Archive`
+`-DropJobs` `-Provider claude|copilot|codex|gemini`. `chatrm` has no `-Archive`
 any more: it stops and points at `chatarchive`. `chatrm` and `chatarchive`
 wait by default until the project's chats are quiet; `-NoWait` returns at
 once, and `-WaitForIdle` is still accepted, doing nothing more, for old
@@ -205,7 +220,7 @@ chatfind commit | Select-Object Provider, Title, Id, Age
 
 ## Find and delete
 
-Claude Code, Copilot Chat and Codex keep every chat on disk, and none offers a
+Claude Code, Copilot Chat, Codex and Gemini CLI keep every chat on disk, and none offers a
 per-chat delete: `claude project purge` works a whole project at a time, and
 archiving in VS Code only hides a chat. `chatrm` deletes one chat, whichever
 tool wrote it.
@@ -280,11 +295,30 @@ A chat with a prompt queued for it by `chatq` is kept, and the job named;
 ### Scope
 
 Titles match chats of the directory you are standing in — Claude by its project
-slug, Codex by the whole folder the chat ran in, Copilot by the folder name — so
-a sibling repo never answers for this one, not even `D:\b\app` for `D:\a\app`
-with Codex. `-AllProjects` widens it. Ids skip scoping: one id is one chat. A
+slug, Codex and Gemini CLI by the whole folder the chat ran in, Copilot by the
+folder name — so a sibling repo never answers for this one, not even `D:\b\app`
+for `D:\a\app` with Codex. `-AllProjects` widens it. Ids skip scoping: one id is one chat. A
 Codex chat indexed before the index kept its folder goes by the folder name
 until the next search reads it again, which it does once.
+
+### Gemini CLI chats
+
+Gemini CLI's chats (`~/.gemini/tmp/<project>/chats/session-*.jsonl`, from its
+v0.39 on) are found by `chatfind`, listed by `chatproviders` and `chatdigest`,
+and deleted by `chatrm`, with `-Provider gemini` to narrow any of them. A
+chat's title is the summary Gemini CLI wrote for it, else its first message;
+its folder is the project's, read from `~/.gemini/projects.json` or the
+`.project_root` file in its tmp folder. `GEMINI_CLI_HOME` is the folder that
+holds `.gemini`, as it is for the CLI. Only the files at the top of `chats/`
+count: a subagent's, a half-written one and the older `.json` sessions are
+left out, as is a project folder named by a hash, which has no path to
+show (it is listed with `-AllProjects`, under the group `gemini`).
+
+It is read-only so far. `chatrm` deletes the file and its index row, and leaves
+what the project keeps beside it (`logs.json`, checkpoints, `shell_history`).
+`chatarchive` keeps the chat and says so; `chatq` cannot queue a prompt into
+one, and the overlay does not show it. A chat Gemini CLI is writing is not
+checked for: delete one after its turn ends.
 
 ### Ghosts
 
@@ -498,6 +532,10 @@ PS> chatq -New . 'Release notes' -Prompt 'Draft the release notes from CHANGELOG
      its first run makes the chat; then chatq 3f9c2a1b writes to it, and claude --resume 3f9c2a1b-... opens it in a terminal
 ```
 
+With permissions from the phone on and ready, that line reads "anything
+that would ask goes to your phone" instead; on but not ready, it says
+"is denied unattended" and why.
+
 The name is optional: without it the prompt's first line names the chat.
 Everything else is as for any chat — the editor without `-Prompt`,
 `-Paste`, `-Attach`, `-Mode`, `-Model`, `-At` / `-In`, `-First`, `-WhatIf`.
@@ -540,16 +578,21 @@ A Copilot chat is found but refused: no CLI can resume one.
   turn spent, and the watcher's log says `no turn spent`. Room left is
   never taken as a yes on its own: an overload, a refused login or one
   model's own limit shows only in a turn.
-- **One job at a time, in queue order** — oldest first, `-First` jumps the line.
+- **In queue order** — oldest first, `-First` starts next. Jobs of different
+  chats go side by side, up to `parallel` at once (4 unless `data/config.json`
+  says otherwise; `"parallel": 1` is one at a time), even in one folder: two
+  runs in one repo can meet over git's lock or the same files, and `"parallel":
+  1` is how to avoid that. Two jobs for one chat go one after the other. This
+  is chatqd; the PowerShell watcher runs one job at a time.
   A continue - `-Continue`, the console's **Continue**, the reset ask,
   the phone, [auto-continue](#auto-continue) - goes ahead of the prompts
   waiting: it only picks up work the limit cut off, so it never waits
   behind prompts queued for other chats. Several go in the order they
   were queued, and a job put first still goes ahead of them.
   A Claude job never waits behind a Codex limit, nor one account behind another.
-  Jobs are never run side by side: the chats one limit cut off, continued at its
-  reset, go one after another, each once the one before it has ended - the first
-  says `sends 13:01`, each of the rest `after #n`.
+  The chats one limit cut off, continued at its reset, go side by side, up to
+  `parallel` - each says `sends 13:01`; past that, or behind a job of the same
+  chat, `after #n`.
 - **In the permission mode the chat last used**, `-Mode` overriding it for one
   job, and on the chat's own model, `-Model` overriding that. Anything that would
   ask a question is denied, since nobody is there to answer. A Codex chat has
@@ -675,6 +718,184 @@ figure stale or over 30 minutes old, nothing is held and the queue
 works as without a reserve. The setting is `usage.reserve` in
 `data/config.json`.
 
+### Jobs for spare quota
+
+```powershell
+chatq 'Parser rewrite' -Prompt 'Run the full test suite and fix what fails' -WhenSpare
+chatq 'Parser rewrite' -Prompt 'Update the changelog' -WhenSpare 45
+```
+
+A usage window that resets unused is quota thrown away. A job queued
+with `-WhenSpare` stays queued until the last 30 minutes of the Claude
+5-hour window (`-WhenSpare 45`: the last 45; 5 to 120), and goes then
+only if that window still has quota left. `chatqlist` says
+`waits for spare quota, from 14:20`. A window at or past 100 minus the
+[reserve](#a-usage-reserve)'s 5h share is used up: the job waits for its
+reset and a minute, then for the last minutes of the next window.
+With `-Every`, each repeat waits for spare quota too.
+
+The figure is the overlay's live usage, as the reserve's is, but a
+reserve lets a job go with no figure and this does not: with the overlay
+closed, or its figure stale or over 30 minutes old, or no 5-hour window
+ahead, the job waits, `chatqlist` says why, and chatq looks again every
+5 minutes. It never runs blind. Claude chats only: a Codex job is
+refused, as Codex's limit is not read here. The minutes are read from
+the line as typed, so a call from a splat or a wrapper has none to read
+and gets 30, and says so. Both watchers hold it alike
+([Get-ChatqSpareHold](src/queue.ps1),
+spare::hold).
+
+### The files a turn changed
+
+```powershell
+chatchanges                          # this project's newest Claude chat, its last 5 turns that changed files
+chatchanges 'Parser rewrite' -Turns 10
+chatchanges -Since 09:00
+```
+
+For each turn, newest last: the time and the first line of the prompt,
+then each file it edited, by its path from the chat's folder, with the
+number of edits and `created` where a Write made it. A file a subagent
+changed is counted, in the turn that was current when it did, marked
+`(2 by subagent)` ([Get-ChatTurnChanges](src/chatrm.ps1)). `-Since`
+alone lists every turn since then. It reads the transcript's Edit,
+MultiEdit, Write and NotebookEdit calls that the tool did not refuse, so
+a file changed by a command - a Bash `sed`, a formatter, `git` - is not
+on it, and a Codex chat is not read: the command says so.
+
+### The prompt cache's clock
+
+```powershell
+chatcache                  # this project, the last 24 hours
+chatcache -AllProjects
+```
+
+Claude keeps a chat's prompt cached for 5 minutes from the request that
+brought its last reply, not from the reply, which a long answer writes
+minutes later; 1 hour for a chat that writes the longer cache, and each
+request that reads it starts the time again. Resumed while warm, the prompt comes back
+cheap; once cold the whole of it is paid for again. The list is the
+chats still warm, soonest to run out first: the time left, which cache
+it is and the tokens in it, which a cold resume sends again; a chat at
+work is shown as that, with no countdown, and the cold ones are
+counted ([Get-ChatCacheState](src/chatrm.ps1)). Read from the
+transcripts, so it is a good guess, not Claude's own clock. Claude only;
+`-Provider codex` says so.
+
+### A chat in a worktree
+
+```powershell
+chatq -New D:\src\site 'Fix the parser' -Prompt 'Make the failing parser tests pass' -Worktree
+chatqlist -Worktrees
+chatqrm -Worktrees
+```
+
+Two chats in one checkout edit each other's files. With `-Worktree` the
+new chat's first run makes a git worktree beside the repo,
+`D:\src\site.chatq-worktrees\12-fix-the-parser`, on a new branch
+`chatq/12-fix-the-parser` from the HEAD of the folder's repository as it
+is when the job runs, and the chat works there. Queueing says which
+branch it starts from. The branch's name is the chat's title in
+lowercase ASCII, cut to 30 characters; a title with none (a Korean one)
+gives `chat`. The chat stays in the worktree: later prompts for it,
+and an `-Every` series on it, run there too. A subfolder given to `-New`
+is the chat's folder inside the worktree.
+
+What a worktree holds is HEAD's files and nothing else. Uncommitted
+changes in the checkout (queueing says how many stay out), untracked
+and ignored files (`.env`, `node_modules`), submodules and LFS objects
+are not set up or copied. Claude Code's own checks that keep a chat out
+of the main checkout are not in force either: a prompt that names
+absolute paths there can still edit it. VS Code lists each worktree in
+Source Control.
+
+When the job ends, its branch is named: under it in `chatqlist`, in
+`jobs.log` (`its work: branch chatq/12-fix-the-parser - 2 commits, 1
+uncommitted change`) and at the end of the done, failed and needs-input
+alerts. A branch or folder name already taken gets `-2` up to `-9`. If
+a retry comes before the chat exists, it reuses its worktree; if the
+folder was deleted by hand meanwhile, a new one is made; if git cannot
+make it, the job fails with `could not make its worktree: ...`.
+
+Refused, with nothing queued: an existing chat (Claude Code files a
+transcript under the folder it ran in, so a resumed chat cannot move to a
+worktree and stay the same chat), git not on the PATH, a folder that is
+not in a repository, a repository with no commit, one at a drive's root,
+a subfolder that is not in HEAD, and `-Every` or `-Continue` with `-New`,
+as without `-Worktree`.
+
+Nothing is removed by itself. `chatqlist -Worktrees` has a row for each,
+`#12 chatq/12-fix-the-parser  2 commits, clean  done  <path>`.
+`chatqrm -Worktrees` removes those that are done with, run on its own, and
+says what became of each branch: deleted if it never got a commit,
+kept with its commits otherwise (they are yours to merge). One is kept
+while its job, or any later job of its chat, is queued, running or needs
+input, or failed before its chat was made (`chatqrun <n>` sends it again
+there); while its chat is open; and while it holds an uncommitted change,
+the line naming the folder. Ignored files are not changes: they go with
+the folder, and the line says how many. A folder deleted by hand is
+pruned. `chatqrm <n>` of a job that made one says its worktree stays.
+Both watchers do it alike
+([Initialize-ChatqWorktree](src/queue.ps1),
+[Remove-ChatqWorktrees](src/commands.ps1)). The list is
+`data/worktrees.json`.
+
+### A checkpoint before the limit
+
+```powershell
+chatq -Checkpoint 90
+chatq -Checkpoint off
+```
+
+A chat cut off by the usage limit in the middle of a tool call often
+resumes badly from "Continue from where you left off." With a checkpoint,
+once the 5-hour or the weekly window is 90% used (50 to 99), each Claude
+chat at work is told once per window, in the middle of its turn, to
+write a short note as a message of its own - the task, what is done,
+what is half done, the next step, 15 lines at most, not in a file. If
+the limit then cuts it off, the continue sent after the reset quotes
+the note and the time it was written, and says the work after it may be
+half done. The watcher log says `continue quotes its checkpoint note
+from 13:41`. A note you answered with a prompt of your own is stale and
+not quoted; a chat that never wrote one gets the plain continue, and so
+does a continue sent a second time.
+
+It goes through a PostToolUse hook in the Claude Code plugin chatq-ask,
+there only while the checkpoint is on, so nothing is paid for it when
+off. New chats have the hook; a VS Code window needs a reload for the
+chats open in it. A small bash check in front takes about 100 ms and
+starts PowerShell only to read the usage figure, at most every 5
+minutes, or once for a chat in a window that is armed. The figure is the
+overlay's: with the overlay closed, or its figure stale or over 30
+minutes old, no chat is told. A subagent is never told, and nor is a
+turn with no tool call, or one long call that runs into the limit. If a
+chat ignores the request, or writes the note to a file, the plain
+continue goes. Claude chats on Windows only; Codex is left alone. It
+needs Git Bash, which Claude Code runs its hooks in: the command looks
+at `CLAUDE_CODE_GIT_BASH_PATH`, then at the install folder of each git on
+the PATH, and refuses, changing nothing, where none is found. It says
+`checkpoint stays off` if the plugin cannot be installed. `-Checkpoint`
+goes alone, as `-Reserve` does. The setting is `usage.checkpoint` in
+`data/config.json`, its gate and told chats are under `data/checkpoint/`
+([Get-ChatqCheckpointNote](src/queue.ps1),
+[Start-ChatqCheckpointHook](src/ask.ps1)).
+
+### Usage by day
+
+```powershell
+chatusage                          # this project, the last 7 days
+chatusage -Days 30 -ByProject -AllProjects
+```
+
+The tokens spent each day: input, output, cache write, cache read and
+turns, with a total line, read from the Claude transcripts, subagents
+included, each message counted once
+([Get-ChatUsageHistory](src/chatrm.ps1)). `-ByProject` gives a line per
+project folder instead. Counts read compact (`1.3k`,
+`2.4M`, [Format-ChatUsageCount](src/chatrm.ps1)). Tokens only, no cost:
+prices change, so multiply by the one you pay. Codex chats are not
+counted; `-Provider codex` says so.
+
 ### A prompt that repeats
 
 ```powershell
@@ -694,6 +915,27 @@ ends the series. Each new copy is a line in `jobs.log`, and `chatqlist`
 shows `repeats every 2h` under it. Not with `-New`, `-Continue`,
 `-Attach` or `-Paste`.
 
+### Saved prompts
+
+```powershell
+chatprompts -Save review 'Review the diff since the last commit'
+chatprompts -Save standup            # no text: the editor opens
+chatprompts                          # the list: name, first line, day saved
+chatprompts review                   # one, whole
+chatprompts -Remove review
+chatq 'card redesign' -Use review    # queue it
+```
+
+A name is 1 to 40 letters, digits, `.`, `_` or `-`; case does not matter,
+and saving a name again overwrites it. They live in `data/prompts.json`
+([Get-ChatqSavedPrompts](src/commands.ps1)). `-Use` goes wherever
+`-Prompt` does (`-New`, `-In`, `-At`, `-Every`), not with `-Prompt`
+itself, and Tab completes the names. A queued job keeps the text it was
+queued with, so saving the name again changes no job already waiting.
+A `-Every` series is the one exception: each repeat takes the saved
+prompt's current text while the name exists
+([Add-ChatqRepeat](src/commands.ps1)).
+
 ### When the limit is over
 
 The overlay asks, once, whether to continue the chats the limit cut off.
@@ -705,8 +947,8 @@ and one prompt offers all of them:
   three. A click on it opens [the console](#the-console) with the chats
   listed; it never answers by itself, since a toast is often clicked just
   to be rid of it;
-- **a marker** at the foot of the panel's header, a short red tile
-  with a warning triangle; rest the pointer on it and its card says
+- **a line** in the strip above the panel, a warning triangle in the
+  cut-off red; rest the pointer on it and its card says
   `limit over at 13:00 · 3 chats it cut off can continue` and names them,
   and its chip offers **continue 3** or **leave them**;
 - **the tray's menu**, at its top: **Continue 3 cut-off chats** and
@@ -720,7 +962,7 @@ and one prompt offers all of them:
 
 **Continue** queues *"Continue from where you left off."* for each chat,
 the job `chatq <title> -Continue` makes, and starts the watcher, which
-continues them one at a time, ahead of the prompts waiting (see
+continues them side by side, up to `parallel` at once, ahead of the prompts waiting (see
 [When it sends](#when-it-sends)). **Leave
 them** leaves them as they are: their rows stay red, and **Continue
 all** in the console, or `chatq <title> -Continue`, still continues one.
@@ -811,13 +1053,15 @@ background agent it started never reported back. Not one that had
 finished its turn, one you had stopped yourself with Stop or Esc - even
 with a workflow it started still running, which Claude Code 2.1.291 lets
 go on past a Stop - one working again, one you wrote to since, one with a
-job queued, or one whose process another window held all along. A tab the
+job queued, or one whose process another window held all along. A chat
+waiting on a question or a tool permission when the window went counts
+as cut off, though Claude Code writes the same *interrupted* line a Stop
+does: one written within 5 s before VS Code's own log says the window's
+extension host exited (1 s after) is the restart's. A tab the
 reload brought back counts as long as it sits idle. A window you closed
 yourself while its chats worked is offered too, as restarted: chatq
-cannot tell that close from a reload. A workflow started by a turn that
-ended only seconds before the window went may be missed: a chat whose
-last message is a finished answer is read for background work only once
-the overlay has noted it has some out.
+cannot tell that close from a reload. A chat that had finished its turn
+is still offered when a workflow or agent it started was running.
 
 **Continue** queues a prompt that says what happened - *VS Code ran out
 of memory while this chat worked, which ended its process mid-turn*; for
@@ -929,10 +1173,10 @@ quietly, and `chatrm` drops a chat's auto-continue without `-DropJobs`,
 where a job you queued still keeps the chat. Closing a chat's tab or window
 does not cancel it - that is when it is most wanted.
 
-**Taking one back:** **don't continue** on the overlay row's chip, **Don't
-continue** in the console, **Don't continue** on the phone, or `chatqrm <n>`.
-Continue - the chip's, the console's, `chatq <title> -Continue` - queues
-one again.
+**Taking one back:** the **Don't continue** reply in the chat's overlay
+card, **Don't continue** in the console, **Don't continue** on the phone, or
+`chatqrm <n>`. Continue - the card's reply, the console's,
+`chatq <title> -Continue` - queues one again.
 
 **What could surprise you:**
 - **Turning it on** covers only what the limit cuts off from then on. The
@@ -969,6 +1213,15 @@ one again.
   or less 7 days), taken from the reading's own time, so a stale reading
   says nothing; nor does a window under 10%, one open under 15 minutes,
   or one already limited.
+  When the overlay's [service badge](#the-overlay) reads a provider's
+  status page with Claude Code or Claude API (or Codex's CLI or API) not
+  operational, a line follows: `status  Claude Code: partial outage -
+  <title> (since 13:40) · <link>`, red for a major outage, grey for
+  maintenance, yellow otherwise, one a provider. Nothing when all is
+  well, when no overlay runs or it does not ask, or when its last reading
+  is over 10 minutes old ([Get-ChatqServiceStatus](src/alerts.ps1), which
+  asks no network: it reads the overlay's `data/overlay.json`).
+  `chatdoctor` has the same as its `service status` line.
 - **Job numbers** start again at #1 once no open job holds one. A failed job
   holds its number for 12 hours after it ended; after that a new job may
   take it. A finished job keeps its old number, so `chatq <n>` opens the
@@ -981,7 +1234,7 @@ one again.
   Code's preview, which follows every change the watcher writes.
 - **In VS Code's status bar**, every window with the extension says how many
   prompts are queued and when the next one sends, in the board's words:
-  `chatq 3 queued · next`, `· after #15` (the run going now), `· 16:05`,
+  `chatq 3 queued · next`, `· after #15` (a run going now), `· 16:05`,
   `· Fri 09:00`, or `· when Claude is back` while every one waits on an
   overload. A wait is the job's own - its time, a retry, a hold - or its
   lane's limit and a minute, as the watcher saw it last. A job put off for
@@ -998,8 +1251,12 @@ one again.
 
 ### The watcher
 
-One per machine, a hidden PowerShell that runs one job at a time, exits when
-the queue is empty, and is started again by the next shell after a reboot.
+One per machine, a hidden process that exits when the queue is empty and is
+started again by the next shell after a reboot. chatqd (below) runs up to
+`parallel` jobs at once, one per chat - 4 unless `data/config.json` says
+otherwise, `"parallel": 1` for one at a time; the PowerShell watcher, which
+runs where no chatqd build is in place and after a panic or a firewall
+handoff, runs one job at a time.
 While a job is due within 6 hours, or waits for its own `-At`/`-In` however
 far off, it keeps the machine from sleeping (the display still turns off,
 and a closed lid still sleeps a laptop). A longer wait - a weekly limit days
@@ -1010,9 +1267,14 @@ A native watcher, chatqd, is on its way (native/SPEC.md),
 and no build of it ships yet. A developer's build in
 `bin/<version>/<target>/` beside `data/`, or one `CHATQ_CHATQD` names, is
 started in the PowerShell watcher's place, and runs the queue itself: it
-waits, wakes and writes the board on its own, and starts a short-lived
-PowerShell for each piece of work - a run, a limit scan, an alert - that
-does that one thing and exits. While the phone's reply window is open it
+waits, wakes and writes the board on its own, and runs each job itself,
+from the checks before it to judging how it ended (1.4.0). It starts a
+short-lived PowerShell only for the work it does not do yet - finding the
+CLI, a limit scan, an alert of a kind it does not send (1.4.4 sends a run's
+own alerts, the toast included) - which does that one thing and exits, so no
+PowerShell stays alive while the CLI works. A chatqd that dies while
+judging a run's end leaves a note in `data/native/`, and the next one
+finishes the job from it. While the phone's reply window is open it
 listens itself: it reads the reply topic, logs and passes over what is
 not a reply, and starts a PowerShell only for a batch that holds one. It
 hands over to a PowerShell watcher, with what it knows in
@@ -1027,6 +1289,106 @@ aside for that version, with one `failed` alert, until
 `data/native/fuse.json` is deleted. `"watcher": "ps"` in
 `data/config.json` keeps the PowerShell watcher; `CHATQ_ENGINE` set to
 `ps` or `native` decides for one shell's launches instead.
+
+The two hooks Claude Code starts, the question hook and the permit bridge,
+have an engine of their own. Where a chatqd of this version is present they
+are chatqd's (`chatqd ask-hook`, `chatqd permit`), which takes a fraction of
+the PowerShell's start time and memory; no release stages chatqd yet, so
+until one does they are PowerShell. With no chatqd, or one that fails its
+check, they stay PowerShell, and so does a queued run's bridge. `"hooks":
+"ps"` in `data/config.json` keeps both PowerShell, and `CHATQ_ENGINE_HOOKS`
+set to `ps` or `native` decides first. It is read at the watcher's next
+start and at each run's start; a chat already open keeps the hook it began
+with until its window reloads. `"watcher"` and `"hooks"` are separate keys.
+
+## Runs
+
+`chatrun` starts a command hidden and lets go of it: it goes on when the
+chat that asked, the terminal or the Claude Code session ends. It is for a
+build, a test suite or a download that the shell that started it would
+cut off. Not `chatqrun`, which starts the queue.
+
+```powershell
+chatrun "powershell -NoProfile -File tests\run-tests.ps1" -Name tests
+chatruns                 # what runs, and what ended in the last day
+chatrun -Wait tests      # silent until it ends, then how it ended
+chatrun -Stop tests      # end it and the processes it started
+```
+
+`chatrun` answers with the run's number, its id (`20261206-101500-a3f1`),
+its name and folder, where its output goes (`data\runs\<id>.log`) and the
+two commands that wait for it and stop it. A run is named by its number
+while it is open, by its id, or by its name (the newest run of that name).
+A number is handed out again as runs end, so what a script keeps is the id.
+
+- **States.** `starting`, `running`, `done` (exit 0), `failed` (any other
+  exit, or it did not start), `stopped`, and `lost`: no exit code was
+  recorded, because the PC restarted or `chatqd run` was killed.
+  Nothing is started again by itself. A run whose supervisor is gone but
+  whose command still goes reads `running` with a line saying no exit code
+  will be recorded.
+- **The exit code of `chatrun -Wait`** is the run's own; 130 for a stopped
+  run, 255 for one that is lost, with "exit code unknown" in the line;
+  1 for no such run. The shell stays alive: nothing calls `exit`.
+- **The folder** is this shell's, unless `-Cwd` names another. The command
+  runs through `cmd.exe /d /s /c`, in one line, so `%` and `!` are cmd's.
+  Its output, stdout and stderr together, goes to `data\runs\<id>.log`,
+  raw as the command wrote it: a command that writes Korean in cp949 is
+  read as it is.
+- **What is kept.** The newest 20 ended runs, and their logs while all of
+  them take less than 200 MB; the oldest logs go first, the records stay.
+  A run still going is never touched. `chatruns -Json` prints the same
+  rows as JSON.
+- **Free text** (the command, the name, the folder) goes to chatqd in
+  environment variables, not on a command line, so Windows PowerShell 5.1
+  does not change its quotes, a trailing backslash or Korean text.
+
+**From an agent's Bash call.** The command line below needs no PowerShell
+and no quoting. Start the run, take the id from its answer, and wait for
+it as a background task, so the session hears when it ends, with its exit
+code and the last 20 lines of its output:
+
+```bash
+"<root>/bin/current/x86_64-pc-windows-msvc/chatqd.exe" run start "cargo build --release" --name build
+"<root>/bin/current/x86_64-pc-windows-msvc/chatqd.exe" run wait 20261206-101500-a3f1   # run_in_background
+```
+
+`run start` prints this second line itself (`chatqd.exe run wait <id>`,
+with the full path), ready to copy. From PowerShell
+the same is `chatrun -Wait <id>`, and from a shell that starts one for a
+command, `powershell -NoProfile -Command '. "<root>\Chat-Session-Agent-Mk5.ps1"; chatrun -Wait <id>; exit $LASTEXITCODE'`
+(single quotes, so Git Bash leaves `$LASTEXITCODE` alone; loading the
+loader that way starts no watcher). `chatqd.exe run` takes `start <command>
+[--name n] [--cwd d]`, `list [--all] [--json]` and `stop|wait <ref>`.
+
+Things to know:
+
+- **chatqd is a Windows-subsystem program with no console**, so it prints
+  only into a pipe: a Bash call, Git Bash, and PowerShell, which
+  `chatrun` and `chatruns` always give one. A plain `cmd.exe` prompt shows
+  nothing and does not wait: `chatqd.exe run list | more` there.
+- **It needs the chatqd of this version**, staged by `native\stage.ps1`.
+  With none, `chatrun` says `runs need chatqd: native\stage.ps1`; with
+  another version it says which one, and `run held`, a live run's
+  supervisor, goes on regardless. A chatqd older than runs exits 64 with
+  no text for `run`: stage a new one. Runs are Windows only for now.
+- **A run outlives the session** by being started apart from it, and by
+  asking Windows to let it leave the job object a session may be in. If
+  the host forbids that, `chatrun` adds `this run dies with its session`
+  to its answer, and the run ends with the session.
+- **`taskkill /T` is what ends a run**: a process the command started and
+  that has since lost its parent is not found.
+- **A command's own windows still open**, and the files it writes (a cargo
+  `target`, a build's output) are not under `data\`, and are yours to
+  clean up. Only the log and the record are chatq's.
+- **A secret typed in a command is kept** in `data\runs\<id>.json` as
+  typed; chatq does not hide it. A run keeps the environment of the shell
+  that started it, `ANTHROPIC_API_KEY` included.
+- **`-Go` and `-Refuse`** answer a run that something else asked chatq to
+  start and that waits for a yes. Nothing asks yet, so today they say
+  there is none.
+- **The run's end** is not alerted yet: `chatrun -Wait`, or `chatruns`,
+  is how you find out.
 
 ## Alerts
 
@@ -1083,7 +1445,7 @@ still works and does the same.
 | desktop toast | on by default (`-Toast off`); nothing leaves the PC; skipped while Character view is up (the overlay is the alert there) - the phone, your command and `alerts.log` still get it |
 | Join | keys at <https://joinjoaomgcd.appspot.com>, the **Join API** button; DPAPI-protected on Windows. The alerts about one chat are one notification on the phone, and carry chatq's icon |
 | ntfy | published as JSON, so Hangul survives; the topic works as a password — pick a long random one, or your own server with `-NtfyServer` / `-NtfyToken` |
-| your command | runs with `$env:CHATQ_EVENT`, `CHATQ_TITLE`, `CHATQ_TEXT`, `CHATQ_PRIORITY`, `CHATQ_JOB`, `CHATQ_PRESENT`; the text never goes on a command line; 30 s at most. With `-CommandLinks on` it is a phone channel as well: an alert that reaches the phone hands it the reply page's link as `$env:CHATQ_LINK` - one at the PC still runs it, with none - and it can carry a pairing, for a phone with neither Join nor ntfy over https |
+| your command | runs with `$env:CHATQ_EVENT`, `CHATQ_TITLE`, `CHATQ_TEXT`, `CHATQ_PRIORITY`, `CHATQ_JOB` (the job's `#<seq>`; none for an alert the shared reply poll sends while two or more runs go), `CHATQ_PRESENT`; the text never goes on a command line; 30 s at most. With `-CommandLinks on` it is a phone channel as well: an alert that reaches the phone hands it the reply page's link as `$env:CHATQ_LINK` - one at the PC still runs it, with none - and it can carry a pairing, for a phone with neither Join nor ntfy over https |
 
 | `chatnotify` switch | |
 |---|---|
@@ -1093,6 +1455,7 @@ still works and does the same.
 | `-Ntfy <topic>` `-NtfyServer <url>` `-NtfyToken <token>` | ntfy; offers to pair the phone, as `-ApiKey` does |
 | `-Command '<PowerShell>'` | your own command on every alert; `''` removes it |
 | `-CommandLinks on\|off` | give the command the reply link, `$env:CHATQ_LINK`, on an alert that reaches the phone; off by default, as the link is a key to the reply page and goes wherever your command sends it |
+| `-Buttons on\|off` | [answers as buttons](#buttons-on-the-notification) on ntfy's notification; on by default. They open the reply page with the answer marked and save no tap; Join's notification has none |
 | `-Toast on\|off` | the desktop toast |
 | `-QuietMinutes <n>` | how long since your last keyboard or mouse input the phone stays quiet; 5 by default, 0 never quiet |
 | `-Events done, failed, 'needs input'` | only these reach the phone - of `started`, `needs input`, `done`, `failed`, `limited`, `overloaded`, `waiting`; `all` for every one. The toast, the command and `alerts.log` still get every event, and tests, replies and the pairing push always go |
@@ -1100,11 +1463,13 @@ still works and does the same.
 | `-WhilePresent on\|off` | send to the phone while you use the PC too, as soon as it happens; off by default ([details](#chats-you-run-yourself)) |
 | `-Reply on\|off` | [answer alerts from the phone](#reply-from-the-phone); `on` with no phone paired starts a pairing |
 | `-Pair` | pair a phone, afresh ([Pairing](#pairing)); `-Reply renew` is the old name for it |
+| `-Pair -Qr` | pair by the phone's camera: the link drawn as a [QR code](#by-qr-code) in this console, no push; `-Qr` alone does the same |
 | `-Confirm 123456` | confirm the code the phone shows |
 | `-TrustJoin on\|off` | pair at once, no code, when Join alone carries the pairing alert - trusts Join's servers with control of the PC ([why](#pairing)); off by default |
 | `-ReplyPage <https URL>` | serve the reply page from a copy of your own; `''` for the default again |
 | `-UsageAt 75, 90` `-UsageAlerts on\|off` `-UsageReset on\|off` | [usage heads-ups](#usage-heads-ups): the thresholds, and the alerts around a reset |
 | `-QuietHours 00:00-07:00\|off` `-Urgent failed, 'needs input'` | [quiet hours](#quiet-hours), and what still comes through; `-Urgent none` for nothing |
+| `-Reping <min>\|off` | [a second alert](#a-second-alert-for-a-question-left-waiting) for a queued job left needing your answer, 15 to 720 minutes after it stopped, and a last one as long after that; `off` by default |
 | `-Say 'needs input', failed` `-SayLanguage auto\|en\|ko\|<code>` | [read aloud](#read-aloud) on the phone, through Join; `-Say none` for nothing |
 | `-Permit on\|off` `-PermitWait <min>` `-PermitTools <names>` | [approve a queued run's tool call from the phone](#approve-a-tool-call-from-the-phone); off by default, 10 minutes to answer (1-25), `default` for the usual tools |
 | `-Ask on\|off` `-AskWait <min>` `-Manual` | [answer Claude's questions from the phone](#answer-claudes-questions-from-the-phone) in a chat you run yourself; on by default (the watcher adds the plugin `chatq-ask` to Claude Code as it starts), held for the phone 240 minutes (5-720). `off` removes the plugin; `-Manual` prints the hook for your settings instead |
@@ -1113,6 +1478,7 @@ still works and does the same.
 | `-Listen alerts\|always` | when the PC reads the phone: while an alert is out (the default), or all the time while a phone is paired |
 | `-NewMode <mode>` | the mode a chat started from the phone runs in, then brought down to `reply.maxMode`; `default` unless set |
 | `-ReplyMaxMode keep\|<mode>` | the highest mode a phone reply runs a job in; `keep` (the default) runs it in the chat's own mode |
+| `-Tunnel <name>\|off` | [an **Open in VS Code** link](#the-whole-pc-in-vs-code-through-a-tunnel) on the board, to this PC's VS Code Remote Tunnel; none by default |
 | `-Test` | a test alert, through everything set up, even while you are at the PC; says `taps on alerts open nothing until the phone is paired` when none is |
 | `-Off` | Join, ntfy and the command off; alerts still go to `alerts.log` and the toast |
 
@@ -1120,6 +1486,7 @@ A few settings are only in `data/config.json`:
 
 | key | default | |
 |---|---|---|
+| `parallel` | `4` | at the top: how many queued jobs chatqd runs side by side, 1 to 8, one per chat; `1` runs one at a time; read at each pick, so a change needs no restart, and lowering it stops no run that is going. A value that is not a whole number counts as 4, and `chatqd.log` says so |
 | `join.perChat` | `true` | alerts about one chat share one notification on the phone, so `done` replaces `started`; `false` stacks them |
 | `join.icon` | chatq's icon | the icon URL Join shows; `""` for none |
 | `reply.hours` | `12` | how long an alert can be answered, and the watcher listens after it |
@@ -1134,6 +1501,7 @@ A few settings are only in `data/config.json`:
 | `ask.maxOpen` | `5` | 1-20; questions held for the phone at once, one hidden PowerShell each (about 130 MB) |
 | `reply.fullMax` | `30000` | the characters of a whole answer sent at most (2000 to 200000); over it the start is left out |
 | `reply.downPerDay` | `150` | whole answers sent a day at most; boards, lists and acks stop 50 after that (at most 200) |
+| `reply.tunnel` | none | this PC's VS Code Remote Tunnel name, for the board's **Open in VS Code** link (`-Tunnel`) |
 
 **The phone stays quiet while you are at the PC** — keyboard or mouse used in
 the last 5 minutes (`-QuietMinutes`, 0 turns it off) — since the toast already
@@ -1151,7 +1519,7 @@ than before.
 | `started` | ▶️ | 0 | chat, mode, first line of the prompt; `open in VS Code: do not type in it until done` when a view of the chat is still open beside the run, `open in a terminal too: do not type there until done` for a terminal's ([the handover](#a-queued-run-takes-the-tabs-place)) |
 | `needs input` | ❓ | 2 | chat, what was denied, the end of the reply; for a chat you run yourself, what it waits for and its folder |
 | `done` | ✅ | 1 | chat, how long, the end of the reply (`asks:` when it ends on a question) |
-| `failed` | ❌ | 2 | chat, why — including a refused login, in the CLI's own words, or giving up |
+| `failed` | ❌ | 2 | chat, why — including a refused login, in the CLI's own words, or giving up. `folder gone - moved or renamed? queue it again` is always sent, even at the PC or in quiet hours: the job never runs in another folder, and the job's reason names the one the chat works in now |
 | `limited` | ⏸️ | 0 | the limit came back mid-run; when it continues. Or a chat you run yourself the limit cut off, and when [auto-continue](#auto-continue) continues it - in place of its `done` |
 | `overloaded` | ⚠️ | 0 | a 529, or a Codex 5xx or "at capacity"; what status.claude.com says, for Claude; a reminder after 6 h |
 | `waiting` | ⏳ | 0 | a queued prompt's chat has been busy for 2 h - or held by an agent or workflow it started, or by its tab in front of you; chatq waits until it is free |
@@ -1184,10 +1552,13 @@ now...? (y/n)` in a console, one line saying how otherwise), and
 `chatnotify` and `-Test` say `taps on alerts open nothing until the phone is
 paired` until it is. From then on every phone alert
 carries a link: tap the notification, and a page opens on the phone with the chat's
-title, the job's number and the event. Type the chat's next prompt and press
-**Send**, or press one of the buttons the alert offers:
+title, the job's number and the event. Type the chat's next prompt, or pick
+one of the choices the alert offers, and press **Send**: one Send sends the
+choice that is picked. **Status** is a link in the foot, one tap, and is
+not among the choices below (it is the only one when nothing else is
+offered):
 
-| alert | buttons |
+| alert | choices |
 |---|---|
 | `done`, `limited`, `overloaded`, `waiting` | **Send** · Status |
 | `limited`, a continue queued - auto-continue's, or a run of chatq's the limit cut | **Send** (goes after the continue) · Don't continue · Status |
@@ -1200,7 +1571,12 @@ title, the job's number and the event. Type the chat's next prompt and press
 | `usage`, a reset coming | **Send now** · Status |
 | `usage`, any other; `summary` | **Status** |
 
-- **Send** queues the text as the chat's next prompt, as `chatq` would. A
+- **Send** is the one button. With more than one choice they show as rows
+  (a radio group) and Send sends the ticked one; a message goes as **My
+  message**. Nothing is ticked for an alert that offers only an act, and
+  Send stays off until one is. After an act the pick goes back to its
+  default, so a second tap on Send does not repeat a Skip or a Stop.
+  Sending the message queues the text as the chat's next prompt, as `chatq` would. A
   `needs input` job answered this way is skipped, "answered from the phone
   with #13". Links in the text are written so that none resolves: nothing in
   `data/queue` comes along with it. The same words for the same chat, while a
@@ -1208,20 +1584,52 @@ title, the job's number and the event. Type the chat's next prompt and press
   `the same reply is already queued as #22`. The same words after the first
   finished queue as before. After a Send the button reads **Send again**
   while the box holds those words; its first tap asks (`Tap again to send it
-  twice`), so a double tap's second half does not send it.
+  twice`), so a double tap's second half does not send it. Picking another
+  choice drops that ask.
 - **Continue** and **Retry** queue the job again - as "continue" when its
   prompt already reached the chat, else with its prompt.
 - **Allow edits & continue** queues a `needs input` Claude job again in
   `acceptEdits`, when its mode was below that.
 - **Skip** skips a job queued, failed or waiting on input; **Stop** stops
-  a running one. These, and Send again, take a second tap, at least half
-  a second after the first, so a double tap does neither. **Don't
+  a running one. Picking the choice and tapping Send are the two taps:
+  there is no "Tap again" on these, and Send sends once, so a double tap
+  does nothing more. Only Send again keeps its own second tap. **Don't
   continue** is a skip too: the continue auto-continue queued goes, and
   that cut-off is not queued again.
-- **Status** answers with the status line, each open job and the usage.
+- **Status** (the link in the foot) answers with the status line, each
+  open job and the usage.
 - **Send a test reply** answers with `reply reached <PC> after 3 s`: the
   whole way back, checked. `chatnotify -Test`, then a tap on the test
   alert, is the way to try it.
+
+#### Buttons on the notification
+
+ntfy's notification shows the choices as buttons, so they are on the lock
+screen: a `needs input` alert shows Continue, Allow edits and Skip (a Codex
+chat has no Allow edits), a `failed` one Retry and Skip, a permission
+request Allow once and Deny, a limit with a continue queued Don't continue,
+and a usage heads-up that a reset is near Send now. A button opens the
+alert's own page with that answer marked - its row outlined, and `Chosen
+on the notification - pick Continue, then Send` - and you pick it and tap
+Send there. The mark only marks: it picks nothing, focuses nothing and
+sends nothing.
+**The buttons save no taps.** Only the page holds the phone's key, and a
+button that answered by itself would have to carry something the ntfy
+server could read and anyone who reads the topic could use; chatq does not
+do that. The gain is seeing the choices without opening the page, and the
+page opening with one marked. The marked answer is sent the way any pick
+is: pick it, then Send. If the page no longer
+offers that answer (a permission's deadline passed, the job moved on), it
+says `The notification's answer is not offered here now - pick one below`
+and marks nothing.
+
+ntfy only: Join's notification has no buttons, and neither has the pairing
+push or any other alert. They need ntfy over https, a paired phone and
+Reply on; `chatnotify` says `on, but none show` when it is missing. A push
+that would pass 8000 bytes goes without its buttons, with its link.
+`chatnotify -Buttons off` takes them away (`phoneButtons` in
+`config.json`); `-Buttons on` brings them back. There is no control for it
+in the setup window yet.
 
 The page seals what you send on the phone - AES-256 and an HMAC-SHA256,
 under a key made from the phone's own key and that alert's id - and posts it
@@ -1285,7 +1693,7 @@ be answered.
 **Refusals.** A reply to an alert that expired, a reply the phone's clock
 says was sent more than an hour ago - 10 for **Status** and a whole
 answer asked again - and the 21st reply to one alert do nothing; the phone
-is told so, at most once per alert every 10 minutes, with no link. The same message posted again runs once. The
+is told so each time, with no link; of a too-old reply at most once per alert every 10 minutes, since an old message posted again looks the same. The same message posted again runs once. The
 text is 8,000 characters at most (the page stops at about 2,900 bytes).
 `chatnotify -Reply off` keeps the phone paired but makes every alert out
 there dead, and stops the listening; `-Reply on` picks up again with no new
@@ -1331,9 +1739,14 @@ last prompt on.
 Over `reply.fullMax` (30,000 characters) the start is left out, since the
 conclusion is at the end, and the page says how much. The PC sends it just
 before the push, so it is usually there as the page opens; the page looks
-for 30 s, and then offers **Ask the PC for it**, which has it sent again
-while the watcher listens - also once ntfy.sh has dropped it (12 hours, or
-3 for a long one). The page keeps none of it: a reload fetches it again.
+for 30 s, and then asks the PC for it itself, once, with no button: the PC
+sends it again while the watcher listens - also once ntfy.sh has dropped it
+(12 hours, or 3 for a long one). An alert that came without the whole answer
+asks as it opens. This is the one thing the page sends without a tap: the
+act `read`, sealed and bound to the alert, at most once per alert opened,
+and it changes nothing on the PC. If it fails or the PC does not answer, the
+page says so in words and does not ask again. The page keeps none of it: a
+reload fetches it again.
 Nothing is sent for other events, past the day's `reply.downPerDay` (150),
 or with `-FullText off` - **Show Claude's whole answer on the phone** in
 the setup window.
@@ -1433,7 +1846,9 @@ is closed - ...`. The page goes back to a board asked for afresh - the
 older chats too - and keeps the text for when the chat is opened again. In
 an hour the PC takes 120
 boards, 30 lists and statuses, and 20 changes, 5 of them new chats, from
-the phone; a refusal is told once a minute at most. Everything it queues or
+the phone; a refusal is told once a minute at most, and one of a change is
+pushed as well, with no link, so it reaches you with the page closed or
+the phone locked. Everything it queues or
 requeues runs within `reply.maxMode`, and `data/logs/replies.log` names
 each act and handle, never a text, title or folder. `-Compose off` turns
 the board off - status aside - and takes the chat list out of what the
@@ -1451,6 +1866,73 @@ board says `Few refreshes left today` when fewer than 20 remain. The
 page needs `DecompressionStream` - Chrome 103, Safari 16.4, Firefox 113 or
 later - and says so where it is missing; the rest of the page still works.
 A phone paired on 0.8.0 needs no new pairing.
+
+The rest of what the channel lives within (checked 2026-09-26, ntfy.sh's
+account endpoint and docs; re-check when it changes its free tier):
+attachments 20 MB live per address and 350 MB a day of bandwidth; the
+request rate is a burst of 60 and then one per 5 s (its FAQ says 10 s;
+chatq designs for 10 s, so the hot poll of 6 s for two minutes lives off
+the burst). ntfy.sh sends `Access-Control-Allow-Origin: *` on
+`/<topic>/json` and `/file/...`, so the reply page fetches with mode
+`cors` and credentials `omit` under its `connect-src https:` policy with
+no change to it. The page inflates with an output cap of 4 MB.
+
+### The whole PC in VS Code, through a tunnel
+
+VS Code's own [Remote Tunnels](https://code.visualstudio.com/docs/remote/tunnels)
+open this PC's folders, files, diffs and terminal in a browser, at
+`https://vscode.dev/tunnel/<name>`. That and chatq's alerts do different
+halves of the same job, so they go together:
+
+| | wakes the phone | what you can do there | what it needs |
+|---|---|---|---|
+| chatq's alerts and board | yes: Join or ntfy | answer, send, skip, stop, retry, allow, start a chat - Claude and Codex, queued runs too | a paired phone; no account of chatq's |
+| a VS Code tunnel | no: its docs describe no push | everything VS Code does: edit, read a diff, run a terminal | `code tunnel` running, the PC awake, the same GitHub or Microsoft sign-in on the phone |
+| Claude Code's Remote Control | yes: the Claude app | a Claude chat you run yourself, its permission prompts too | a Pro, Max, Team or Enterprise plan, and that chat's process running |
+
+(The tunnel's and Remote Control's rows are from their own docs, checked
+2026-12-14; neither was run for this.)
+
+The board leaves out by design what a tunnel is for:
+editing or browsing files, reading a diff, a terminal. So with a tunnel
+on this PC, tell chatq its name:
+
+```powershell
+chatnotify -Tunnel my-pc      # the name code tunnel gave this PC; -Tunnel off takes it away
+```
+
+The setup window has it too: **VS Code tunnel on this PC**, under
+Replies; emptied, it is off.
+
+The board's foot then has **Open in VS Code**, which opens
+`https://vscode.dev/tunnel/my-pc` in a new tab. An alert wakes the
+phone, the board does the quick thing, and the link is one tap to the
+rest.
+
+- **chatq does not start the tunnel**, sign in to it or keep the PC
+  awake for it. Start it yourself: `code tunnel`, or `code tunnel service
+  install` to have it there after a restart. The link is only as good as
+  the tunnel: with none running, vscode.dev says so.
+- **The link opens the PC, not the chat.** vscode.dev's documented
+  address takes a machine and a folder, nothing that names a file, a
+  command or a chat, and the folder half was not tried with a Windows
+  path yet (FUTURE_WORK.md, "The board's tunnel link: a chat's own
+  folder").
+- **The name travels sealed.** It goes on the board alone, through the
+  down topic, never in a push's text or link, which Join and ntfy can
+  read. The tap itself is an ordinary visit to vscode.dev, sent with no
+  referrer; what you do there is under your GitHub or Microsoft sign-in,
+  not the phone's pairing, so the phone's key gains nothing.
+- **In the tunnel's window the Claude Code and Codex panels may not
+  draw** on a phone's browser (reported in their issue trackers through
+  2026; not tried here). The terminal is the way that does not depend on
+  them: `claude --resume` there.
+- **chatq's extension is not in that window.** It runs on the PC's own
+  VS Code only (`extensionKind` `ui`, no web build); the board is chatq's
+  phone side.
+- **Working at another computer through the tunnel**, this PC sees no
+  keyboard or mouse, takes you for away, and sends the phone its alerts.
+  That is meant: this PC's toast is not where you are.
 
 ### Approve a tool call from the phone
 
@@ -1471,7 +1953,7 @@ the run asks the phone instead and waits:
    a backtick, `|`, `;`, `&`, `<` or `>` is code, and is shown as it is.
    When anything was hidden, or the call was cut to fit, the page says *Not
    all of this call is shown* - if you cannot tell what it does, Deny.
-3. **Allow once** (a second tap, as Stop takes) runs that one call as shown,
+3. **Allow once** (pick it, then Send) runs that one call as shown,
    and the run goes on within about 10 seconds. **Deny** - with a note for
    Claude if you like - tells Claude no; it goes on without it, and the job
    ends `done`, its alert saying `you denied Bash(git push)`.
@@ -1570,7 +2052,8 @@ goes, once the PC has answered. How it works:
    front of it: the dialog is there at once, as always. The hook holds the
    question for the phone for `ask.waitMinutes` (240).
 3. On the phone, pick an option per question - or type your own under
-   **Other** - and tap **Send answer**, a second tap to confirm. The PC
+   **Other** - and tap **Send**: the question has no button of its own,
+   **My answer** is the first choice and the one Send sends it. The PC
    reads it within about 20 seconds, the hook gives it to Claude, and the
    dialog closes.
 4. **The first answer counts,** the PC's or the phone's. If you answer at the
@@ -1684,6 +2167,35 @@ your phone, pair again. Off by default (`reply.trustJoin`). With any other
 channel set up, the code is asked as before. A reply page served from your
 own copy (`-ReplyPage`) still shows the code until it is updated; the PC
 pairs all the same.
+
+#### By QR code
+
+`chatnotify -Pair -Qr` (or `-Qr` alone) pairs by the phone's camera
+instead of a push: the same link is drawn as a QR code in the console,
+black on white, with `scan this with the phone's camera by 14:32, then
+Pair on the page that opens`. Scan it, tap **Pair** on the page, and
+confirm the six-digit code at the PC as before (`-Confirm 123456`, or the
+y/n that console asks); `-TrustJoin` does not apply, so the QR code always
+asks for the code. `-Reply on -Qr` pairs this way only when no phone is
+paired; a paired phone stays.
+
+Treat the QR code on the screen as you treat the typed code. It carries the
+same link the push does, so it holds no secret: whoever sees it can only
+ask to pair, and an answer pairs only when you confirm its code, so confirm
+only the code your own phone shows. It stops working after 15 minutes, once
+a phone is paired, or when a newer pairing starts, and pairing it replaces
+this PC's pairing as `-Pair` does.
+
+It needs a console window that can show it: Windows Terminal, or a console
+whose font draws a block character one column wide (not a Korean, Chinese
+or Japanese console font), at least as wide as the code (about 90 columns,
+more for a long `-ReplyPage`; zoom out with Ctrl+minus if not), and not
+redirected. Each refusal says why and changes nothing - the phone paired
+before still works - and `chatnotify -Pair` sends the push instead. A window
+shorter than the code draws it anyway, with a line to zoom out. The camera
+opens the phone's default browser: if the key lives in another browser,
+open the page in that one, or taps on alerts there say `unpaired`. There is
+no QR code in the setup window yet.
 
 **Pairing again replaces this PC's pairing.** Each `-Pair` makes a new reply
 topic and drops the old phone's key at once, so the pairing the phone had
@@ -1799,7 +2311,7 @@ Three alerts under one event, `📊 Mk.5 · usage`:
 | kind | when | says |
 |---|---|---|
 | threshold | a 5-hour or weekly window, Claude's or Codex's, reaches `-UsageAt` (90%) | `Claude 5h at 91% · resets 13:00 · 3 queued` |
-| soon | a limit resets in 10 minutes with prompts queued in it | `Claude resets 13:00 · 3 queued · they go then, one at a time` - with **Send now** |
+| soon | a limit resets in 10 minutes with prompts queued in it | `Claude resets 13:00 · 3 queued · they go then, 3 at once` - with **Send now**; `one at a time` where one chat goes at a time (`"parallel": 1`, or all in one chat), `2 at a time` where more are queued than the 2 that can go |
 | reset | a limit reset with two or more prompts queued | `Claude limit reset · 3 queued · sending #12 now` |
 
 - **Threshold** comes from [the overlay](#the-overlay), which already asks
@@ -1841,6 +2353,25 @@ always go, and so does a
 [permission request](#approve-a-tool-call-from-the-phone): a run waits on
 it, and a held one could only run out. The summary answers no particular job - **Status** lists them,
 and `chatqrun <n>` works at the PC.
+
+### A second alert for a question left waiting
+
+```powershell
+chatnotify -Reping 30       # 15 to 720 minutes
+chatnotify -Reping off      # the default
+```
+
+A queued job that stopped on `needs input` and was not answered sends
+that alert again after the time set, worded `still waiting on you`, and
+a last one as long after that; then no more. An answer typed at the PC,
+a reply queued from the phone, or the job removed or run again stops it,
+and a job that stops again starts afresh. A reminder more than three
+hours overdue is skipped, so switching it on does not ping old jobs. Both
+watchers send them and stay up for the next one
+([Invoke-ChatqReping](src/watcher.ps1)); one that falls due while another
+job runs goes when that job ends. Presence and
+[quiet hours](#quiet-hours) apply as to any alert. Only queued jobs: a
+chat you run yourself gets no reminder.
 
 ### Read aloud
 
@@ -1910,6 +2441,7 @@ never sees it.
 | a permission request | Join, and an ntfy alert topic, get the chat's title, the kind of call (`asks to run a command`) and a card sealed for the phone: the command, Claude's description of it and the digest it must be answered with, AES-256 under an HMAC with keys from the phone's key and the alert's id - the other direction's own keys. Neither can read or change it. The answer goes back sealed through the reply topic, as every reply does |
 | a question | Join, and an ntfy alert topic, get only `waiting on you: input needed (a question)`. The question and its options travel only on the sealed down topic, and your answer only as a sealed reply through the reply topic ([answer it](#answer-claudes-questions-from-the-phone)) |
 | ntfy.sh, the down topic | what the PC sends the phone - [whole answers](#the-whole-answer), [boards](#the-board-any-chat-from-the-phone), acks: when each went and how long it is once compressed, never a title, folder, prompt or answer. A long answer's sealed file for 3 hours. Neither topic's name is in any push, and nothing but timing ties the two together. Join sees two more fields in each alert's link, `f=1` and `o=<time>` |
+| vscode.dev, with `-Tunnel` | nothing from chatq: the tunnel's name goes to the phone on the sealed board only. A tap on **Open in VS Code** is your own visit to vscode.dev, with no referrer, under your GitHub or Microsoft sign-in |
 | GitHub Pages | only that the page was loaded. It is one static file that loads nothing else and posts only to the reply topic; the part of the link after `#`, which says which alert, never leaves the phone. The phone keeps its key in the browser, in IndexedDB, as a key that will not export - in `localStorage` only where there is no IndexedDB, and the page says so |
 
 **The page's site is shared.** A browser keeps the key per site, and every
@@ -1946,7 +2478,10 @@ Windows no wider than a chat's tile, about 150 units:
   paid plan); Copilot's monthly chat and code quotas, or premium requests on
   a paid plan. On Windows each is a gauge: a thin bar a window, filled to
   its percent, amber or red as Claude's own usage view would colour it -
-  red at the limit, faint for a figure gone stale - and no words. Rest the
+  red at the limit, faint for a figure gone stale - and no words. Over
+  them a thinner line fills as the time to the next
+  reset (the 5h window's or the week's, whichever comes first) runs out,
+  in Character view's EXP colour. Rest the
   pointer on it and its card comes up: the usage line, numbers alone -
   each window's percent, when one resets (the latest of a window at its
   limit, else the 5h one) and when the figure is from. With two providers
@@ -2027,13 +2562,15 @@ Windows no wider than a chat's tile, about 150 units:
   Windows handed off to Windows Terminal (its default-terminal setting)
   cannot be matched, so that chat gets the dot even with its tab in front.
   The chip clears the dot once its open sent the window its request -
-  `ended 0`, `25`, `40` or `41` in `overlay.log`; a chat turned away (one
+  `ended 0`, `25`, `40` or `41` in `overlay.log` - or opened the chat
+  itself (`22`, below); a chat turned away (one
   at work, `10`, a terminal's, or one someone's own `claude -p` is running
   in, `15`), a queued run's live view opened instead (`16` - it does not
   show the turn you missed), a chat Claude Code never lists (`21` - every
   one **+ New chat** made: its window offers it in a terminal instead of a
   tab, and the tray says so; `26`, `42` or `43` when that window was not
-  brought forward either), an open that failed before the request, or
+  brought forward either; `23` when no window took it and the console
+  the overlay started for it failed), an open that failed before the request, or
   one with no answer in 60 seconds leaves it. A new turn, or its session ending, clears it too. The
   overlay keeps it in memory only, so a restart clears every dot. A
   Mark unread on the tab in front holds until you leave it and come back.
@@ -2053,23 +2590,53 @@ Windows no wider than a chat's tile, about 150 units:
   out) - under its name, and the same in full in the chip's tooltip; in the
   console and `chatoverlay -Print` on its row. Every tile is as wide, whatever its mark or
   clock.
-- **Warnings as markers, their words on a card.** On Windows nothing on
-  the panel is a line of words but `+N more`, `Recent` and `no chats
-  open`: every notice is a short tile of its own, about a Recent line
-  tall, in its colour, holding a glyph alone - a warning triangle for a
-  warning, a ring with a cross for an error, a ring with `i` for what is
-  only said, an open padlock while the WPF panel is unlocked (the native panel
-  has no lock). Rest the pointer
-  on it and its card comes up beside the panel, as a chat's does, with a
-  word in its colour - **MEMORY**, **LEAK**, **WATCHER**, **NEXT**,
-  **ERROR**, **CONTINUE?**, **RELOAD?**, **OPENING**, **UNLOCKED** (WPF) - and
-  the words in full, kept up as they change. The notes and the limit's
-  ask sit in the header, under the usage gauges; a reload's ask, what
-  the chip said and the WPF panel's unlocked hint at the foot, under every row. Folded to one line, the
-  header's markers are drawn under it, a rest away still. `chatoverlay
+- **Warnings in a strip above the panel, their words on a card.** On
+  Windows the panel itself is a line of words only for `+N more`,
+  `Recent` and `no chats open`: every notice is a line of its own in a
+  strip over the panel's top edge - a glyph in its colour, a warning
+  triangle for a warning, a ring with a cross for an error, a ring with
+  `i` for what is only said, an open padlock while the WPF panel is
+  unlocked (the native panel has no lock), then the first line of its
+  words, cut with an ellipsis where the panel's width runs out. The strip
+  has no box and no ground, and it is not the panel's: a notice coming or
+  going never changes the panel's height, and the panel's right area is
+  not left blank. A thin rim from the other end of the scale round
+  each glyph and word keeps a line readable over a light window or a
+  busy wallpaper. Rest the pointer on a line and its card comes up
+  beside it, as a chat's does, with a word in its colour - **MEMORY**,
+  **LEAK**, **WATCHER**, **NEXT**, **ERROR**, **CONTINUE?**, **RELOAD?**,
+  **OPENING**, **UNLOCKED** (WPF) - and the words in full, kept up as
+  they change. The strip's order is the notes, the limit's ask, each
+  reload's ask, then what the chip said (and the WPF panel's unlocked
+  hint). It stands above the panel, a few units clear of its edge, and
+  under it where the screen's top is too near; it is there in Panel view,
+  folded or not, and Character view has its own notes. `chatoverlay
   -Print` and the macOS panel keep their lines of words.
-- **The ask, once the limit is over:** a marker at the foot of the header,
-  in the cut-off red, its card saying `limit over at 13:00 · 3 chats
+- <a id="a-service-incident-badge"></a>**A service-incident badge.** On
+  Windows the overlay host asks status.claude.com about every 2 minutes
+  (status.openai.com too while Codex's home folder exists) and, when
+  Claude Code or Claude API (Codex: CLI or Codex API) is not operational,
+  adds a note: a strip line with the word **STATUS** on its card -
+  `Claude Code: partial outage - <title>`, then the incident's title,
+  its state and `since HH:mm`, its link, and which page was read when.
+  The component's own status decides: an open incident on a component
+  that reads operational shows nothing, and a component in trouble with
+  no incident shows the badge with no title and the page as its link.
+  A major outage is red, a partial outage or degraded performance amber,
+  maintenance dim; it is never filed as ERROR and never raises the red
+  `!` box. It goes with the first good read where all is operational,
+  10 minutes after the last reading (a failed read, the network down,
+  never makes a badge and never clears one early), or when the setting is
+  off. There is no click to open the link (the card shows it) and no
+  alert, balloon or push. A failed read backs off 2, 4, 8, then 15
+  minutes; a restart of the host takes the fresh readings back. The
+  console has no badge yet and macOS none (FUTURE_WORK.md, DEFERRED.md
+  "The service badge without the Rust host"). `chatoverlay -ServiceStatus
+  on|off` ([Get-ChatqServiceStatus](src/alerts.ps1), `chatqlist`,
+  `chatdoctor`); the after-a-529 status check of the watcher is
+  unchanged.
+- **The ask, once the limit is over:** a line in the strip above the
+  panel, in the cut-off red, its card saying `limit over at 13:00 · 3 chats
   it cut off can continue` and naming the chats, and those left to a
   terminal. Rest on it for its chip - **continue 3** or **leave them** -
   which comes and arms as the open chip does, its words just outside the
@@ -2156,7 +2723,7 @@ bring it back during it, until the next one.
 runs out of memory dies, and takes every chat it ran with it
 ([When a reload cut chats off](#when-a-reload-cut-chats-off)). So once
 95% of what Windows can hand out - memory and page file together, its
-commit limit - is in use, the panel's first marker, an amber warning
+commit limit - is in use, the strip's first line, an amber warning
 triangle, says so on its card, naming the programs that hold the most:
 `memory low: 96% used, 3.5 GB left - most: Code 9.8 GB, claude 3.1 GB`.
 The tray says it once in a balloon, and not again within 15 minutes;
@@ -2171,7 +2738,7 @@ it is too late to close it. Once a minute it reads each process's
 memory, and a process grown 2 GB or more since its figure 10 minutes
 back is said - `WINWORD grew 6.1 GB in 10 min, now 15.8 GB (pid 33188) -
 it may be leaking` - in `overlay.log`, in a tray balloon, and in an
-amber marker while it keeps growing. Each program once in 30 minutes. A
+amber line in the strip while it keeps growing. Each program once in 30 minutes. A
 process each, not a program's sum, so more VS Code windows, chats or
 compilers are not a leak; one not running 10 minutes back is not
 counted. `overlay.leakGB` sets the amount; 0 turns it off.
@@ -2231,7 +2798,7 @@ The buttons, left to right, ending in minimize, maximize and × as on any
 window's caption:
 - **collapse** (a chevron): folds the panel to one line - how many chats wait,
   work or sit idle, wrapped to the panel's width - with the usage gauges
-  and the header's markers under it, and back;
+  and the gauges under it, and back;
 - **refresh** (a circular arrow): asks Claude, Codex and Copilot for usage
   now. It turns while it asks, and Claude's gauge's card - the gauge drawn
   while a Claude chat is open - reads `asking...`, then `checked 22:22:01`
@@ -2280,13 +2847,19 @@ the chat, or **watch** its run while a queued prompt runs in it - and
 where it can't delete - lit under the pointer (the PowerShell panel's; the
 Rust host's tile has no bin, it is swiped away: see Delete a chat from its row). Press a tile and move it a few pixels up or down to drag the panel, as
 from the bar; let go without moving and it opens. A pointer sweeping
-across brings up nothing, and it shows once per visit to a row. Where it
-came up under the pointer, a click in its first 300 ms does not count - it
-was on its way to what is under the panel before the chip could be seen -
-and **click again** shows (beside the bin on the PowerShell panel, on the tile's right part on the Rust host); one after that counts, as does
-any once the pointer has been off it. From the click on, till the open ends, the row's mark (a
+across brings up nothing, and it shows once per visit to a row. The ring
+comes up on the very tile the pointer rested on, so the first click
+opens, however soon. An answer word of the strip's lines (the ask's
+**continue 3** and **leave them**, a reload's **reload** and **later**)
+that comes up under the pointer does not count a click in its first
+300 ms - it was on its way to what is under the panel before the word
+could be seen - and **click again** shows in the word's place; one after
+that counts, as does any once the pointer has been off it. (A cut-off
+chat's answers are not chip words: they are replies in its card, below,
+and need no wait - one lights under the pointer before it can be
+clicked.) From the click on, till the open ends, the row's mark (a
 Recent line's dot) is a turning wheel in Panel view, hovered or not, and a
-marker at the foot of the panel, under every row, says on its card - and
+line in the strip above the panel says on its card - and
 the chat's own card says too -
 `opening '<title>'`, then `now tracking '<title>'` for 5 s, or
 why not, in amber, for 20 s - held, a terminal's, no `code`, a crash of the
@@ -2294,7 +2867,11 @@ open's own PowerShell (its exit code), no answer in 60 s. Under every
 row, no row moves as it comes and goes - a second click lands where the
 first did; at the screen's foot its coming takes a Recent line, or the
 last row, as any row past the room would. The tray says
-the same for all but a plain open. Clicked, it:
+the same for all but a plain open. The open runs inside the overlay, so
+the chat's window is usually in front within a second, and the wheel
+stops once it is (the console's Open runs the same way). `CHATQ_OPEN=ps`, set
+before the overlay starts, runs it in a hidden PowerShell instead, as
+before 1.3.21 (much slower). Clicked, it:
 - asks the window that has the chat to open it in an editor tab of its
   own, or to bring forward the tab that already shows it
   ([the extension](#chats-open-in-vs-code-and-the-extension) does it). It
@@ -2341,20 +2918,20 @@ the same for all but a plain open. Clicked, it:
   through the run, a second writer beside it. The tray says `its live
   view opens in VS Code`.
 
-**On a cut-off row** the chip has a second one beside open, whatever
-[auto-continue](#auto-continue) is set to: **don't continue** while a
-continue it queued waits - it removes that continue, and this cut-off is
-not queued again - else **continue**, which queues one you asked for. With
-auto-continue off or asking, its card keeps the plain `cut off - resets
-13:00` words, and **continue** is still there. A chat a terminal's
-`claude` holds gets no **continue**, in any mode: Claude Code's own wait
+**On a cut-off row** the chip is the ring alone, and the card has the
+answers, as two replies at its foot, whatever [auto-continue](#auto-continue)
+is set to: **Don't continue** while a continue it queued waits - it
+removes that continue, and this cut-off is not queued again - else
+**Continue from where you left off.**, which queues one you asked for.
+With auto-continue off or asking, its card keeps the plain `cut off -
+resets 13:00` words, and the continue is still there. A chat a terminal's
+`claude` holds gets no continue, in any mode: Claude Code's own wait
 continues it there, and a continue queued too would be a second writer.
-They sit just outside the panel on its roomier side, never over the
-tile, and the card goes out past them when it is on that side too. Their tooltip says the
-card's words in full. A click
-counts only when it goes down and up on the same chip - the banner's two
-answers too - and neither takes a chat's unread dot away. The tray says
-what was done.
+Nothing stands outside the panel for a cut-off row, so the card sits
+beside the panel with only its usual gap. A reply is clicked when it goes
+down and up on the same bubble - and so are the banner's two answers, still
+chip words just outside the panel - and neither takes a chat's unread dot
+away. The tray says what was done.
 
 **What a chat is doing, from its row.** On Windows, as the chip comes up
 on a row, a card comes up just beside the panel: level with the row, on
@@ -2364,32 +2941,57 @@ card hangs under the gauge instead, or sits over it where the screen's
 foot leaves no room. It goes as the chip
 does, 500 ms after the pointer leaves the row and the card (back on either
 within that, it stays). A queued prompt's own row
-gets one too, and so does a marker; none comes while the settings box
+gets one too, and so does a line of the strip above the panel; none comes while the settings box
 is open, the panel is being dragged, or the console is up, and folded to
-one line only a gauge's or a marker's does. Like the chip it takes no focus and is in neither Alt+Tab
-nor the taskbar, and the mouse goes through it: it is read, never
-clicked. It has the panel's look and opacity, and is shaped as a speech
+one line only a gauge's or a strip line's does. Like the chip it takes no focus and is in neither Alt+Tab
+nor the taskbar. It is read, and a click on it opens the chat - but for a
+run of calls' chip and a reply, which do their own. It has the panel's look and opacity, and is shaped as a speech
 bubble with its tail at the row's middle. It says:
 - whose it is, the row being its tile alone: the chat's project, bold in
   the project colour, on a line of its own, and under it its title, two
   lines at most; under them, dim,
   what the row's words say that the line below does not - a queued
   prompt's place, say - then a rule;
-- what the chat does now, under a word in its state's colour: **NOW**
-  and the tool call at work - `Bash  git status --short`, a file by its
-  path from the chat's folder - with a clock for how long that call has
-  run, or between calls the row's words; **WAITS** and what it waits on -
-  `Allow Bash` and the command, `Asks` and the question,
-  `Plan to approve` and the plan's first line - else the row's words;
-  **RUNNING** for a queued prompt's run; **FINISHED**, or **STOPPED**
-  where you stopped it, and when; **CUT OFF** and the reset; **QUEUED**
-  and when it sends;
-- **EARLIER**, the three calls before, the newest first, and **TASKS**,
-  how far its todo list has got - `1 of 3 · Writing the card` - while
-  items are left;
-- **YOU**, your newest prompt, dimmed, three lines at most, and
-  **CLAUDE**, the end of Claude's newest words, five lines at most, each
-  with its time: `14:05`, `Tue 14:05` within the week, `Oct 3` before.
+- **TASKS**, how far its todo list has got - `1 of 3 · Writing the
+  card` - while items are left;
+- then the chat as it went, oldest first, in the phone's message
+  bubbles in both views: Claude's at the left, yours at the right, each
+  with its time beside it, small and faint: `14:05`, `Tue 14:05` within
+  the week, `Oct 3` before. Your prompts are three lines at most,
+  Claude's words five. Between them, in the order they happened, every
+  tool call the card read (up to 40, the newest) in a small bubble of
+  its own at the left, the tool and what the call said it was for (its
+  `description`), else a file's name, else what it works on:
+  `Bash  Show the changed files`. Two calls or more in a row are one chip,
+  folded: `▸ 6 calls · Bash ×4 · Edit ×2 · Read`; click it to open the run
+  out (`▾ 6 calls`, then a bubble each) and again to fold it. The click
+  does not open the chat, and the runs fold again with the card;
+- at the foot, the newest of it, what the chat does now, under a word
+  in its state's colour: **NOW** and the tool call at work - a file by
+  its path from the chat's folder - after a mark, with a clock for how
+  long that call has run, or between calls the row's words; **WAITS**
+  and what it waits on - `Allow Bash` and the command, `Asks` and the
+  question, `Plan to approve` and the plan's first line - else the row's
+  words; **RUNNING** for a queued prompt's run; **FINISHED**, or
+  **STOPPED** where you stopped it, and when; **CUT OFF** and the
+  reset; **QUEUED** and when it sends, these last in one small faint
+  line;
+- under all of it, pinned at the card's foot and never scrolling with
+  the talk, a cut-off chat's answers as replies not sent yet: sent
+  bubbles at the right, one over the next, each as wide as its words.
+  **Continue from where you left off.** - what a continue queues - when
+  the chat can be continued; while one is queued, that bubble with a tick
+  and `queued` and its send time beside it (`queued · 10:31`; no time
+  while it waits on the queue or on Claude being back), and **Don't
+  continue** under it. At rest they
+  are dressed as Claude's bubbles; the one under the pointer lights, as
+  a sent bubble with a stronger fill, and both words light the same: the
+  colour says what is chosen, not what the words do. A queued one never
+  lights and takes no click. A click does what the chip's word did, and
+  the card stays: the bubble clicked shows as sent with `sending…` beside
+  it, and none other takes a click, until the chat's state moves on and
+  the replies are drawn again. A chat with nothing to answer adds
+  nothing: the card is that much shorter.
   Your prompt is what you typed: what VS Code sends with it - the file
   open in the editor, the lines selected - is left out, and so is a
   pasted picture; a picture alone shows no prompt, never an older one. A
@@ -2424,6 +3026,35 @@ dragged or open: a click on it deletes nothing and says IN USE at the
 panel's foot for 5 seconds. Moving mostly up or
 down still drags the panel, and a press that does not move still opens
 the chat. The tile has no bin, so the panel is narrower by it.
+
+**Start a new chat.** The Rust host's Panel view groups the chats by
+folder, in Character view's order, under a faint divider naming the
+folder, even when there is only one. A folder whose VS Code window has no
+chats shows as a divider alone; with no room left, such a divider is left
+out. Chats with no folder group under their project's name, or `OTHER`
+with none; such a group cannot start a chat (its **+** is locked, and
+Character view shows it no `(new chat)` row). Press a divider and drag it
+up or down: a slot opens under it with a **+**, as a swipe opens a row's
+menu. Let go past one row's height and it stays open, short of that it
+springs back. Click **+** and an empty Claude Code tab opens in that
+folder's VS Code window, where you type the prompt. Esc or a press
+elsewhere closes the slot. In Character view, rest the pointer on a
+project's title, or on a thin zone just under its last chat, and a faint
+`(new chat)` row shows there; its card has one key, **NEW CHAT**, and a
+click on the card opens the tab. While it opens, the row's box turns
+into the open wheel. The row shows only where it fits. `code -n <folder>` brings the window forward, or
+opens one. **Only a window on exactly that folder takes it:** a window on
+a parent folder, or with several folders, does not, so a second window
+opens on the folder itself, as when opening a chat. If no window takes
+it in 30 seconds, the balloon says so (`24` in `overlay.log`, `no-taker`
+in `watcher.log`; a window started later then opens nothing). With
+VS Code's `code` command missing or failing it says so after about 3
+seconds (`40`, `41`), and a folder gone from disk gives `50`. `27` is a
+window that took it but reported no tab within 12 seconds (its Show log
+says why). Esc is read whichever window has focus. One open runs at a
+time. A chat started this way is an
+ordinary Claude Code chat, listed and opened in tabs like any other. The
+console's and the phone's **+ New chat** still queue a `claude -p` job.
 
 The PowerShell panel and the console keep **delete**, the bin: beside
 the panel for a tile, at the row's right end in the console - `chatrm`
@@ -2472,6 +3103,11 @@ Claude Code never lists - every one **+ New chat** made - it says the
 window offers it in a terminal instead of a tab, and the unread dot stays;
 if that window was not brought forward either - other folders open, no
 `code` command, or `code` failing - it says that too, as a warning.
+Clicking that chat again while its window's offer waits opens the
+terminal at once, from the chip, Watch, the picker or Show it. When no
+VS Code window takes the open within about 10 s (3 s with no `code`),
+the overlay opens the chat itself with `claude --resume` in a console
+window in its folder, and says so (Windows only).
 What you pick in the native menu's Settings is kept in `config.json`, like a setting made with
 `chatoverlay`; a collapsed panel stays collapsed across restarts.
 
@@ -2483,7 +3119,7 @@ away, a press on its frame, bar or empty space drags it, and in Character
 view the character is always draggable; **Ctrl+Alt+Shift+O**
 hides and shows it. The tray icon is the skin's face - the
 default skin's shard (a leaning red data shard with a cyan core, on a base plate; the extension's icon too), or the
-pack picked in the native panel's Skin menu: its `stills/tray.png`, else its tray still
+pack picked in the native panel's Maintenance > Skin menu: its `stills/tray.png`, else its tray still
 (`skin` in `data/overlay-state.json`) - with a dot at its bottom right in the
 colour of the most urgent chat, ringed in cyan in the dark look; its tooltip, starting `Mk.5:`, counts
 the chats - those the overlay asks about as `2 can
@@ -2497,8 +3133,8 @@ The panel has one menu for both views. It opens from the tray icon,
 from a right click on the panel, its bar or the character, and from the
 gear in either view; the panel has no settings box. The overlay
 draws the menu itself, in the panel's look: dark in Character view, and
-the theme's in Panel view. Items show their tips, **Skin** and
-**Settings** open submenus on hover, and a click on a head opens it too.
+the theme's in Panel view. Items show their tips, **Settings** and
+**Maintenance** open submenus on hover, and a click on a head opens it too.
 Up, Down, Left, Right, Enter and Esc work it; a click elsewhere, Esc,
 losing focus, or the panel hiding closes it. The panel and the
 character go on moving while it is open. From the top:
@@ -2507,38 +3143,44 @@ character go on moving while it is open. From the top:
 - the two views, the one on show dotted, with the chord
   **Ctrl+Alt+Shift+D** beside them (the chord switches between them from
   anywhere);
-- **Skin**: the packs, then the skin's own choices - **Show lines in
-  Panel view and folded** (off by default), which shows your skin's
-  line in a card beside the panel instead of only a marker, **Character
-  size** (50, 100, 150 or 200 %, default 150), which scales the
-  character, its tags and the bar over it, and **HUD size** (the same
-  four), which scales Character view's speech box, card, gauges and
-  quests - then Refresh, Import pack... and Export pack;
-- **Demo mode**, in a checkout only. A console of its own lists
-  triggers, a key each, on this overlay as it is, with your real
-  settings and skin (`tools/overlay_scene.py --menu --live`); **P**
-  there plays the promo scene (`design/skippy/demo/promo.json`), and Q
-  or Ctrl+C ends it. From a console you can also make the
-  character say anything and trigger what normally comes by itself - a
-  gauge moving, usage running out, a chat finishing - without waiting
-  for it: `py tools/overlay_scene.py --lines on --usage claude 5h 91`,
-  then `--end`. Every key has a command too (`--trigger 3`, `--triggers`,
-  `--pause`, `--resume`, `--restart`, `--stop`, `--pick yes`, `--status`),
-  and `--drive LINE` sends a pointer line such as `hover demo:house` or
-  `key key:delete`, so a script or an agent can run a whole take with no
-  console and no mouse. The manual is [docs/overlay-demo.md](docs/overlay-demo.md);
 - **Settings**: Theme, Recent chats, Cut-off chats and **Crashed chats** (Continue or Ask), and the
   panel's opacity (100 to 50 %) and rows (3 to 20) in steps, and
   **Animations** (On, the default; Off; or As Windows, which follows
   Windows' own Animation effects): the panel and your chats, where the
-  Skin menu is the character's;
+  Skin menu (in Maintenance) is the character's;
+- **Maintenance**, directly below Settings, which holds **Export
+  setup...** and **Import setup...**, and, apart from them, **Skin** and
+  **Demo mode** (more is to come into it; the panel-only build has the
+  first two alone):
+  - **Export setup...** and **Import setup...** open the Maintenance window
+    (below);
+  - **Skin**: the packs, then the skin's own choices - **Show lines in
+    Panel view and folded** (off by default), which shows your skin's
+    line in a card beside the panel instead of only a line in the strip above it, **Character
+    size** (50, 100, 150 or 200 %, default 150), which scales the
+    character, its tags and the bar over it, and **HUD size** (the same
+    four), which scales Character view's speech box, card, gauges and
+    quests - then Refresh, Import pack... and Export pack;
+  - **Demo mode**, in a checkout only. A console of its own lists
+    triggers, a key each, on this overlay as it is, with your real
+    settings and skin (`tools/overlay_scene.py --menu --live`); **P**
+    there plays the promo scene (`design/skippy/demo/promo.json`), and Q
+    or Ctrl+C ends it. From a console you can also make the
+    character say anything and trigger what normally comes by itself - a
+    gauge moving, usage running out, a chat finishing - without waiting
+    for it: `py tools/overlay_scene.py --lines on --usage claude 5h 91`,
+    then `--end`. Every key has a command too (`--trigger 3`, `--triggers`,
+    `--pause`, `--resume`, `--restart`, `--stop`, `--pick yes`, `--status`),
+    and `--drive LINE` sends a pointer line such as `hover demo:house` or
+    `key key:delete`, so a script or an agent can run a whole take with no
+    console and no mouse. The manual is [docs/overlay-demo.md](docs/overlay-demo.md);
 - the version and the hotkey.
 
 Hide, collapse and Quit are the bar's buttons, a click on a gauge
 refreshes the usage, and the tray's click and the hotkey hide and show
 the panel. `chatoverlay -Reset` moves it back to the top right.
 
-**Skin packs as .zip files (Windows).** **Skin > Import pack...** opens a
+**Skin packs as .zip files (Windows).** **Maintenance > Skin > Import pack...** opens a
 Windows window for a .zip, checks it, adds the pack to the `data\skins\`
 folder of the tool folder and puts it on the character; a pack that cannot
 be taken is refused in a box that says why, and where fixing the zip helps,
@@ -2546,28 +3188,97 @@ offers the page that describes the format
 ([docs/skin-pack.md](docs/skin-pack.md)). A pack with the id of one you
 already have is replaced only if you say Yes, and the old one is kept in
 `data\skins\.replaced\`; a folder you have been editing by hand (a `.git`,
-drafts, videos, a README) is never replaced. **Skin > Export pack** saves a
+drafts, videos, a README) is never replaced. **Maintenance > Skin > Export pack** saves a
 pack you have as a .zip to share or keep, and **Default (as a new pack)...**
 saves the built-in skin as a starter named after the file you give it, to
 import and then edit. The VS Code extension has the same two as **Skin pack:
 import a .zip...** and **Skin pack: export as a .zip...** in the command
 palette (Windows only).
 
+**Export and Import your setup (Windows).** **Maintenance > Export
+setup...** opens the Maintenance window on its Export page. It lists what
+goes in and what is left out and why, then asks where to save one `.zip`,
+to carry to another PC. In it: your `~/.claude` items (`CLAUDE.md`,
+`settings.json`, `ollama.md`, hooks, skills, output styles, scripts,
+memory, plans, agents, commands, rules and `keybindings.json`), each
+project's memory, VS Code's user `settings.json`, `keybindings.json` and
+snippets, the list of VS Code extensions and of npm globals, Codex's
+`config.toml`, Claude Code's plugins, marketplaces and user-scope MCP
+servers as a list to reinstall, the tools you tick (installed with
+winget) and Chat Manager's own settings. Tick **Include chat history** to
+carry the chats too, so `/resume` finds them; the window then warns that
+memory and chats are private and hold whatever passed through a chat's
+tools. Chat Manager never uploads the zip. Logins (`.credentials.json`,
+`~/.ssh`, Codex's `auth.json`), caches and per-PC state are never taken.
+
+Secrets are never copied. A value under a secret-looking name (`KEY`,
+`TOKEN`, `SECRET`, `PASSWORD`, `AUTH`, `CREDENTIAL`, `COOKIE`, `SESSION`)
+in `settings.json`'s `env`, an MCP server's `env`, `headers` and
+arguments, VS Code's `claudeCode.environmentVariables` and Codex's `env`
+tables, and a token found anywhere in a JSON, JSONC or TOML file, is
+replaced with `<removed by Chat Manager>`, and the plan names each one.
+Any other file with a token in it (a script, `CLAUDE.md`, a memory file)
+is left out and listed with the kind of match and its line, never the
+match; **Include anyway** puts it back if you tick it. Chat Manager's
+phone pairing (`join`, `reply`) and every protected value stay behind.
+When the export is done the window shows the zip's SHA-256, and the
+import's plan shows the same for the zip it reads, so you can compare the
+two by eye.
+
+The zip carries `chatq-overlay.exe`, an `Import.cmd` and a README, so a PC
+with nothing installed can import it: unzip, then run `Import.cmd`, which
+opens the window on its Import page with the folder chosen. Chat Manager's
+exe is not signed, so with Windows' Smart App Control on, Windows refuses
+it before it runs; `Import.cmd` asks the exe its version first and, when
+it gets no answer, says so on the console, with how to turn Smart App
+Control off (Windows Security > App & browser control > Smart App Control
+settings; some Windows builds cannot turn it back on without a reset), or
+to restore the file if an antivirus took it. The reason is in
+DEFERRED.md "Signing chatq-overlay.exe".
+
+**Maintenance > Import setup...** opens the Import page: **Choose
+.zip...** or **Choose folder...** (an extracted export). Before anything
+is written the page lists every file it would write, every value it would
+set and every install it would run, with its command line; a zip that tries to write outside its own folder, or is damaged, is
+refused whole. Import and Undo import refuse while VS Code or a `claude`
+process runs. `maps to` fields move a project's memory when your repo
+lives at another path on this PC (`OLD=NEW`; `Import.cmd` takes
+`--map=OLD=NEW` too), and the old home path is rewritten in the files it
+writes (VS Code's and Claude's settings, hook scripts and so on), each
+listed. `MEMORY.md` indexes, and the plugin and marketplace keys of
+Claude's `settings.json`, are merged, not replaced. What Import would
+replace is first copied into one dated folder,
+`data\backups\import-<time>\`, and **Undo import** puts it back. Afterwards a
+list says what to do by hand: sign in again, set the stripped keys, install
+anything it could not. An export from your own script,
+`VSCode_init.py`, is read as well. **Import only a zip you made
+yourself:** it carries hooks, scripts and settings that run as you.
+`chatuninstall -All` refuses while `data\backups\import-*` exists, as it
+does while the chat archive holds anything; `-Force` deletes them.
+
+Not done by Import yet: the Windows privacy and update values you ticked,
+and the token saver, are saved with your choices but not applied (Check
+and the saver come in later releases). The VS Code extension has the same
+as **Chat Manager: Maintenance**, **Chat Manager: Export setup** and **Chat
+Manager: Import setup** in the command palette, and the console's header
+has a **Maintenance** chip that opens the window.
+
 **Panel view** - the view the first time the panel starts,
 for when someone else can see your screen - is the tile panel alone, no
 character, and the panel and the tray look and speak as the plain
-built-in skin whatever skin you picked (its lines too, unless Skin →
+built-in skin whatever skin you picked (its lines too, unless Maintenance → Skin →
 Show lines in Panel view and folded is on, below). **Character view** is the HUD
 below with your skin, the built-in one included, and the skin says how
 long Panel view was on. Both work with every skin, the view stays as
-you left it across restarts, and picking a skin from the Skin menu
+you left it across restarts, and picking a skin from the Skin menu (in Maintenance)
 switches to Character view so the pick shows.
-Its lines are a marker at the foot unless Skin → Show lines in
-Panel view and folded is on; then the line shows in a card beside the
-panel, toward the screen's middle, in the panel's frame with its words
-only, one turn at a time (a click shows the next turn, and on the last
-puts it away), and the marker steps aside while it shows, its room kept
-so the panel keeps its height. The words are
+Its lines are a line in the strip above the panel unless Maintenance → Skin → Show
+lines in Panel view and folded is on; then the line shows in a card
+beside the panel, toward the screen's middle, in the panel's frame with
+its words only, every turn at once, one under the other, the card as tall
+as they take (a click puts it away), and the strip's line steps aside
+while it shows.
+The words are
 your picked skin's voice, though everything else in Panel view stays the
 built-in's, and they can name your chats.
 Collapsed, the one line says how many cut-off
@@ -2584,12 +3295,16 @@ it (AUTO, ASK, the notes and MUTE live in the panel, the tray and the
 notes) and the panel's bar of buttons along its top. To the right of the
 bars (or alone, with no gauges) stand status boxes, a square tile
 with two corners cut, an icon in it and a short text above it, its lit
-share sweeping clockwise round its edge, in the order MEM, RLD, `!`:
+share sweeping clockwise round its edge, in the order MEM, RLD, SVC, `!`:
 **memory** when Windows' memory is above 85% used (the lit share the
 share used, the text `NN%`, red above 90%) or while a program leaks (the
 icon red, the text `LEAK` at or under 85%); a window's **reload ask** for
 the 30 seconds it is up (the lit share the time gone, the text the
-seconds left; the box goes when it is whole); and **`!`**, a red tile for
+seconds left; the box goes when it is whole); the **service** box, a
+pulse icon in a full ring with no text, while Claude Code or Claude API
+(or Codex's CLI or API) is not operational on its status page, red only
+for a major outage and never raising `!` ([the badge](#a-service-incident-badge));
+and **`!`**, a red tile for
 a stopped watcher or an error. Resting on a box brings its hover card, a
 few words: memory's the percent used, then what leaks; the reload's the
 window; `!`'s the note. While Character view shows, the overlay's own
@@ -2651,7 +3366,7 @@ or from a click. The hover card is in the HUD's style, with the HUD's
 colours on either theme. A chat's card and a gauge's appear as the speech
 box's dialog does, from the left, with Windows' animations on or off: the
 titles play the line's appear, and a card that expands (or a gauge's
-bars) plays the reply picker's entrance; a marker's card slides in.
+bars) plays the reply picker's entrance; a strip line's card slides in.
 In Character view a chat's card heads like a quest tracker in the style
 of Cyberpunk 2077's: the project as the quest title in yellow capitals,
 the chat's title under it as the objective, in up to two lines. No word
@@ -2671,17 +3386,27 @@ keeps its `TASKS` line.
 
 Under that, in either view, the open card shows the chat's talk: up to
 ten turns, your prompts and Claude's reply to each, as far back as the
-transcript's last 256 KB reaches. In Character view they are the
-phone's messages, Claude's at the left and yours at the right. The card
-stays as tall as the newest two turns: it opens on them, with a scroll
+transcript's last 256 KB reaches, as the phone's messages, Claude's at
+the left and yours at the right, with the tool calls among them in time
+order. The talk is always the same height, however few or many messages
+and calls it holds: it opens on the newest, at its foot, with a scroll
 bar at the right (in Character view the game's, a red thumb on a dim red
 line); **turn the wheel over the card** to scroll back to older
 turns, and down again to the newest.
 
+A cut-off chat's card has its answers at its foot, under the talk and
+what the chat is doing now, as the phone's reply options: sent bubbles
+at the right, unsent, **Continue from where you left off.** and, while
+that is queued, **Don't continue** under it. The one under the pointer
+lights green and a small cyan disc with its place's number, 1 or 2,
+stands left of it - a marker only, the number keys do nothing yet; a
+click sends it. The keys stay under the card, as before.
+
 **The quest list takes no click.** It is large, so the pointer goes
 through it to whatever is under it, rests and all; resting on a quest
 row still brings its card. **Click the card** to open the chat in VS
-Code, as a tile's open does, and the row blinks again. Under the card is
+Code, as a tile's open does, and the row blinks again (a click on a
+reply sends it instead). Under the card is
 a row of keys in the game's style, a cyan disc with a letter and the
 name in red capitals: **OPEN**, **READ** or **UNREAD**, **ARCHIVE** and
 **DELETE** - Panel view's row menu without Snooze, and the bin. Delete
@@ -2952,10 +3677,10 @@ chatoverlay -Recent 10            # ten chats not open under the rest; 0 for non
 | `width` | 380 | macOS: pixels at 100% scaling, 260–800; `chatoverlay -Width 460`. The Windows panel is as wide as a tile, whatever this says |
 | `maxRows` | 8 | 1–30; the rest become `+3 more · 2 idle`, and so do the rows that would run past the screen's bottom from wherever the panel sits. The panel's top or bottom edge (kept as you let go), the settings box or the native menu's Settings, or `chatoverlay -Rows 12` |
 | `opacity` | 0.94 | 0.3–1; the settings box's slider, the native menu's Settings (steps), or `chatoverlay -Opacity 85`. In Character view it fades the gauge and quest windows, the tags and the bar, never the character |
-| `hudSize` | 150 | 50–200 (%); the native menu's Skin → HUD size offers 50, 100, 150 and 200. Scales Character view's HUD (card, speech box, gauges, quests, QUEST COMPLETE, NEW QUEST and QUEST FAILED banners) against the monitor's scale; 150 is the game's size. Panel view, menus and chips are not scaled |
-| `characterSize` | 150 | 50–200 (%); Skin → Character size, the same four. Scales Character view's stage (the character and its tags), as `hudSize` does the HUD; the bar over it stays at the default size |
+| `hudSize` | 150 | 50–200 (%); the native menu's Maintenance → Skin → HUD size offers 50, 100, 150 and 200. Scales Character view's HUD (card, speech box, gauges, quests, QUEST COMPLETE, NEW QUEST and QUEST FAILED banners) against the monitor's scale; 150 is the game's size. Panel view, menus and chips are not scaled |
+| `characterSize` | 150 | 50–200 (%); Maintenance → Skin → Character size, the same four. Scales Character view's stage (the character and its tags), as `hudSize` does the HUD; the bar over it stays at the default size |
 | `animations` | `on` | `on`, `off` or `windows`; the native menu's Settings → Animations. Whether the native panel moves: `on` whatever Windows says, `off` never, `windows` as Windows' own Animation effects. The look switch's short fade plays either way |
-| `panelLines` | `off` | `on` or `off`; the native menu's Skin → Show lines in Panel view and folded (Settings in a panel-only build, which has no Skin menu). `on` shows your picked skin's line (in Panel view too, where the rest stays the built-in's) in a card beside the tile panel, folded or in Panel view; a click on it shows the next part or puts it away. Character view opened out is not changed. Lines can name your chats |
+| `panelLines` | `off` | `on` or `off`; the native menu's Maintenance → Skin → Show lines in Panel view and folded (Settings in a panel-only build, whose Maintenance menu has no Skin). `on` shows your picked skin's line (in Panel view too, where the rest stays the built-in's) in a card beside the tile panel, folded or in Panel view, every part of the line at once; a click on it puts it away. Character view opened out is not changed. Lines can name your chats |
 | `theme` | `dark` | `dark` is the cyber look: blue-black with cyan lines, project names and accent (a faint cyan under the pointer), warm white text, gold for what waits on you and warns, red for cut off and errors, mint green for work in Panel view (cyan in Character view), the chats' titles in a condensed face (Bahnschrift) in the console; `light` is the plain one, and `system` follows the OS; `chatoverlay -Theme system` |
 | `prompts` | `true` | `false`: compact rows - on macOS and in `-Print` no prompt lines, one line a chat, good for screen sharing. The Windows panel's row is its tile alone either way. Named from when every full row showed its prompt. `chatoverlay -Compact on` |
 | `chipDelayMs` | 400 | 100–3000; how long the pointer rests on a row before its open chip and card come (the short card; it expands when the pointer moves onto it); `chatoverlay -ChipDelay 250` |
@@ -2968,6 +3693,7 @@ chatoverlay -Recent 10            # ten chats not open under the rest; 0 for non
 | `liveUsage` | `true`, `false` on macOS | `chatoverlay -LiveUsage off` |
 | `copilotUsage` | `true` | `chatoverlay -CopilotUsage off`: no Copilot line, and `gh` never run for it |
 | `codexUsage` | `true` | `chatoverlay -CodexUsage off`: Codex's line only from its rollouts, and `codex app-server` never started for it |
+| `serviceStatus` | `true` | Windows: the overlay asks status.claude.com (and status.openai.com with Codex installed) about every 2 minutes and shows a badge when a component chatq runs is not operational ([the badge](#a-service-incident-badge)). `chatoverlay -ServiceStatus off`: nothing is asked. Read from the file at start and whenever it changes, so the switch needs no restart |
 | `panel` | `native` | Ignored on Windows since 0.12.0, where the panel is `chatq-overlay.exe` alone ([the panel and host in Rust](#the-overlay)); macOS has no choice either. Still read from the file as before: `ps` is logged once a version as ignored |
 | `host` | `rust` on Windows, `ps` elsewhere | Windows: always the Rust host, `chatq-overlay.exe --host`; `ps` and `shadow` in the file are ignored there, with one line in `data/logs/overlay.log` a version. macOS: `ps`, PowerShell's host, the only one; anything else reads as the default |
 | `hostCheck` | `false` | With the Rust host: a PowerShell checker runs beside it (about 130 MB) and its look is compared with the host's, logged to `data/logs/overlay-check.log`. Read at start. `chatoverlay -HostCheck on` |
@@ -3010,10 +3736,16 @@ corner, its right edge and top where the panel's were, to the size it was last
 left - 980 x 680 the first time - and stays on the panel's screen. It is the
 overlay's own window, so `chatconsole` starts the overlay if that is not
 running. With the native panel (**The panel in Rust**, under
-[The overlay](#the-overlay)), the console is a Windows PowerShell of its own, which the overlay starts
-each time the console is asked for and which ends as the console goes back
-to the panel. Opening it takes about 2 s; the panel hides once the console
-shows. It shows the usage the overlay last read and asks for none itself.
+[The overlay](#the-overlay)), the console is the overlay's own program run
+again as a console (`chatq-overlay.exe --console`), with no PowerShell window
+behind it; the overlay starts it each time the console is asked for, and it
+ends as the console goes back to the panel. Its window is up in about 0.3 s
+(measured 2026-12-01); a Send, a job button or a chat list sync still starts
+Windows PowerShell behind it, about 2 s. The panel hides once the console
+shows. If it fails to start, the overlay says so once and opens the older
+WPF console, in a Windows PowerShell of its own, until the overlay restarts;
+the environment variable `CHATQ_CONSOLE=wpf`, set before the overlay starts,
+asks for that one each time. It shows the usage the overlay last read and asks for none itself.
 While it is the console it is an ordinary window: it takes the
 keyboard, has a taskbar button and a place in Alt+Tab, and is not kept on top,
 so other windows can cover it and files can be dragged in from Explorer. Its
@@ -3050,8 +3782,8 @@ click anywhere else on the row - the tile, the words, the room after a
 short title - picks it. The list's groups:
 - **Cut off** - the chats the limit or a 529 stopped, each with **Continue**,
   and **Continue all** for every one of them - queued ahead of the prompts
-  waiting, whatever **When** says, and continued one at a time in the
-  list's order. While the overlay asks about
+  waiting, whatever **When** says, and continued side by side, up to
+  `parallel` at once, in the list's order. While the overlay asks about
   them, the header says so - `Cut off (4) · limit over at 13:00 - 3 can
   continue` - and **Leave them** sits beside **Continue all**. Continue
   there answers the ask for the chats that got a job, so the banner and
@@ -3078,8 +3810,8 @@ anything; **drop files** on the box, or **paste a screenshot** or files copied
 in Explorer with **Ctrl+V** - each becomes a chip you can × out, copied into
 `data/console/draft/` straight away, so the original can move. Then:
 - **When** - **Next** puts it at the front, so it goes next: within seconds,
-  or once a job already running ends - the watcher runs one job at a time,
-  so nothing goes beside another. **In turn** behind what is queued; **At**
+  or once a slot frees - a job runs beside other chats' jobs, never beside
+  one on its own chat. **In turn** behind what is queued; **At**
   13:00 or **In** 2h. When is for Send alone: **Continue** and **Continue
   all** always go ahead of the prompts waiting.
 - **Mode** and **Model** - as the chat last ran, or one of chatq's modes and
@@ -3262,6 +3994,22 @@ would cut it off. A chat open here only closes its own tab, so other
 chats' work does not hold it up. If a queued prompt is going into the chat by the time you click, or
 goes in while Show it works, its live view opens instead; that run's own
 end puts the chat back.
+
+On Windows Show it's checks run in the overlay's exe
+(`chatq-overlay.exe --show-it`) with no PowerShell started, and say the
+same as PowerShell's. The extension's output has one line per check,
+`Show it check: native` or `Show it check: PowerShell (<why>)`: PowerShell
+runs where the exe is not there, cannot answer before it ended anything
+(it exits 2 on an argument it cannot read, or a process list it cannot
+get), or is from before this check (exit 101, remembered until VS Code's
+extension host restarts). A check that ended a process and then failed is
+not run again. When `taskkill` cannot end the process and it is still
+running, the check says `kept` and the log `could not end idle chat
+process`, where PowerShell said `ended`.
+
+| | |
+|---|---|
+| `CHATQ_SHOWIT=ps` | every Show it check runs in PowerShell, as before 1.3.29. Read from VS Code's own environment when its extension host starts, so it takes effect only after VS Code is **restarted** with it set; `CHATQ_SHOWIT` unset, or any other value, is the native check |
 
 **Never ended:** only a VS Code window's `claude` is ever ended - its entry in
 `~/.claude/sessions/` says `claude-vscode` and its parent process is
@@ -3450,19 +4198,19 @@ warning did not name that is working by then is asked about first.
 **A reload asked for shows on the overlay too.** VS Code's notice slides
 into the notification centre after a few seconds, easy to miss. So while
 any of chatq's reload questions is unanswered in a window, the overlay
-(Windows) has a dim marker at its foot, under the rows, its card saying **RELOAD?** and
+(Windows) has a dim line in the strip above the panel, its card saying **RELOAD?** and
 *projA needs a reload - "Old chat" deleted - the chat list still shows
 it*, then the notice's own words, which its tooltip has too. Rest on it and the chip offers,
-on the panel beside the marker,
+beside the line,
 **reload** - **reload anyway** where the notice's button is that - which
 is the notice's button, clicked, with the same checks; and **later**,
 which takes it off the overlay and leaves the notice to answer in VS
 Code. The window reads the answer within 2 s. Left unanswered, the
-marker goes by itself 30 s after it came, as **later** would, the
+line goes by itself 30 s after it came, as **later** would, the
 notice still waiting in VS Code. VS Code cannot take a
 notice down, so one answered from the overlay stays up; its button still
 does what it says. Answered in VS Code, the
-marker goes at the next look. Collapsed, the panel counts it (`1 reload
+line goes at the next look. Collapsed, the panel counts it (`1 reload
 asked`), and so does the tray's tooltip; `chatoverlay -Print` and the
 macOS panel show it as a line, with no chip. The window lists its
 questions in `data/reload-pending/<its extension host's pid>.json` and
@@ -3524,7 +4272,10 @@ it reads the Claude registry once more, and then reloads the window
 (**Developer: Reload Window**), which loads the new version; terminals
 survive it. Not **Developer: Restart Extension Host**: that starts the
 extensions again from the ones VS Code already had, and a version
-installed from the command line never loads through it. A reload that
+installed from the command line never loads through it. A window that
+came back up that way, older than the version installed, gets the same
+notice about five seconds after it starts (not in a VS Code profile
+other than the default one). A reload that
 fails is said, with **Try again**. The wait is kept in memory only: a
 window closed meanwhile does nothing. **Later** does nothing, and the same
 install is not said again; the next reload loads it. VS Code's own
@@ -3559,7 +4310,8 @@ message typed into the tab meanwhile forked the chat. Now the run takes
 the tab's place.
 
 As a job starts into a chat idle in a tab of a window with the extension,
-the watcher asks that window - through `data/run-state` - to hand the tab
+the watcher asks that window - through `data/run-states/<jobId>.json`, and
+the one slot `data/run-state` older windows read - to hand the tab
 over, and waits 3 seconds for its answer in `data/run-ack/`. The window
 opens the run's live view in the tab's group, then closes the chat's tab;
 Claude Code ends that process itself, and the watcher gives it 15 seconds
@@ -3632,7 +4384,8 @@ rest, and the pinned todo stays the latest however far back it came; a
 log over 2 MB is read from its last 2 MB, and the header says so.
 
 It opens from: the handover; a status bar item in every window on the
-job's folder, `chatq #15 running` - `chatq #15 waits for your answer`, in
+job's folder, `chatq #15 running` (`chatq #9 #11 running` where two of this
+window's go side by side) - `chatq #15 waits for your answer`, in
 the warning colour, while the phone is asked; **Chat Manager: Watch the
 running queued prompt** in the command palette; the overlay's chip on the
 chat's row, which reads **watch** then; the console's **Watch in VS
@@ -3710,6 +4463,30 @@ chat a run has gone into.
 - `codex exec` never asks for approval, so a Codex job ends done or failed, never
   needs-input.
 
+## chatq in Claude Desktop
+
+`chatq.mcpb` is a Desktop Extension that lets Claude in Claude Desktop
+(or any MCP client) read what chatq knows. Build it with
+`powershell -NoProfile -File native\mcp.ps1` (it writes
+`bin\<version>\chatq.mcpb`), then in Desktop open Settings, Extensions,
+Install Extension and pick the file. The 'chatq folder' setting is where
+chatq is installed, `~\Tools\Chat-Session-Agent-Mk5` unless you changed
+it; with no chatq there every tool says so in the chat.
+
+Five tools, all read-only: `chat_board` (what chats are running: project,
+title, state, counts), `usage` (each limit's percent and reset),
+`find_chats` (words in a chat's title or first and last prompts, newest
+first), `queue_list` (open and failed jobs; `all` adds finished ones),
+`job_log` (the last entries of a run's log).
+
+- The board and the usage are what the overlay last wrote; with the
+  overlay stopped the answer carries a note saying so and when. The chat
+  list is the index the last sync wrote, and only titles and prompt
+  previews are searched, not transcripts.
+- Nothing is sent anywhere, no file is written, and a chat cannot queue,
+  delete or continue anything through it.
+- Windows only for now.
+
 ## Where it looks, and what it writes
 
 | | |
@@ -3717,6 +4494,7 @@ chat a run has gone into.
 | Claude Code | `~/.claude/projects/<slug>/<uuid>.jsonl` (`CLAUDE_CONFIG_DIR` honoured) |
 | Copilot Chat | `<Code user>/workspaceStorage/<hash>/chatSessions/<uuid>.json` |
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` (`CODEX_HOME` honoured, as it was when chatq loaded: the index, the Codex usage and the archive all read that one home) |
+| Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` (`GEMINI_CLI_HOME` honoured as the folder that holds `.gemini`, as the CLI does); the project's folder is read from `~/.gemini/projects.json`, else the `.project_root` file in its tmp folder. Read-only: found, searched, listed and deleted, not archived or queued ([Gemini CLI chats](#gemini-cli-chats)) |
 | the CLIs | `claude` / `codex` on PATH, else the copy bundled in the VS Code extension; `CHATQ_CLAUDE` / `CHATQ_CODEX` override. PATH wins even when the copy there is older than the extension's - an npm install left behind, say - so `chatinstall` and `chatproviders` name the one picked, its version and where it came from, and warn when a PATH one is older than the extension's |
 | running chats (overlay) | `~/.claude/sessions/<pid>.json`, the list Claude Code keeps of what runs; the `<pid>.<hash>.key` beside each is never opened |
 | usage (overlay) | Claude's usage endpoint, with the login in `~/.claude/.credentials.json` (the keychain on macOS); the `cachedUsageUtilization` block of `~/.claude.json` as the fallback. Copilot's through `gh api copilot_internal/user` - `gh` with its own login (`CHATQ_GH` names another `gh`) |
@@ -3737,7 +4515,9 @@ overlay's `overlay.json` and `overlay-state.json`, and the console's
 the extension's `reload-request` and `open-request` (and `signal.lock`,
 held while either is written), the notes of each VS Code window's chats
 at work in `host-work/`, the running job's
-`run-state` and the windows' answers to it in `run-ack/`, the reloads a
+`run-states/` (a file for each job that has run, and `run-state`, the last
+write, for older windows - not the long commands' `runs/`, which `chatruns`
+lists) and the windows' answers to them in `run-ack/`, the reloads a
 window asks about in `reload-pending/` and the overlay's answers in
 `reload-answer/`, the Claude tabs each window has open in `open-tabs/`,
 the chats a window's idle process was ended for in

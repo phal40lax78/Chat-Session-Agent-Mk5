@@ -167,6 +167,67 @@ function Read-CodexPrompt {
 
 #endregion
 
+#region provider: gemini -----------------------------------------------------
+
+function Get-GeminiProjectRoots {
+    # <home>\projects.json is {"projects": {"<folder>": "<slug>"}}, and the slug
+    # is the name of the project's folder under tmp. Turned around here, and
+    # cached against the file's mtime as Get-CodexThreadNames caches its index.
+    $path = Join-Path $script:ChatGeminiHome 'projects.json'
+    $f = Get-Item -LiteralPath $path -EA SilentlyContinue
+    $stamp = if ($f) { $f.LastWriteTimeUtc.Ticks } else { 0 }
+    if ($script:ChatGeminiRoots -and $script:ChatGeminiRootsAt -eq $stamp) { return $script:ChatGeminiRoots }
+    $map = @{}
+    if ($f) {
+        $o = Read-ChatqJson $path
+        $projects = Get-ChatField $o 'projects'
+        if ($projects) {
+            foreach ($p in $projects.PSObject.Properties) { if ($p.Value) { $map[[string]$p.Value] = [string]$p.Name } }
+        }
+    }
+    $script:ChatGeminiRoots = $map
+    $script:ChatGeminiRootsAt = $stamp
+    return $map
+}
+
+function Read-GeminiPrompt {
+    # A message line Gemini CLI wrote for something the user typed. displayContent
+    # is what the chat showed, content what the model got: a string, or parts.
+    param([string]$Line)
+    try { $o = $Line | ConvertFrom-Json } catch { return $null }
+    if ((Get-ChatField $o 'type') -ne 'user') { return $null }
+    $c = Get-ChatField $o 'displayContent'
+    if (-not $c) { $c = Get-ChatField $o 'content' }
+    if ($c -isnot [string]) {
+        $c = (@($c) | ForEach-Object { if ($_ -is [string]) { $_ } else { Get-ChatField $_ 'text' } } | Where-Object { $_ }) -join ' '
+    }
+    if (-not $c) { return $null }
+    $c = $c.Trim()
+    if (-not $c -or (Test-ChatNoise $c)) { return $null }
+    return ($c -replace '\s+', ' ')
+}
+
+function Get-GeminiSummary {
+    # The summary Gemini CLI wrote last, as a {"$set":{"summary":...}} line, else
+    # the one on line 1. Read from those lines only: a tool call's args can hold
+    # a key of the same name. Only the head and tail chunks are read, as for the
+    # prompts: in a file longer than both, a summary in the middle is not seen,
+    # and an older one in the head may stand for it.
+    param($Prompts)
+    foreach ($t in @($Prompts.Tail, $Prompts.Head)) {
+        $lines = Get-ChatJsonLines $t @('"summary"') 200 -FromEnd -Skip @()
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            if (-not $lines[$i].StartsWith('{"$set":')) { continue }
+            try { $o = $lines[$i] | ConvertFrom-Json } catch { continue }
+            $s = Get-ChatField (Get-ChatField $o '$set') 'summary'
+            if ($s -is [string] -and $s.Trim()) { return $s }
+        }
+    }
+    return $null
+}
+
+#endregion
+
 #region provider registry -----------------------------------------------------
 
 $script:ChatProviders = [ordered]@{
@@ -333,6 +394,64 @@ $script:ChatProviders = [ordered]@{
             $t = Read-ChatAllText $File.FullName
             -not ($t -match '"role":\s*"user"')
         }
+        Extras   = { param($File, $Record) @() }
+    }
+
+    # Read-only: found, listed, searched and deleted, never archived or queued.
+    # Deferred: DEFERRED.md "Gemini CLI: legacy .json sessions and hash folders"
+    # Deferred: DEFERRED.md "OpenCode chats: no SQLite reader"
+    gemini  = [pscustomobject]@{
+        Root     = (Join-Path $script:ChatGeminiHome 'tmp')
+        Discover = {
+            # only tmp/<project>/chats/session-*.jsonl: a subagent's file sits in a
+            # folder of its own below chats, an interrupted write is .jsonl.tmp-<pid>
+            # or .jsonl.unreadable-<stamp>, and a .json is the format before v0.39
+            $root = Join-Path $script:ChatGeminiHome 'tmp'
+            if (Test-Path -LiteralPath $root) {
+                Get-ChildItem -LiteralPath $root -Directory | ForEach-Object {
+                    $dir = Join-Path $_.FullName 'chats'
+                    if (Test-Path -LiteralPath $dir) { Get-ChildItem -LiteralPath $dir -Filter 'session-*.jsonl' -File }
+                }
+            }
+        }
+        Describe = {
+            param($File)
+            $p = Get-ChatHeadTailPrompts $File.FullName '"type":"user"' ${function:Read-GeminiPrompt}
+            if (-not $p) { return $null }
+            $nl = $p.Head.IndexOf("`n")
+            $line1 = if ($nl -ge 0) { $p.Head.Substring(0, $nl) } else { $p.Head }
+            $meta = try { $line1 | ConvertFrom-Json } catch { $null }
+            # the file name carries the first 8 characters of the id only; it is
+            # all there is for a file that lost its first line
+            $id = [string](Get-ChatField $meta 'sessionId')
+            if (-not $id) { $id = if ($File.BaseName -match '([0-9a-fA-F]{8})$') { $Matches[1] } else { $File.BaseName } }
+            $summary = Get-GeminiSummary $p
+            $source = 'auto'
+            if (-not $summary) { $summary = [string](Get-ChatField $meta 'summary') }
+            if (-not $summary) { $summary = @($p.First)[0]; $source = 'first message' }
+            # the folder is not in the file: projects.json names it for a slug, else
+            # the .project_root the CLI leaves in the project's folder
+            $proj = $File.Directory.Parent
+            $cwd = (Get-GeminiProjectRoots)[$proj.Name]
+            if (-not $cwd) {
+                $marker = Join-Path $proj.FullName '.project_root'
+                if (Test-Path -LiteralPath $marker) { $cwd = ([string](Get-Content -LiteralPath $marker -Raw -Encoding UTF8 -EA SilentlyContinue)).Trim() }
+            }
+            [pscustomobject]@{
+                Id          = $id
+                Title       = Format-ChatTitle $summary
+                TitleSource = $source
+                Group       = $(if ($cwd) { Split-Path $cwd.TrimEnd('\', '/') -Leaf } else { 'gemini' })
+                Cwd         = $cwd
+                Hidden      = $false
+                When        = Get-ChatTimestampFromText $p $File
+                First       = $p.First
+                Last        = $p.Last
+            }
+        }
+        # no IsEmpty: no chat of Gemini's is a ghost chatclean may delete.
+        # Extras stay too - logs.json, checkpoints and shell_history belong to
+        # the whole project, not to one chat.
         Extras   = { param($File, $Record) @() }
     }
 }

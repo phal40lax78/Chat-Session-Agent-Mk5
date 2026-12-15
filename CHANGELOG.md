@@ -1,6 +1,1293 @@
 # Changelog
 
+## 1.5.1 — The hooks run native, and the phone board opens this PC in VS Code
+
+- **The question hook and the permit bridge run native.** Wherever a
+  chatqd of this version is present, both hooks are chatqd's own
+  (`chatqd ask-hook`, `chatqd permit`) instead of a PowerShell:
+  [Get-ChatqHookEngine](src/watcher.ps1) and
+  launch::hooks_native pick the
+  engine. Measured on this PC, median of 5: a held question's hook takes
+  94 ms to start and 2.2 MB private (11.3 MB working set), where the
+  PowerShell took 1771 ms and 190 MB private (212 MB). The permit
+  bridge takes 12 ms and 1.7 MB private, where the PowerShell took
+  1287 ms and 126 MB private.
+- **For users nothing changes yet.** No release stages chatqd before
+  1.6.0 (as planned), so until then every hook is the PowerShell one. With
+  no chatqd, or one that fails its check, the hooks stay PowerShell, a
+  queued run included.
+- **The kill switch.** `"hooks": "ps"` in `data/config.json`, or
+  `CHATQ_ENGINE_HOOKS=ps`, keeps both hooks PowerShell. It takes effect
+  at the next watcher start and the next run; a chat that is already open
+  keeps the hook it started with until its window reloads. Removing the
+  key goes back to native the same way.
+- **The request's `lock` field.** An open question's request now says
+  `lock: true` once its hook holds `<rid>.lock`, and the watcher reads
+  that lock first to tell a live hook from a dead one: a hook that ends or
+  crashes reads dead at once. A request without the field (a hook from
+  before, still waiting during an update) is judged by its process
+  (powershell or chatqd).
+- **Proved on Tier 0 and on this PC's Tier 1.** Seven new vector files
+  (ask-hook, ask-pending, ask-answer, permit-answer, permit-bridge,
+  ask-plugin, permit-run) and `tests/hook-pipe-check.js`; the
+  hook-sensitive tests pass with `"hooks": "ps"` and with chatqd absent.
+  On this PC, with the candidate installed: a held question answered at
+  the PC, from the alert, as Other text, from the board, left to time
+  out, and with the chat closed; permits allowed, left to time out and
+  refused with a note; an update with a chat left open; chatqd missing
+  or blocked; the kill switch both ways (TESTING.md, "The hooks, native
+  (1.5.1, Tier 0)" and "The hooks, native (1.5.1, Tier 1, run
+  2026-12-14)"). Not run: the non-Windows build, and Tier 2.
+- **Open in VS Code, on the phone's board.** With a VS Code Remote Tunnel
+  on this PC, `chatnotify -Tunnel <name>` (`reply.tunnel`) puts a link
+  at the board's foot to `https://vscode.dev/tunnel/<name>`: the files,
+  diffs and terminal the board leaves out by design. The setup window
+  has the same box under Replies. `-Tunnel off` takes
+  it away, and with none set the board is byte for byte what it was.
+  chatq does not start the tunnel, sign in to it or keep the PC awake.
+  The name goes to the phone on the sealed board only, never in a push.
+  The link opens the PC, not a chat's folder: which form of a Windows
+  path vscode.dev takes is not checked yet (FUTURE_WORK.md, "The board's
+  tunnel link: a chat's own folder").
+- **Tunnels, Remote Control and chatq, side by side.** The README's new
+  "The whole PC in VS Code, through a tunnel" says which wakes the
+  phone, what each can do and what each needs.
+- **Proved on Tier 0 only.** `tests/sections/phone-board.ps1` holds the
+  setting and the board's header, `tests/board-page-check.js` the link.
+  No real tunnel or phone was used (TESTING.md, "The board's tunnel
+  link").
+- **The reply page: choices and one Send.** The alert's buttons are a
+  list of choices (My message, Skip, Stop, Allow once, Deny and the
+  rest) with one **Send** under them: [choices](docs/reply.html) splits
+  what `buttonsFor` offers into the list and Status. Skip, Stop,
+  Allow once and Don't continue no longer ask "Tap again": picking the
+  choice, then tapping Send, are the two deliberate taps, and Send
+  sends once, so a double tap does nothing more. After an act the pick
+  returns to its default. A button on the notification (`do=`) still
+  only marks its choice; it never picks, focuses or sends. Pair,
+  Replace pairing, Forget and Send again keep their second tap. The
+  chat view works the same way.
+- **Status is a link.** It sits beside "All chats" in the foot and
+  sends with one tap; it is no longer one of the choices.
+- **The page asks the PC for a missing answer itself.** An alert that
+  came without the whole answer asks for it as it opens, and one whose
+  answer did not arrive in 30 s asks once more, with no "Ask the PC
+  for it" button. It is the page's one unprompted send: the act `read`,
+  sealed and bound to the alert, at most once per alert opened, and it
+  changes nothing on the PC. A failure shows as text only.
+- **One Send for a question's answer too.** The question card has no
+  button of its own: "My answer" is the first choice and the bottom
+  Send sends it, in the alert and in the chat view. The prompt box and
+  its row are hidden while a question is open, Send never is, and a failed answer
+  is resent as the same sealed message (Try again).
+- **Proved on Tier 0 and in headless Edge.** `tests/reply-page-check.js`
+  and `tests/board-page-check.js` hold the choices, the one Send, the
+  marking and the auto-ask, and `tests/live/page-live.js` passes
+  against them. No real phone has seen it (FUTURE_WORK.md, "The
+  choices, one Send and the auto-ask, not seen on a real phone").
+- **Fix: chatqd crashed under its own toast.** A toast's thread called
+  RoInitialize, built the XmlDocument and called RoUninitialize; the
+  windows crate keeps each WinRT activation factory for the whole
+  process, and once the last MTA user was gone COM could unload the
+  server, so the next toast called a freed factory (0xc0000005 in
+  `IGenericFactory::ActivateInstance<XmlDocument>`, Windows Application
+  log Event 1000, 2026-12-14 15:50:02, the run's "started" toast). The
+  watcher died holding its lock, the PowerShell one took over and the run
+  failed "interrupted". toast::win::worker
+  now calls `CoIncrementMTAUsage` once per process, never released, before
+  any WinRT call. It hit anyone whose native watcher showed toasts, since
+  1.4.4: this PC; users have no chatqd yet. Proved on Tier 0 (TESTING.md,
+  "The toast's COM, the page's corners and the queue line (1.5.1, Tier
+  0)"); a real toast under the fixed chatqd is not seen yet.
+- **Fix: the queue message no longer says "denied" when the phone
+  answers.** With permissions from the phone on and ready, chatq's queue
+  line now reads "anything that would ask goes to your phone"; on but not
+  ready it says "is denied unattended" and why. With them off it is as
+  before ([Write-ChatqJobInfo](src/commands.ps1)). The console's line
+  still goes by on/off alone: no job exists until it is queued.
+- **Fix: the reply page's red status box and its corners.** The status
+  box and its Try again button had no stroke on the cut corner (the button
+  kept a round corner of its own), and a dark-mode rule reset the corner
+  tile of a picked choice. Each is stroked all round now. The board's
+  rows and a chat's quest head, cut at the top right and bottom left, had
+  the same break at both cuts; each cut has its line now.
+- **Deny with an empty box asks first.** The Send says "Tap again to deny
+  without a note" and the box takes the focus; a Deny with a note goes at
+  once, and typing cancels the prompt. Proved on Tier 0; no real
+  phone has seen the corners or the Deny yet.
+
+## 1.5.0 — Jobs side by side, and the native watcher's own scans
+
+- **Jobs of different chats run side by side.** chatqd now runs up to 4
+  queued jobs at once, one per chat, instead of one at a time in queue
+  order. `"parallel": N` at the top of `data/config.json` sets how many,
+  1 to 8; `"parallel": 1` is the old one at a time. It is read at each
+  pick, so a change needs no restart, and lowering it stops no run that
+  is going. Two jobs for one chat still go one after the other, and
+  `-First` starts next. Two runs in one folder can meet over git's lock
+  or the same files. The PowerShell watcher still runs one job at a time.
+- **Every running job is shown.** The status line names each running job
+  (`running #9 #11`). Send times, the console's preview, the board and
+  the phone count the free places ("up to 4 jobs run at once, one per
+  chat"). The usage heads-up says how many go at the reset ("they go
+  then, 3 at once"), and the stop and restart words name the jobs that
+  end first. At `"parallel": 1` every text reads as before.
+- **One run-state file per run.** Each run keeps its state in
+  `data/run-states/<jobId>.json`, and `state.json` gains `runs` and
+  `slots`. The old `data/run-state` slot is still written, the newest
+  run's, for older readers (DEFERRED.md "The legacy run-state slot"). A
+  reload's carry holds 7 requests instead of 3.
+- **Runs that end in one limit.** When several runs of one lane end
+  limited or logged out, the lane keeps the later block, and an outage a
+  run began before is stepped once, not once per run. Each run whose
+  prompt had landed still sends its own limit alert.
+- **`chatuninstall` waits for the watcher.** It waits on
+  `data/watcher.lock`, up to 10 minutes, instead of 10 seconds, so it
+  never deletes `data/` under a run that is still writing to it.
+- **Jobs: proved on Tier 0 only.** The serial twin
+  (`tests/sections/native-serial.ps1`) runs the same jobs at 1 and at 4
+  and compares the files, alerts and run-state; at 1 every older vector
+  and twin is unchanged. Not yet run: TESTING.md's S72, a day on a real
+  PC at 4 (released before it, by choice). Known gaps are in
+  FUTURE_WORK.md: a kept login block can hide a later limit's reset
+  alert, and a usage reset names only the first of several jobs.
+- **chatqd does its own housekeeping.** The native watcher sweeps stray
+  files out of `data/queue` (every 6 hours), scans for chats the limit
+  cut off (every 5 minutes) and reads a waiting lane's limit itself. None
+  of the three starts PowerShell any more. The overlay's cut-off scan now
+  uses the same code, so there is one copy of the rule, in `chatq-core`.
+  What the user sees is unchanged. The design is docs/m7-spec.md.
+- **Two launches of a native watcher at once.** Every launcher (the
+  PowerShell watcher's, chatqd's own respawn and the overlay's) now writes
+  a `pending.json` record with an id before it starts chatqd, and passes
+  that id as `--launch-id`. The fuse and the record are kept under a new
+  `launch.lock`. Two chats starting a watcher together no longer count a
+  strike twice or leave a record the other one takes for its own.
+- **A `CHATQ_CHATQD` in 8.3 short names.** A path such as
+  `C:\PROGRA~1\...` now gives the same identity as its long form, so the
+  fuse and the pending record do not tell it apart from the same exe.
+- **The exes say what they are.** chatqd.exe and chatq-overlay.exe now
+  carry a version resource, so their Properties show "Chat Session Agent
+  Mk.5", what each is ("chatq watcher", "chatq panel") and the version,
+  and a manifest that asks for no rights beyond the user's. CI reads the
+  resource of each release build. A first step toward signing them
+  (docs/m7-spec.md 10.2).
+- **Small differences.** A prompt link the sweep cannot read the same way
+  PowerShell does (a name Windows would not make full, `:`, a reserved
+  name, 260 or more characters, a reparse point) stops that pass, and
+  nothing is removed on that pass. A reparse point under
+  `data/queue` is never followed or removed; 5.1 followed junctions and
+  pwsh 7 did not. A cut-off chat already seen is remembered in chatqd's
+  memory, not in `carry.clixml`, so after a handoff to the PowerShell
+  watcher one chat may be read again. `chatqd.log` gains `stray sweep
+  stopped: <why>` and `block scan <lane>: <why>`. When the process table
+  cannot be read, the auto-continue scan skips that pass and logs it.
+  The ops `block`, `auto` and `stray` are gone from the step helper; the
+  PowerShell watcher still calls its own functions.
+- **Scans: proved on Tier 0 only.** New vectors `stray.json` and
+  `auto-scan.json` (both run in Rust and in PowerShell), 23 block cases
+  in `gates.json`,
+  and the launch-id cases in `launch.json`; the "chatqd's own duties"
+  and launch-record parts of `tests/sections/native.ps1`. Not yet run:
+  the CPU cost on this PC (Tier 1; figures pending) and other hardware
+  (Tier 2). See TESTING.md.
+
+## 1.4.5 — Maintenance: Export and Import your setup
+
+- **Export and Import your setup.** **Maintenance > Export setup...**
+  saves Claude Code's and VS Code's setup as one `.zip` to carry to
+  another PC, and **Import setup...** brings one in. A window shows the
+  plan first: every file it would write, every value it would set and
+  every install it would run, with its command line, and nothing is
+  written until you press the button. What goes in: your `~/.claude`
+  items (`CLAUDE.md`, `settings.json`, hooks, skills, scripts, memory,
+  agents, commands and the rest), each project's memory (the chats too if
+  you tick **Include chat history**), VS Code's `settings.json`,
+  `keybindings.json` and snippets, the extension list, npm globals,
+  Codex's `config.toml`, Claude's plugins and MCP servers as a list to
+  reinstall, and Chat Manager's own settings. Logins, `~/.ssh`, caches and
+  per-PC state stay behind, and secrets are never copied: a secret-named
+  `env` value, a token found in a JSON or TOML file, and Chat Manager's
+  phone and ntfy keys are taken out (listed in the plan), and any other
+  file with a token in it is left out unless you tick **Include anyway**.
+  The zip carries `chatq-overlay.exe` and an `Import.cmd`: on a PC with
+  nothing installed, unzip it and run `Import.cmd`, which opens the same
+  window on its Import page. Chat Manager's exe is not signed, so with
+  Windows' Smart App Control on, Windows refuses it; `Import.cmd` checks
+  that first and, instead of closing silently, says so and how to turn
+  Smart App Control off. Import and Undo import refuse while VS Code or a
+  `claude` process runs. What Import replaces is copied into one dated
+  folder under `data/backups/` first, and **Undo import** puts it back.
+  `maps to` fields move a
+  project's memory when the repo lives elsewhere on the new PC, and the
+  old home path is rewritten in the files Import writes. Import brings
+  your choices (tools, privacy items, notes) along but does not yet
+  apply the privacy and Windows Update settings or switch the token
+  saver on; those wait for Check and the saver in later releases. Only
+  import a zip you made yourself: it holds hooks, scripts and settings
+  that run as you. Where: the overlay's **Maintenance** menu (the
+  panel-only build has the two items too), the new **Maintenance** chip
+  in the console's header, and VS Code's commands **Chat Manager:
+  Maintenance**, **Chat Manager: Export setup** and **Chat Manager:
+  Import setup** (Windows only). **Not yet run on a real PC (Tier 1):**
+  the window's look and its Save and Open dialogs, a real export and
+  import, and `Import.cmd` on a bare PC; the proof so far is Tier 0
+  (docs/maintenance-spec.md).
+
+- **Skin and Demo mode moved into Maintenance.** The overlay's menu has
+  a new **Maintenance** submenu, directly below **Settings**, and **Skin** and
+  **Demo mode** (**End demo** while a scene runs) are in it, no longer at
+  the top level: Maintenance > Skin > ..., Maintenance > Demo mode. What
+  they do is unchanged; the menu is one level deeper (four). The
+  panel-only build has no Skin or Demo mode, so its Maintenance holds
+  Export setup... and Import setup... alone. Check and backups will
+  gather in Maintenance in later releases (docs/maintenance-spec.md).
+
+- **The new console is the default.** The console that 1.3.13 rebuilt
+  inside the overlay's own program now opens without
+  `CHATQ_CONSOLE=native`; the WPF console in a Windows PowerShell window
+  opens only with `CHATQ_CONSOLE=wpf`, or once the new one fails to start
+  (the overlay says so once). The WPF console is removed after 7 days of
+  real use with no failed start (docs/console-slint-spec.md C4, C5). The
+  7 days and 20 opens of opt-in use C4 was planned to follow were not
+  run first; the user chose to flip now.
+
+- **A blocked overlay is said, not just logged.** With Windows' Smart App
+  Control on, the unsigned `chatq-overlay.exe` is refused before it runs,
+  so the overlay never appeared and only `overlay.log` said why ("An
+  Application Control policy has blocked this file"), once per retry. The
+  extension now reads that line after it starts the overlay and shows an
+  error, once per window, naming Smart App Control and how to turn it off,
+  with a button that opens `overlay.log`. Signing the exes is the real
+  fix; it costs money and is not done.
+
+- **Phone setup saves again from the overlay.** Opened from the overlay
+  when it had been started from pwsh 7, phone setup could save no secret,
+  such as the Join API key: Save said "not saved: The
+  'ConvertTo-SecureString' command was found in the module
+  'Microsoft.PowerShell.Security', but the module could not be loaded".
+  The dialog runs in Windows PowerShell, which inherited pwsh 7's module
+  path from the overlay; the overlay now sets Windows PowerShell's own
+  back first, as `chatnotify -Setup` from pwsh 7 always did. Phone setup
+  stays a Windows PowerShell window until it is rebuilt in the overlay
+  (docs/rust-port-spec.md E1).
+
+## 1.4.4 — Alerts: the native watcher sends them itself
+
+- **chatqd sends its own alerts.** The done, failed, limit, held-summary,
+  soon and reset alerts of a queued run no longer start PowerShell. A
+  plain run went from three short PowerShell steps (the CLI's start, the
+  `started` step, the end's alerts) to one, the CLI's start; the alerts
+  and the held summary cost no process, and a PowerShell's memory is not
+  paid for each one. The new crate `chatq-send` builds the same alert
+  files and bodies as before (`alerts.log`, `replies.json`, `held.jsonl`,
+  `usage-alerts.json`, the phone's sealed link), so the phone and the
+  toast show what they showed. chatqd.exe is about 5.0 MB (was about
+  4.85 MB).
+- **The toast is shown by chatqd, for every caller.** Under pwsh 7 a
+  toast used to start a `powershell.exe` each time; now chatqd shows it
+  itself, with the same id and look. If chatqd cannot show it, it falls
+  back to that `powershell.exe`. A toast that gets no answer within 5 s
+  is logged as `toast: no answer in 5 s` and the watcher goes on.
+- **A failed send reads the same in every language.** When Join or ntfy
+  cannot be reached, `alerts.log`, the report and `replies.log`'s `down:`
+  lines carry a short fixed text, not .NET's message, which differs by
+  edition and language. The text never holds the URL or the topic.
+- **The footer's chat counts need the overlay.** An alert's footer takes
+  its chat counts from the overlay's latest snapshot. With the overlay
+  not running they are left out and the usage part stays whole; before,
+  PowerShell rebuilt them from the sessions, which took 20 s on a busy
+  PC. DEFERRED.md "The alert footer's counts without the overlay".
+- **Small differences.** `usage-alerts.json` is written with LF and two
+  spaces, not CRLF and four; only PowerShell reads it, as JSON. A
+  command's time limit stops it at the second, not up to 5 s late.
+  Text only a person reads (titles, bodies, the footer) may differ in a
+  word from PowerShell's. A registration that fails still sends the
+  alert without a link, and chatqd now logs why. Alerts from `reping`,
+  `reply`, `permit-tick`, `gate`, `repair` and `ask-landed` still come
+  from PowerShell (FUTURE_WORK.md "The native watcher's remaining
+  port").
+- **Proved on Tier 0 only.** Five new vectors (send-seal, reply-register,
+  send-down, held-files, usage-keys), `chatq-send`'s unit tests and the
+  "chatqd's own alerts" section of `tests/sections/native.ps1`. Not yet
+  run: a real toast, a real idle, a real phone (Tier 1), and other
+  hardware (Tier 2). See TESTING.md.
+
+## 1.4.3 — New chat: an empty Claude tab from the overlay
+
+- **Panel view groups chats by folder.** The list is grouped by folder, in
+  Character view's order. A faint divider names each folder above its
+  group, even when there is only one. A folder whose VS Code window has no
+  chats shows as a divider alone. A folder's divider may be left out when
+  the panel has no room for it. Chats with no folder group under their
+  project's name, or `OTHER` with none; such a group's **+** is locked.
+- **Pull a divider for "+".** A vertical drag that starts on a divider
+  opens a slot under it with a **+**, as a row's sideways swipe opens its
+  menu. Let go past one row's height and the slot stays open; short of
+  that it springs back. Click **+** to open a new chat in that folder.
+  Esc or a press elsewhere closes it. A vertical drag on a chat row
+  still moves the panel.
+- **Character view's `(new chat)` row.** Rest the pointer on a project's
+  title, or on a thin zone under its last chat, and a faint checkbox row
+  `(new chat)` shows there. It brings a card whose one key is **NEW
+  CHAT**; click the card to open the chat. Its box turns into the open
+  wheel while the open runs. No row is kept when nothing is hovered, so
+  the list is drawn as before.
+- **What a click does.** An empty Claude Code tab opens in the folder's
+  VS Code window, and you type the prompt there. `code -n <folder>`
+  brings that window forward or opens one. A window on a parent folder,
+  or one with several folders, does not take it, so a window opens on
+  exactly that folder, as when opening a chat. The overlay writes
+  `kind:"newchat"` to `data/open-request`. The window that takes it
+  answers in `data/open-answer/<id>.json` (`taken`, then `opened` or
+  `failed`).
+- **When it fails.** If no window takes it within 30 s, the overlay
+  writes `given-up`, so a window that starts later opens nothing, and
+  the balloon says code `24` (a window without the extension looks the
+  same). `40` or `41`: `code` is missing or failed, and no open window
+  took it within 3 s. `27`: a window took it but reported no tab within
+  12 s. `50`: the folder is gone, and nothing is written. One open runs
+  at a time; a click during another says `a moment - an open is
+  running`. A chat made this way is listed by Claude Code, so
+  DEFERRED.md "New chats Claude Code never lists" does not touch it. The
+  console's and the phone's **+ New chat** still queue a `claude -p`
+  job.
+
+## 1.4.2 — Runs: long commands that outlive the chat
+
+- **`chatrun` starts a command that goes on without the chat.** A build,
+  a test suite or a download an agent starts from a Claude Code Bash call
+  is killed when the session ends, because the session's job object takes
+  its children with it. `chatrun "<command>" [-Name n] [-Cwd d]` starts it
+  hidden, apart from the job where the host allows it, with its output in
+  `data/runs/<id>.log`, and answers with the run's number, id, name,
+  folder and the two commands that wait for it and stop it. It is not
+  `chatqrun`, which starts the queue. `chatruns` lists the open runs and
+  those that ended in the last day (`-All`, `-Json`); `chatrun -Stop <ref>`
+  ends one and the processes under it. A run is named by its number while
+  open, its id, or its name.
+- **An agent can wait for it.** `chatqd.exe run wait <id>`, started as a
+  background task, prints nothing until the run ends, then how it ended
+  and the last 20 lines of its log, and exits with the run's own code
+  (130 stopped, 255 lost, 1 no such run); `chatrun -Wait <ref>` is the same
+  from PowerShell. `run start` prints that line ready to copy. The
+  README's "Runs" section has the recipe and its limits.
+- **States.** `starting`, `running`, `done`, `failed`, `stopped` and
+  `lost` (no exit code was recorded: the PC restarted or the supervisor
+  was killed). Nothing is started again by itself. A run whose command
+  goes on after its supervisor died reads `running`, with a line saying no
+  exit code will be recorded. The newest 20 ended runs are kept, and their
+  logs while all of them are under 200 MB.
+- **All of it is in Rust; PowerShell forwards.** `chatrun` and `chatruns`
+  ([Invoke-ChatRunNative](src/commands.ps1), about 80 lines with their help) find
+  chatqd, hand it the command, name and folder in `CHATQ_RUN_*` environment
+  variables (Windows PowerShell 5.1 changes the quotes, a trailing
+  backslash and Korean text of a native command's arguments), wait for it
+  and print what it printed. The store, the states, the refs and every
+  line of text are in runs and
+  chatqd run. With no chatqd of this
+  version they print `runs need chatqd: native\stage.ps1` and set
+  `$LASTEXITCODE` to 1 (DEFERRED.md "Runs without chatqd"). Tab completes
+  `-Stop`, `-Wait`, `-Go` and `-Refuse` from the open runs.
+- **What is not there yet.** No toast or phone message when a run ends,
+  no row for it in the overlay, no MCP tool (the next releases of this
+  plan; FUTURE_WORK.md "Runs: no alert when one ends"). Windows only.
+  chatqd prints only into a pipe, so in a bare `cmd.exe` prompt it says
+  nothing. A stop does not reach a grandchild whose parent ended. The
+  log of a running command has no size cap. See DEFERRED.md "Runs off
+  Windows", "chatqd prints only into a pipe", "Grandchildren a run's stop
+  cannot see", "A size cap on a running run's log", "Run logs in the
+  console code page".
+- **Proved.** The Rust side is unit tests of the store, the states and
+  every printed line, and 18 integration tests with the real `chatqd.exe`
+  (a command with quotes, Korean and a trailing backslash, a stop of the
+  whole tree, a lost run, two stops at once, a host that forbids
+  breakaway); the PowerShell side is a section that hands text through
+  both forwarders under Windows PowerShell 5.1 and pwsh 7. See TESTING.md
+  "Runs (1.4.2, Tier 0)". Not run:
+  a run through a real Claude Code session's end, which is Tier 1 ("Runs
+  survive the session (1.4.2, Tier 1, not yet run)").
+- **A queued continue says when it goes.** On a cut-off chat's card, the
+  queued prompt now reads "queued · 10:31", the row's send time, when
+  that is a clock time; "next", "after #3" and a 529's wait still read
+  "queued" (model::card_replies,
+  card::build).
+- **The light look's usage gauge has its own colour again.** A teal
+  tried out in 1.3.26 was left in its fill; it is the look's `hudExp`
+  again (draw_gauge).
+
+## 1.4.1 — A chat Claude Code never lists opens on the next click
+
+- **A click on it while its terminal offer waits opens the terminal.** A
+  chat Claude Code never lists (one a queued `claude -p` run started)
+  cannot open in a tab, so its window offers it in a terminal. When that
+  offer sat unanswered in the notification bell (Do Not Disturb, or
+  hidden), every later click on the chat was swallowed, with no word and
+  no log. Now a click while the offer is up opens the chat in a terminal
+  at once (`claude --resume`, after the same check of what runs it),
+  from the open chip, Watch's Open chat, the picker or Show it. A click
+  with that terminal still open brings it forward; the old offer,
+  answered later, does nothing. Each case has a line in Chat Manager:
+  Show log.
+- **The overlay opens it itself when no window takes it.** When no VS
+  Code window takes the open within 10 s (3 s when `code` is missing or
+  fails), the open chip starts `claude --resume` in a console window in
+  the chat's folder and says so: `22` in `overlay.log`, or `23` when the
+  console did not start (Windows;
+  resume). Windows now answer each
+  open request they take, in `data/open-answer/<request id>.json`, and
+  say they do in `data/open-tabs` (`answers: 1`): a window on the folder
+  that runs an older extension keeps its own offer and gets no console
+  beside it. Nothing starts where the chat already runs, and a second
+  click within 2 minutes starts no second console
+  (`data/open-console/<id>.json`).
+- **A click while an open runs gets a word.** A panel row clicked while
+  another open was still finishing did nothing; the overlay now says
+  `a moment - an open is running`, as the console does.
+
+## 1.4.0 — Queued runs run inside the native watcher
+
+- **chatqd runs a queued job itself, end to end.** Under the native
+  watcher, a run used to be one long `pick` step: a PowerShell (85 to
+  211 MB) held for the whole run, up to the 4-hour deadline. Now chatqd
+  does the whole run. Before it, it checks the job and the chat and
+  writes the launch: the handover, the args and environment, the permit
+  bridge's `mcp.json`, the attachments, the Ultracode carry, the effort
+  and the prompt's footer. During it, it starts the CLI, reads its
+  stream into the `.jsonl` log and runs the tick: the heartbeat, the
+  permission gate, the phone-reply poll, ask-landed, stop, cancel and the
+  deadline. After it, it judges the outcome: the limit, overload, login
+  and network classes, hook denials, the retry policy, the job's state,
+  the alerts' texts and the auto-continue hand-off
+  (runpre,
+  runpost,
+  watch/run.rs). The `pick` step is gone.
+- **What stays PowerShell is a few short steps per run.** These are
+  finding the CLI (`run-exe`), the alerts, the permit requests' push
+  (`permit-tick`), a phone reply, ask-landed, a repeating job's next
+  copy, and the gate on the two passes M4 left to it. A plain run costs
+  three short steps where it cost one long one, and no PowerShell is
+  alive while the CLI works. The permit bridge stays the PowerShell
+  process `claude` starts.
+- **A run's end survives chatqd dying.** Before judging a run, chatqd
+  writes `data/native/run-<id>.post.json`. The next chatqd finishes that
+  judging where the last one stopped, with no second result, alert or
+  job write. Under PowerShell, the same death left the job `interrupted`.
+- **Small differences from the PowerShell watcher.**
+  - An edit made to the job file during the run is kept; PowerShell
+    overwrote it at the end.
+  - A `pwsh` the CLI starts gets your own `PSModulePath`, as from a
+    terminal.
+  - A `.jsonl` write that fails is logged and the run goes on; PowerShell
+    ended the run and left the CLI running.
+  - chatqd.log gains a few lines per run.
+  - The full list is the spec's "Deliberate differences" (D1 to D23).
+- **The PowerShell watcher is unchanged.** Invoke-ChatqJob is cut into
+  four functions with no change in what it does. The suite proves it with
+  no assertion edited.
+- **Proved on Tier 0.** Each native part has vectors generated by the
+  PowerShell functions under 5.1 and pwsh 7. Twin cases run the same jobs
+  under both watchers with a fake CLI (the new `fake-cli` crate) and
+  compare the files, logs and alerts. A byte check pins the command line
+  a CLI receives. The parent-name audit now covers `chatqd` as the CLI's
+  parent. Real runs are TESTING.md S70 and S71, not yet run.
+
+## 1.3.37 — The Slint console's chat index in Rust
+
+- **The Slint console brings its chat index up to date in its own
+  process.** When `chat-index.csv` is 10 minutes old, the console used to
+  start Windows PowerShell 5.1 and run `Sync-ChatIndex` (3 to 35 s on this
+  PC, 1.6 to 2.2 s of it just to start PowerShell). It now reads the Claude
+  and Codex transcripts on a thread of its own and writes the file itself
+  (index::sync); the list is
+  read again from the new file as before. Same rule: at most once in 10
+  minutes, none while one runs. The file is the one PowerShell leaves,
+  byte for byte: the byte-order mark, the quoted header and fields, CRLF,
+  the columns in `Save-ChatIndex`'s order. A chat whose file did not
+  change (same size and time) keeps its row; the other providers' rows
+  (Copilot, Gemini CLI) are kept as they lie; the chats the window wrote
+  back (`rewritten.txt`) are deleted again before the scan; the save is
+  the same tmp-and-swap. The log says `console: index synced (fresh n,
+  wrote b) in ms` or `console: index sync failed ...`; a sync that fails
+  leaves the index as it was and the list what it held.
+- **What did not move.** The shell's commands (`chatindex`, `chatfind`,
+  `chatrm`, and the rest that call `Sync-ChatIndex`) and the WPF console
+  still write the index in PowerShell, with Copilot and Gemini CLI chats
+  too; the Slint console's sync leaves their rows alone. Nothing
+  in `src/` changed, and there is no switch: to go back, install the
+  version before. Writers take no lock, so a sync of the console and a
+  `chatindex` (or a delete) at the same moment let the last to finish win,
+  and the next sync heals it (DEFERRED.md "Index writers share no lock").
+  A sync that runs past 10 minutes is given up on, as its step was.
+- **Where it differs from PowerShell's.** The save tries 5 times, up to
+  1 s in all, where PowerShell gave up after 0.4 s.
+  A line of `rewritten.txt` under a folder that is neither the Claude nor
+  the Codex home is kept, and the file's byte-order mark is kept as it
+  was. A UTF-16 `rewritten.txt` is left alone. A line in the ANSI code
+  page (what 5.1 writes, a Korean path as cp949) is read as that when it
+  is no UTF-8, so its stub is found. A Codex folder that is a junction is
+  not gone into, as in 5.1 and pwsh 7.
+- **Proved.** 35 unit tests, and 127 vectors generated by Windows
+  PowerShell 5.1 and pwsh 7 over sandbox homes
+  (tests/vectors/index-sync.ps1,
+  index_sync): Rust writes
+  and `Get-ChatIndex` reads the same rows, PowerShell writes and Rust reads
+  them, one file byte for byte against 5.1's `Save-ChatIndex`. See
+  TESTING.md "The console's chat index in Rust (1.3.37, Tier 0)".
+
+## 1.3.36 — A cut-off chat's answers are replies in its card
+
+- **Continue and don't continue moved into the card.** On a cut-off
+  chat the two answers were words in the chip beside the panel, with the
+  card pushed out past them. They are now two reply bubbles at the foot
+  of the chat's hover card, as on a game phone's reply list, right-aligned
+  and as wide as their words. A click on one sends it at once (no 300 ms
+  wait, no `click again`); the card stays and the bubble reads
+  "sending..." until the row's state changes. A row waiting to go shows
+  the queued prompt with a check and "queued" (it takes no click) above
+  **Don't continue**. At rest both answers look alike, dim; the one under
+  the pointer is lit as a sent bubble (green in Character view, the
+  accent in Panel view), and in Character view has a cyan disc `1` or
+  `2` beside it (a marker only: the keys do nothing yet). The chip of a
+  cut-off chat is its ring alone, so the card no longer moves out past
+  words (model::card_replies,
+  card::build). Same states, same
+  `auto-chip` verb; the ask and reload words stay on the chip.
+- **For the live scripts.** The drive's `click dont` and `click continue`
+  still send, now through the reply, and the debug snapshot's `acts`
+  still lists `dont` and `continue`: the card's replies that take a click
+  follow the chip's parts. A real press on the old word's place beside
+  the panel finds nothing; a script pressing there must press the reply.
+
+## 1.3.35 — Gemini CLI chats in chatfind, chatrm and chatproviders
+
+- **Gemini CLI's chats are found, listed and deleted like Codex's.** A
+  fourth provider, `gemini`, reads
+  `<home>/.gemini/tmp/<project>/chats/session-*.jsonl` (the append-only
+  format from Gemini CLI v0.39), on whenever `<home>/.gemini/tmp` exists.
+  `GEMINI_CLI_HOME` is honoured as the folder that holds `.gemini`, as the
+  CLI does; no variable of chatq's own. `chatfind` and `chatfind -Provider
+  gemini` show them with the project's folder as the group, the age from
+  the last message's time, and the first and last prompts as the previews
+  (what the chat displayed when it kept both that and the text the model
+  got). The title is the summary Gemini CLI last wrote for the chat, shown
+  as `auto`, else the first message. The id is the whole session id from
+  the file's first line; a file that lost that line is known by the 8
+  characters of it in its name. `chatproviders` has a `gemini` row,
+  `chatindex` and `chatdigest` take the provider, `-Provider g<Tab>`
+  completes it, and the MCP tool `find_chats` accepts
+  `provider: "gemini"`. The folder is not in the file: it comes from
+  `projects.json` (slug to folder), else the `.project_root` file in the
+  project's tmp folder, and a title or a project scope matches it by the
+  whole folder, so `proja` is not `proja-mobile`.
+- **`chatrm` deletes one, `chatarchive` keeps it.** `chatrm <id>` takes the
+  full id, or the first 8 characters of it, and removes the file and its
+  index row; what the project keeps beside its chats (`logs.json`,
+  checkpoints, `shell_history`) stays, and no check is made for a turn
+  Gemini CLI is still writing. `chatarchive` prints `KEPT` and says Gemini
+  CLI chats are not archived yet; `chatclean` never deletes one; `chatq`
+  and the overlay still do not offer them.
+  **Not yet:** the sessions from before v0.39 (`.json`) and project
+  folders named by a hash with no mapping, OpenCode, a model column, live
+  state, queueing, usage and archive (DEFERRED.md "Gemini CLI: legacy
+  .json sessions and hash folders", "OpenCode chats: no SQLite reader";
+  FUTURE_WORK.md). Every test and demo sandbox sets `GEMINI_CLI_HOME`, so
+  no real `~/.gemini` is read ([Get-GeminiProjectRoots](src/providers.ps1),
+  [Read-GeminiPrompt](src/providers.ps1)).
+
+## 1.3.34 — A chat's ring opens at the first click
+
+- **No more `click again` on a chat's tile.** A chat's ring comes up on
+  the tile the pointer rested on, 400 ms in. A click 0.4–0.7 s after
+  stopping on a row - most clicks - landed in the 300 ms guard and only
+  said `click again`. The guard is for a chip that comes up under a
+  click meant for something else, and a tile's own click has nothing
+  else to mean. So a ring that comes up under the pointer is armed at
+  once and the first click opens - and stays armed when the row's
+  actions change under it (**open** turning **watch** as a queued
+  prompt starts), where it used to start the 300 ms over. An answer
+  word (**continue**, **don't continue**) that comes up under the
+  pointer still waits the 300 ms
+  (chip.armed_as_it_comes).
+- **The WPF panel's dead code is gone.** The console's PowerShell still
+  builds the old panel window hidden, and much of the panel's code sat
+  behind guards the console never meets: its tray, hotkey, card, chip
+  press and drag, compact line and unlocked hint. 36 functions went,
+  about 1,300 lines of [src/overlay-windows.ps1](src/overlay-windows.ps1),
+  with their tests. Nothing you see changes. The contract vectors that
+  pinned those functions keep their cases for the Rust overlay, frozen
+  (`-Frozen` in tests/vectors/overlay-panel.ps1
+  and tests/vectors/overlay-clock.ps1).
+- **Internal, no change in behaviour.** The 3 s wait for a data/ lock
+  (Open-ChatqLock's port: 15 to 60 ms random gaps between tries, the
+  lock's folder made first) had three more hand copies beside chatq-core's
+  fsx::lock_for: the job writer's
+  job-numbers lock, replies.json's lock and the console's config and
+  auto-continue locks (`actions::lock`). All three now call `lock_for`, as
+  idle-ended and the remove requests already did. docs/rust-port-spec.md's
+  "One lock" is done, and FUTURE_WORK.md no longer lists the copies.
+
+## 1.3.33 — A window still on an old version says so
+
+- **A window that came back up older than the version installed now
+  offers the reload.** VS Code's Restart Extension Host restarts the
+  extensions the window already had, so a version installed since never
+  loads through it, and nothing said so: one window ran 1.3.18 from
+  2026-12-03 to 2026-12-06 through every install from 1.3.20 to 1.3.29.
+  About five seconds after it starts, the extension now looks at VS
+  Code's list of what is installed once, and a newer (or older) version
+  there gets the usual notice, **Reload the window**, or **Reload when
+  they're idle** while chats work (activate).
+  The log says `installed: <version> - this window still runs <old>`.
+  Not in a window of a VS Code profile with its own extensions: the
+  list read is the default profile's (`ownProfile`).
+- **The repo's Install task reloads the window.** It ran Restart
+  Extension Host after installing, which is what kept that window on
+  1.3.18; it now runs **Developer: Reload Window**, the task renamed
+  **Reload window**. Both stop the chats in that window's Claude Code
+  tabs, as before (.vscode/tasks.json).
+- **Show it's PowerShell fallback waits 60 s.** With the CPU busy, a
+  cold `powershell.exe` and its scripts took 15 to 21 s, past the 20 s
+  the check had, so Show it did nothing. The fallback now has its own
+  60 s (`psVerdictTimeout`), its grace on top for the second check; the
+  native check keeps 20 s (getVerdict).
+- `tests/board-page-check.js` expects the answerable question's CSS
+  rule as 1.3.26 left it, `#chosen` included: 169 of 169 pass again.
+
+## 1.3.32 — One copy of the job store's title, slug and refusals
+
+- **Internal, no change in behaviour.** The Rust job writer kept its own
+  copies of four helpers the overlay and its collector already had; each
+  now has one. Format-ChatTitle's port is chatq-core's
+  title::format_title, which the
+  collector and the overlay re-export. + New chat's folder name is
+  `live::transcript::slug_in`, the copy that also holds the culture
+  compare of Get-ChatSlug's `-eq ''`. New-ChatqJob's model and mode
+  refusals are built on jobedit's
+  `model_refusal` and `mode_refusal`, with " - nothing queued" after
+  them, in the same order. The three Codex sandbox words are one
+  constant, `jobedit::CODEX_SANDBOXES`, and the console's "sandbox
+  sticks" check reads a job's sandbox through
+  `jobrow::convert_codex_sandbox`.
+- **FUTURE_WORK.md** gains "The console loopback's failing checks" (one
+  check failing on every run, three timing flakes) and, under "Job-store
+  writes in Rust", what the loopback does not drive of 1.3.30's Send.
+- **CHANGELOG.md:** 1.3.26's bullet on the console's job buttons and auto
+  chips had landed under 1.3.25; it is back under 1.3.26.
+
+## 1.3.31 — A badge on the overlay when Claude Code or Codex is down
+
+- **The overlay shows a badge when a status page says Claude Code or
+  Codex is not operational.** On Windows the Rust host asks
+  status.claude.com about every 2 minutes, and status.openai.com too
+  while Codex's home folder exists. Claude Code or Claude API (the worse
+  of the two), or Codex's CLI or Codex API, reading anything but
+  operational gives a **STATUS** line in the strip above the panel -
+  `Claude Code: partial outage - <title>`, its card adding the
+  incident's state, `since 13:40`, its link and when the page was read -
+  and, in Character view, a small pulse box between RLD and `!`. Major
+  outage is red, partial outage and degraded performance amber,
+  maintenance dim; it is never ERROR and never raises the `!` box. The
+  component's own status decides: an open incident on a component that
+  reads operational shows nothing, and one in trouble with no incident
+  shows the badge with no title and the status page as its link. A read
+  that fails (no network, not 200, a page that is not JSON) never makes a
+  badge and never clears one early; a reading shows for 10 minutes, a
+  failed poll waits 2, 4, 8, then 15 minutes, and a restart of the host
+  takes the fresh readings back. `chatqlist` prints a `status` line after
+  the usage line and `chatdoctor` a `service status` line, both from the
+  overlay's own `data/overlay.json`, asking no network.
+  `chatoverlay -ServiceStatus on|off` (on by default; `serviceStatus` in
+  `config.json`) takes effect on the running overlay with no restart;
+  off asks nothing. **Not yet:** the console's header, macOS and
+  `-Print` (DEFERRED.md "The service badge without the Rust host"), a
+  click to open the link, and a window control for the setting
+  (FUTURE_WORK.md). The after-a-529 check of the watcher is as it was
+  ([Get-ChatqServiceStatus](src/alerts.ps1), [Get-ChatqClaudeStatus](src/queue.ps1)).
+
+## 1.3.30 — Every console Send without Windows PowerShell
+
+- **Send in the Slint console no longer starts a PowerShell step for a
+  Codex chat, + New chat, files or a link to a file.** Each used to
+  wait some 2 s for Windows PowerShell 5.1 to start. They are now
+  written in the console's own process, as a Claude chat's plain Send
+  was: a Codex chat's sandbox, network, effort and folder read from its
+  rollout (jobrow::codex_info),
+  its To line showing the sandbox and the folder; + New chat's folder, name and held
+  title (jobstore::create_new_chat_job);
+  the files given, and the prompt's links to files in the queue folder
+  moved into the job's folder and rewritten
+  (attachsync). Requeue
+  of a failed or skipped Codex job, which reads its rollout to see
+  whether the prompt reached the chat, is written there too
+  (requeue::reset_job). One
+  change: if the prompt or job file then fails to save, the files that
+  went in are taken back out, so the chips still name them, where
+  PowerShell left them in the job's folder. The step still does a new
+  chat with files or a link, and the rare cases DEFERRED.md "What the
+  console still leaves to steps" lists (a reserved name, a path of 260
+  characters or more, a folder on a share, a rollout read differently).
+
+## 1.3.29 — Show it checks without PowerShell
+
+- **Show it's checks run inside the overlay's exe on Windows.** Each
+  check the extension makes - the judge-only one before the tab closes,
+  and the one with a grace after - asks `chatq-overlay.exe --show-it`
+  (showcli) in place of a hidden
+  `powershell.exe`. It prints the verdict line PowerShell printed and does
+  what it did: the same `idle-ended.json` note, the same `watcher.log`
+  line (`show (button) ...`), the same process ended, with `taskkill`
+  by its full path, so no PATH search and no console window. The judgement
+  is live::stop::stop, the
+  busy check live::chatidle::chat_idle,
+  the whole of it pinned by the `show-fresh`, `idle-ended` and `chat-idle`
+  contract vectors against PowerShell's own answers. Timed on this PC
+  (TESTING.md, "Show it in Rust, the rig"): a check takes 0.4 to 0.6 s,
+  exe start to exit. In VS Code, Show it from the request to the tab
+  opened again took 6.8 s, where the PowerShell checks took 33 s on the
+  same chat that day (the PowerShell child had been put at 2.2 to 2.9 s
+  a check).
+- **PowerShell is the fallback, and only where nothing was ended.** The
+  exe exits 2 before it has ended anything (a bad argument, a process
+  table it cannot read, a panic) and the extension runs the PowerShell
+  check as before; after a process was ended it exits 3 and no second
+  check runs, since it would find the chat gone; a check cut off by its
+  timeout is not run again either. A judge-only check falls back on any
+  other failure. A check with a grace falls back only on a spawn
+  error, exit 2 or exit 101, the code of a `chatq-overlay.exe` from before
+  `--show-it`; that one is remembered until the extension host restarts,
+  so a click does not start it again. Each check logs one line in the
+  extension's output, `Show it check: native` or `Show it check:
+  PowerShell (<why>)` (getVerdict).
+- **`CHATQ_SHOWIT=ps` keeps every check on PowerShell.** The extension
+  reads it from VS Code's own environment, so it takes effect only after
+  VS Code is restarted with it set. Off Windows the check is PowerShell
+  (pwsh) as before: the native one has no process table there.
+- **Two ways native differs from PowerShell, on purpose.** A flag that is
+  given but bad (`--grace` or `--host-pid` not a whole number above 0, a
+  `--started-before` it cannot read, an unknown flag or one with no value)
+  exits 2 and PowerShell judges, where PowerShell itself would drop the
+  filter or fail to bind: dropping the host or start filter is what would
+  let the second check end the process of a tab just opened. And when
+  `taskkill` fails and the process is still running, native says `kept`
+  and logs `show: could not end idle chat process N (sid8)`, where
+  PowerShell says `ended` whatever taskkill answered, which opened a tab
+  beside a live `claude`. A cutoff and a process start are compared as
+  instants, where PowerShell compares local wall times, which the hour of
+  a clock change can flip.
+- **A run's end in Rust, ready for M5 and not wired.**
+  fresh::after_run is
+  Show-ChatFresh `-Via run`: it takes the caller's list of live chats,
+  judges only, writes the `kind: "ran"` reload request and the `show
+  (run)` line, and is pinned by the same vector. Neither watcher calls it
+  yet: M5 does (native/SPEC.md, "The Show-ChatFresh run library"), and
+  both still run PowerShell's. Nothing else changes for the watchers, the
+  chip or PowerShell.
+- **The shared pieces moved into `chatq-core`.** The process table, the
+  session registry, background-task and transcript reading, the index,
+  and the request writer are now chatq_core::live,
+  so chatqd can reach them; the overlay's collector re-exports each at its
+  old path, and its vectors, run unedited, prove the move.
+  `sys::procs::exited`, which the restart fix added, is now
+  live::procs::exited
+  beside `start_of`.
+
+## 1.3.27 — The lane gate and the probe run inside the native watcher
+
+- **The lane gate runs inside the native watcher.** With chatqd, the
+  check that decides whether a chat's lane may run is native: the
+  3-minute reuse, the limit and outage waits, the status-page read, the
+  login block, the 6-hour reminder and the probe-fail backoff. The probe
+  is native too: the Claude `-p` probe, Codex's app-server read and its
+  exec probe, CLI discovery, the version cache and the limited
+  fallbacks. A pick now costs at most one PowerShell step, and a pass
+  that holds its job with nothing to say costs none; the usage-reset
+  alert, the gate's alerts and a refusal's alert go with that one step.
+  Two passes still leave the whole gate to PowerShell: one where
+  auto-continue's outage is due, and an outage recheck where a firewall
+  refuses chatqd the status page. A CLI that does not start now fails
+  its job with its own text. The PowerShell watcher is unchanged
+  ([Confirm-ChatqAllowed](src/watcher.ps1),
+  lane,
+  probe; native/SPEC.md M4,
+  TESTING.md S69).
+- **The panel's CLI finder, block readers and Codex reply reading moved
+  into chatq-core**, shared by the panel and chatqd. Two small changes
+  come with it: a CLI found on PATH is named as its folder spells it, as
+  `Get-Command` does, and an extension folder whose version has a part
+  past 2147483647 is skipped
+  (clifind,
+  blockscan,
+  codexrpc).
+- **Tests.** `lane.json` (198 cases) and `probe.json` (394) hold
+  PowerShell's answers under both editions; eight twin cases run the gate
+  under both watchers; a parent-name audit fails on any new check that
+  keys on the watcher's process name or a chat's parent; and
+  `tests/live/probe-capture.ps1` records a real CLI's probe output,
+  scrubbed, as a fixture.
+
+## 1.3.26 — Answers as buttons on the ntfy notification, and a QR code for pairing
+
+- **ntfy's notification shows the answers as buttons.** A `needs input`
+  alert shows Continue, Allow edits and Skip (Codex has no Allow edits),
+  a `failed` one Retry and Skip, a permission request Allow once and
+  Deny, a limit with a continue queued Don't continue, and a usage
+  heads-up that a reset is near Send now. A button opens the alert's own
+  reply page with that answer marked (`&do=<act>` after the link): its
+  button outlined and the line "Chosen on the notification - tap <label>
+  to send it." **They save no taps:** you still tap the button on the
+  page, so Allow once keeps its second tap and Skip its confirm. Only the
+  page holds the phone's key, and a button that answered by itself would
+  need a token the ntfy server could read - which is refused
+  (DEFERRED.md "A reply with no tap in the browser"). What they give is
+  the choices on the lock screen and the page open with the answer
+  marked. A page that no longer offers that answer (the deadline passed,
+  the job moved on) says "The notification's answer is not offered here
+  now" and marks nothing. ntfy only: Join's notification has no buttons
+  (DEFERRED.md "Buttons on Join's notification"), and neither does the
+  pairing push, any other alert, or one over an ntfy server that is not
+  https (no link, so none to open). A push that would pass 8000 bytes
+  goes without its buttons, with its link, and the report says
+  `ntfy: buttons left out`. `chatnotify -Buttons on|off` sets it (on by
+  default; `phoneButtons` in
+  `config.json`), and `chatnotify` says `on, but none show` when no
+  button can ([Get-ChatqAlertButtons](src/alerts.ps1),
+  [Test-ChatqPhoneButtons](src/alerts.ps1),
+  [Send-ChatqNtfy](src/alerts.ps1), `chosen` in
+  [parseFragment](docs/reply.html)). The setting has no window control
+  yet (FUTURE_WORK.md).
+- **`chatnotify -Pair -Qr` pairs a phone by its camera.** The pairing
+  link is drawn as a QR code in the console instead of sent as a push;
+  `-Qr` alone does the same, and `-Reply on -Qr` leaves a phone that is
+  already paired as it is. Scan it, and the page that opens is ready to
+  pair; the six-digit code is still confirmed at the PC, as with the
+  push. The code holds no secret: whoever sees it can only ask to pair,
+  and an answer pairs only when you confirm its code. It stops working
+  after 15 minutes, once paired, or when a newer pairing starts, and
+  `-TrustJoin` does not apply to it. It needs a console window at least
+  as wide as the code (about 90 columns, more for a long `-ReplyPage`),
+  one that draws the half block one column wide (Windows Terminal; not a
+  Korean, Chinese or Japanese console font), and a code that fits (858
+  bytes); each refusal says why, changes nothing, and names `chatnotify
+  -Pair`. A window shorter than the code draws it anyway, with a line to
+  zoom out. The camera opens the phone's default browser: the page must
+  be opened in the one that holds the phone's key, or taps on alerts
+  there say "unpaired". The encoder is PowerShell's own, checked bit for
+  bit against OpenCV's ([Write-ChatqQrCode](src/phone.ps1),
+  [New-ChatqQrCode](src/phone.ps1), [Test-ChatqQrConsole](src/phone.ps1),
+  [Start-ChatqReplyPairing](src/phone.ps1)). The setup window has no QR
+  yet (FUTURE_WORK.md).
+- **The console's job buttons and auto chips no longer wait on Windows
+  PowerShell.** Try now, First, the mode and model chips, Cancel,
+  Requeue and Save the prompt in the Slint console's details pane, and
+  Default, Always and Never under its To line, each started a PowerShell
+  step: some 2 s to start, and 22 s for one Cancel on a busy PC. They
+  are now written in the console's own process, on a thread of their
+  own, with "a moment" while they run, and say what the step said
+  (consolejob::answer,
+  jobedit,
+  requeue::reset_job,
+  autochat::console_auto). A
+  Back or Esc pressed meanwhile waits for the write ("back waits for the
+  write"), as it waits for a Send. The step still answers what is left to
+  it: a job file read only after a repair, or holding a list; a repeating
+  job's Cancel with no watcher running; the Requeue of a failed or
+  skipped Codex job, which reads its transcript; an auto chip whose files
+  will not read or were repaired.
+- **Fixed: Try and Install failed while another copy of the overlay
+  ran.** The install's last look marked every running chatq-overlay.exe
+  not from the version just installed in red and failed the run, so a
+  test build running from a checkout's `target\` failed Try, and kept
+  Install from restarting the extension host. Only an overlay from
+  elsewhere in the install folder (an old version still running) fails
+  it now; one from anywhere else is said in yellow
+  (Get-OverlayFrom).
+
+## 1.3.25 — A new chat in a worktree of its own, and a checkpoint before the limit
+
+- **`chatq -New <folder> -Worktree` runs a new chat on a branch of its
+  own.** The chat's first run makes a git worktree beside the repo,
+  `<parent>\<repo>.chatq-worktrees\<n>-<name>`, on a new branch
+  `chatq/<n>-<name>` from the HEAD of the folder's repository as it is
+  when the job runs, and the chat works there, so it never edits the
+  files under a chat open in the main checkout. Queueing says which
+  branch it starts from and how many uncommitted changes stay out of it;
+  only HEAD's files are in a worktree, not those changes, untracked or
+  ignored files (`.env`, `node_modules`), submodules or LFS objects. Later
+  prompts for the chat, and an `-Every` series on it, run in the same
+  worktree. The job's end names the branch: `chatqlist`, `jobs.log` (`its
+  work: branch chatq/12-fix-parser - 2 commits, 1 uncommitted change`)
+  and the done, failed and needs-input alerts (` · branch chatq/12-...`).
+  A name already taken gets `-2` up to `-9`; a retry before the chat
+  exists reuses its worktree, and one whose folder was deleted by hand
+  is made again. Refused, with nothing queued: an existing chat (a
+  transcript is filed under the folder it ran in, so it cannot move and
+  stay the same chat), no git, a folder not in a repository, a
+  repository with no commit, one at a drive's root, a subfolder that is
+  not in HEAD. Claude Code's own checks that keep a chat out of the main
+  checkout are not there: a prompt naming absolute paths in it can still
+  edit it. Both watchers do this alike: chatqd hands the run to
+  PowerShell ([Initialize-ChatqWorktree](src/queue.ps1),
+  [Get-ChatqWorktreeBase](src/queue.ps1),
+  [Invoke-ChatqJob](src/watcher.ps1)).
+- **`chatqlist -Worktrees` and `chatqrm -Worktrees` list and remove
+  them.** One row each, from `data/worktrees.json`: the job, the branch,
+  `2 commits, clean` and the job's state. `chatqrm -Worktrees` removes
+  the clean ones whose job is over and says what became of the branch:
+  deleted if it never got a commit, kept with its commits otherwise.
+  Nothing is removed by itself. One stays while its job, or any later
+  job of its chat, is queued, running or needs input, or failed before
+  its chat was made; while its chat is open; and with an uncommitted
+  change. Ignored files are not changes and go with the folder, the line
+  saying how many. Run it on its own: a job number, `-Force` or
+  `-Finished` beside it is refused ([Remove-ChatqWorktrees](src/commands.ps1),
+  [Write-ChatqWorktreeList](src/commands.ps1)). `chatqrm <n>` of a job
+  that has one says its worktree stays.
+- **`chatq -Checkpoint 90` has chats at work write a handoff note near
+  the limit.** Once the 5-hour or the weekly window is that used (50 to
+  99; `off` clears it, the default), a Claude chat at work is told, once
+  per window, to write a short note of its own message, first line
+  `[chatq checkpoint]`: the task, what is done, what is half done, the
+  next step. If the limit then cuts the chat off, the continue sent
+  after the reset quotes that note, with the time it was written. A
+  turn cut off in the middle of a tool call resumes badly from the
+  plain "Continue from where you left off." alone. The note is read back
+  from the transcript, not a file, since a write outside the project asks
+  for permission. A note followed by a prompt typed since is stale and
+  not quoted; one written before the setting was turned off still is.
+  The log says `continue quotes its checkpoint note from 13:41`
+  ([Get-ChatqCheckpointNote](src/queue.ps1),
+  [Get-ChatqContinuePrompt](src/queue.ps1)).
+- **How the checkpoint tells a chat.** A PostToolUse hook in the Claude
+  Code plugin chatq-ask, there only while the checkpoint is on, so it
+  costs nothing when off. A bash check in front takes about 100 ms and
+  starts PowerShell (about 2 s) only for a usage look, at most every 5
+  minutes, or once for a chat in an armed window. It reads the overlay's
+  usage figure: with the overlay closed or the figure stale, no chat is
+  told. A subagent's call is never told. Claude chats on Windows only,
+  and it needs Git Bash, which Claude Code runs its hooks in; the command
+  refuses, changing nothing, where none is found, and keeps the setting
+  off if the plugin cannot be installed. New chats have the hook, a VS
+  Code window needs a reload for the chats open in it
+  ([Start-ChatqCheckpointHook](src/ask.ps1),
+  [Get-ChatqCheckpointHookCommand](src/ask.ps1)).
+- **Fixed: a long line broke in the middle of a sentence on the card
+  beside the panel.** A line naming a chat with a long title, longer
+  than the pack's `maxChars`, came there as two parts with a gap between
+  them ("... Suggested solution: A better" / "prompt."). The cut is for
+  Character view's speech box, which shows one box at a time; the card
+  shows the whole line, so it now wraps it by its width alone. Character
+  view is as before (Speech.boxed,
+  pick.said).
+- **Fixed: the card showed a finished tool call as still running.** While
+  a chat waits on its next reply, Claude Code writes `api-request-blob`
+  lines that replay the request's earlier messages, tool calls included,
+  after those calls' results. The card read them as new calls: `NOW:
+  Read chk3_row.png` on a call long done, and the same call twice in its
+  list. A line that names a kind other than a message first is no longer
+  read as one, in the native card and its PowerShell original alike
+  (Scan.line,
+  [Read-ChatOverlayCardTail](src/overlay-data.ps1)).
+- **`chatcache` counts a cache's time from the request, not the reply.**
+  Claude reads the cache when a request is sent, and the reply is
+  written when the answer ends: seconds later as a rule, minutes after a
+  long one. The clock now starts at the prompt or tool result just
+  before the last reply, so a 5 minute cache after a 3 minute answer no
+  longer shows minutes it does not have. A retry after an error is sent
+  later than that record, so the guess errs toward cold
+  ([Read-ChatCacheUsage](src/chatrm.ps1),
+  [Get-ChatCacheState](src/chatrm.ps1)).
+- **Send answer on the phone takes one tap.** Answering Claude's question
+  on the reply page or the board asked for a second tap (Tap again to
+  send), while a prompt's Send went on the first. Picking the options is
+  the deliberate part, and once sent the button stays off, so a double
+  tap still answers once ([askView](docs/reply.html),
+  [sendAnswer](docs/reply.html)).
+- **Fixed: a slash command you typed showed as raw tags, or not at all.**
+  Claude Code (2.1.334 here) now writes a typed `/clean-thread` with its
+  `<command-message>` tag first and marks it as typed. The chat's card
+  showed it as `<command-message>clean-thread</command-message> ...`,
+  and the panel's row went on showing the prompt before it. Both read it
+  as `/clean-thread` again, in the native panel and its PowerShell
+  original alike (Scan.line,
+  [Read-ChatOverlayCardTail](src/overlay-data.ps1),
+  find_tail_records,
+  [Find-ChatTailRecords](src/overlay-data.ps1)).
+- **A chat deleted or archived from the panel leaves the phone's board
+  and the console at once.** The panel dropped its row straight away,
+  but the host kept listing the moved transcript for up to a minute, so
+  the board and the console still showed it. A delete or an archive now
+  has the next pass read the transcript folder again, in the Rust host
+  (act::apply) and the
+  PowerShell one ([Remove-ChatOverlayRow](src/overlay-host.ps1)).
+- **`ui slow:` lines in overlay.log say the CPU time too:** `ui slow:
+  <where> 95 ms (cpu 94)`. CPU near the time means the overlay's own work;
+  far under it, the thread waited (uitime::record).
+- **The phone page's boxes join at their cut corner.** The chat's
+  message box, the prompt box and the action buttons are cut at the
+  bottom right, and the cut took their outline with it, so the right and
+  bottom edges stopped short of each other. The cut now has its own edge
+  line in the box's colour, the prompt box's yellow while typing
+  (docs/reply.html, the `--edge` corner rule).
+- **Fixed: a VS Code restart offers the chats it cut off again, Try and
+  Install included.** The Rust host took an extension host that had
+  exited for one still running: VS Code keeps a handle to each host it
+  restarts, and the process stays readable by its pid for hours after.
+  So 30 s after the restart the window's note was deleted as "nothing at
+  work while the host runs", and no chat it stopped was offered. An
+  exited process now counts as gone, as it does for PowerShell's
+  Get-Process (alive_real,
+  procs::exited). A Try or
+  Install restarts the overlay too, seconds before the host: the fresh
+  overlay now holds the chats of its own note from before it started as
+  at work for the usual 30 s grace, since its first scans have yet to
+  find a chat's background agent
+  (hostwork::update,
+  [Update-ChatHostWorkNotes](src/host-work.ps1)). Claude Code still
+  continues a stopped turn by itself once its tab is opened; the offer
+  covers the tabs left closed. Two kinds of chat were still missed after
+  a real restart, and are offered now. A chat whose turn had ended but
+  whose background workflow or agent was still running: Claude Code
+  keeps the chat busy while it runs, so it read as an ordinary turn and
+  its background work was never looked for
+  ([Get-ChatRestartCutOffs](src/host-work.ps1),
+  restarts::cutoffs). And a
+  chat waiting on a question or a tool permission: killing the window
+  makes Claude Code write the same *interrupted for tool use* line a
+  Stop does, so it read as you stopping the chat. One written within 5 s
+  before the window's extension host exit in VS Code's log (1 s after)
+  is the restart's own and the chat is offered as cut off mid-turn; with
+  no exit logged it is still your Stop, and so is a plain *interrupted
+  by user* (Esc on a reply) beside a reload
+  ([Test-ChatRestartOwnInterrupt](src/host-work.ps1),
+  restart_own_interrupt).
+
+## 1.3.23 — Jobs for spare quota, the files a turn changed, and a prompt cache's clock
+
+- **`chatq -WhenSpare [minutes]` runs a job in the last minutes of the
+  5-hour window, if quota is left.** `-WhenSpare` alone is the last 30
+  minutes, `-WhenSpare 45` the last 45 (5 to 120); until then the job
+  stays queued and `chatqlist` says `waits for spare quota, from 14:20`.
+  A window at or past 100 minus the reserve's 5h share is used up: the
+  job waits for its reset and a minute. With `-Every`, each repeat waits
+  too. It reads the overlay's usage figure, as the reserve does, but
+  where the reserve lets a job go with no figure, this holds it - never
+  runs blind - and looks again every 5 minutes, `chatqlist` saying why.
+  Claude chats only: a Codex job is refused, as Codex's own limit is not
+  read here ([Get-ChatqSpareHold](src/queue.ps1),
+  [Resolve-ChatqWhenSpare](src/queue.ps1)); chatqd holds the same
+  (spare::hold).
+- **`chatchanges` lists the files each turn of a chat changed.** The last
+  5 turns that changed files (`-Turns`, or `-Since 09:00`), newest last:
+  the time, the first line of the prompt, then each file with its edits
+  and `created` where a Write made it, subagents' edits counted and
+  marked ([Get-ChatTurnChanges](src/chatrm.ps1)). It reads the
+  transcript's Edit, MultiEdit, Write and NotebookEdit calls, so a file
+  changed by a command (a Bash `sed`, a formatter, git) is not on it.
+  Claude chats only; Codex rollouts are not read.
+- **`chatcache` says which chats' prompt cache is still warm.** Soonest
+  to expire first: the time left, the cache (`5m` or `1h`) and the tokens
+  in it, which a cold resume would send again; a chat at work shows as
+  that, and the cold ones are counted ([Get-ChatCacheState](src/chatrm.ps1)).
+  The last 24 hours of this project (`-AllProjects`), read from the
+  transcripts. Claude only; `-Provider codex` says it is not covered.
+- **A reply to a chat whose project folder was renamed is queued.** When
+  a project folder is renamed, Claude Code moves its chats' transcripts.
+  The chat index kept the old path until it was next synced. Until then,
+  a reply from the phone, a board send or continue, Continue all and the
+  console's send answered `that chat's transcript is gone` and queued
+  nothing. A row whose file is gone is now found again from the alert's
+  path, or by its id in any project folder
+  ([Get-ChatqRowById](src/commands.ps1),
+  row_by_id). The phone's list
+  showed such a chat with no folder and the default mode, and picked it
+  at the old path; it now finds it the same way
+  ([Get-ChatqPhoneList](src/phone-board.ps1)).
+- **A queued job finds its chat after the chat's transcript moved.** A
+  job queued before a project folder was renamed kept the old path, so
+  its run failed as `the chat is gone`, or an auto-continue was skipped.
+  Before each run the watcher now looks for the transcript by the
+  chat's id, its own folder first, then every project folder, and keeps
+  what it finds ([Update-ChatqNewChatPath](src/queue.ps1)). Both
+  watchers do this: chatqd hands the run to PowerShell.
+- **A job whose working folder is gone fails loudly.** It is never run
+  in another folder: the chat's tools, permissions and relative paths
+  belong to the one it was queued in. Its `failed` push now goes past
+  the at-PC check and quiet hours and reads `folder gone - moved or
+  renamed? queue it again`, still with no folder in it. The job's
+  reason names the folder the chat works in now, if there is one, so
+  it can be queued again there
+  ([Invoke-ChatqJob](src/watcher.ps1)).
+- **The PowerShell panel's bar of buttons spans the panel at 125%.** At
+  a display scale where the panel's width is not a whole number of
+  units (125%, 175%), the bar's width was cut to a whole number, so it
+  ended a fraction short of its place 8 in from the right
+  ([Set-ChatOverlayControlsPlacement](src/overlay-windows.ps1)).
+- **A chat at work in a renamed project folder no longer reads as
+  idle.** Until the index was next synced, the check before a reload
+  and `chatrm`'s wait missed a busy or waiting chat there and could call
+  the project safe to reload. They now also look in the folder Claude
+  Code uses for the project now, and place a chat they cannot find by
+  its folder. A chat at work whose folder cannot be told makes the
+  answer "cannot tell", never "safe" ([Test-ChatIdle](src/chatrm.ps1),
+  [Get-ChatProjectFiles](src/chatrm.ps1),
+  [Wait-ChatIdle](src/chatrm.ps1)).
+- **A board send the PC refuses now reaches you with the page closed.**
+  A send, continue, new chat, answer or job act from the phone's board
+  that the PC turns down (the chat moved on at the PC, a chat gone, the
+  same message already queued) was said only to the open page. With the
+  page closed or the phone locked nothing arrived, and once the day's
+  `reply.downPerDay` was used not even the page heard. Such a refusal is
+  now pushed as well, with no link, as an alert reply's refusal is. A
+  refused board, list, status or read is still said on the page alone,
+  since the page that asked waits for it
+  ([Invoke-ChatqCompose](src/phone-board.ps1),
+  [Receive-ChatqCompose](src/phone-board.ps1)).
+- **A second reply to an expired or used-up alert is told too.** The
+  phone heard such a refusal at most once per alert every 10 minutes,
+  so a second reply inside that time said nothing but a line in
+  replies.log. Only a too-old or unreadable reply, which an old message
+  posted again could be, is held to that now; an expired or used-up one
+  comes from a message just sent and is told each time
+  ([Receive-ChatqReply](src/phone.ps1)).
+- **Panel view's usage gauge shows the time to the next reset.** A thin
+  line, half a bar's height, on top of each gauge fills as the window whose reset comes first,
+  the 5-hour one or the week, runs out: Character view's EXP line, in its
+  colour, faint gone stale. No reset ahead, no bar
+  (panel::draw_gauge,
+  card::exp_line). The PowerShell panel
+  draws it too, moving when the panel is redrawn
+  ([Add-ChatOverlayGauge](src/overlay-windows.ps1),
+  [Get-ChatOverlayResetGone](src/overlay-data.ps1)).
+
+## 1.3.22 — Saved prompts, usage by day, and a reminder for a question left waiting
+
+- **`chatprompts` keeps prompts by name; `chatq -Use <name>` queues
+  one.** `chatprompts -Save <name> <text>` (no text: the editor),
+  `chatprompts` lists them, `chatprompts <name>` prints one and
+  `-Remove <name>` drops it; they live in `data/prompts.json`. `-Use`
+  works wherever `-Prompt` does, `-New` and `-Every` included, and Tab
+  completes the names. A queued job keeps the text it was queued with,
+  but a `-Every` series takes the saved prompt's current text at each
+  repeat while the name exists ([Add-ChatqRepeat](src/commands.ps1)).
+- **`chatusage` says the tokens spent per day or per project.** The last
+  7 days of this project by default (`-Days`, `-AllProjects`,
+  `-ByProject`): input, output, cache write, cache read and turns, read
+  from the Claude transcripts, subagents included, each message counted
+  once ([Get-ChatUsageHistory](src/chatrm.ps1)). Tokens only, no cost;
+  Codex chats are not counted yet.
+- **A queued job left needing your answer is said again, twice at
+  most.** `chatnotify -Reping 30` (15 to 720 minutes; `off`, the
+  default) sends the `needs input` alert again 30 minutes after the job
+  stopped, worded `still waiting on you`, then a last one 30 minutes
+  later. An answer typed at the PC, a reply queued from the phone, or
+  the job removed or run again stops it; a reminder more than three
+  hours overdue is skipped, so switching it on does not ping old jobs. Both watchers send them
+  (the `reping` step, [Invoke-ChatqReping](src/watcher.ps1)) and stay up
+  for the next one; one due while another job runs goes when that job
+  ends. Presence and quiet hours apply as to any alert.
+- **Panel view shows a chat's details at once.** Resting on a row no
+  longer shows the small project-and-title card first, waiting for the
+  pointer to come onto it; the full card opens straight away
+  (App::card_tick). Character view is
+  unchanged. A usage gauge's card and a notice's, drawn from the row
+  alone, show as before: the full card waited for details that never
+  come for them, so they flashed up for a frame and went
+  (App::card_target,
+  card::from_row).
+- **The lines card beside the panel shows the whole line at once.** A
+  line of several turns used to page through them one at a time, a dot a
+  turn, so an earlier turn was gone before it could be read again. Now
+  every turn stands on the card, one under the other, and the card grows
+  taller to hold them; a click puts the line away
+  (aside::build,
+  App::line_dismiss). Character view's
+  speech box still speaks a turn at a time.
+- **A chat's card tells it in order, in bubbles, in both views.** Panel
+  view's card now draws your prompts and Claude's replies as Character
+  view's message bubbles do, with no YOU or CLAUDE word over them; the
+  time stands small and faint beside each bubble, which gives up width
+  when a time such as `Tue 14:05` needs more than the room. The tool
+  calls are no longer a block above: the NOW line and the EARLIER grid
+  are gone, and every call the card read (the newest 40, of all the
+  turns it reached) sits among the bubbles in time order, each in a
+  small one at the left. What the chat does now is the newest item at the
+  foot: the call at work with its mark and clock, or one small line for
+  FINISHED, STOPPED, CUT OFF and QUEUED. TASKS stays under the head.
+  The talk's view is now a fixed 300 units, however many messages and
+  calls it holds, where it was as tall as the newest two messages; a
+  shorter talk stands at its top, the room under it empty, so every
+  chat's card is the same height, and a longer one scrolls, as before
+  (card::chat,
+  card_model,
+  [Get-ChatOverlayCardModel](src/overlay-data.ps1)). The model's `Turns`
+  gains `CALL` items; `Steps` stays for the old WPF card.
+- **A run of calls on the card is one chip, folded.** A busy chat's stream
+  was a column of small bubbles, each call's whole command cut at one line.
+  Now two calls or more in a row are one chip, `▸ 6 calls · Bash ×4 · Edit
+  ×2 · Read` (the tools in the order first seen, a count only past one),
+  and a click on it opens the run out - `▾ 6 calls` and a bubble for each
+  call - and another folds it again; the click does not open the chat. A
+  call alone is a small bubble as before. A bubble says the tool and what
+  the call said it was for, its `description` (Bash, Agent, Workflow and
+  the like give one), else for a file tool the file's name, else what it
+  works on, as it did. The call at work at the stream's foot says its
+  label the same way; one waiting to be allowed keeps its words, as what
+  is allowed is what runs. An opened run stays open while the card is up for
+  that chat, and is folded again when the card goes or shows another chat.
+  Collector, in Rust only: the call's `description` is read with the rest of
+  its input (secrets hidden), the model's `CALL` items gain `Label`
+  and `Id`, and a busy chat's model `Call`; the PowerShell twin gives
+  none, and the card then shows the words it did
+  (card::chat,
+  App::card_fold,
+  card_model,
+  tool_label,
+  call_label).
+
+## 1.3.21 — A chat opens from the panel in under a second
+
+- **A click on a chat's tile or Recent line no longer starts PowerShell.**
+  The open runs inside the overlay by default
+  (open_native::wanted), as
+  `CHATQ_OPEN=native` did since 1.3.17. On this PC the chat's window came
+  forward 0.13 to 0.6 s after the click, and a new window 4.2 s after it,
+  where the PowerShell child took 25 to 33 s that day. Same exit codes,
+  the same request file and the same `show (chip)` line. `CHATQ_OPEN=ps`,
+  set before the overlay starts, brings the old open back.
+- **The opening wheel stops once the chat's window is in front.** It used
+  to turn until VS Code's `code -n` returned, 2 to 4 s later; the open
+  still waits for it in the background, so its exit code still says
+  whether VS Code took the folder (App::wheel).
+- **A chat whose transcript only the index finds opens without
+  PowerShell too.** The open looks in the folders `chat-index.csv` names
+  for the project, as PowerShell does, before the chat's own folder
+  (text::find_chat_transcript_path),
+  so a renamed project's chat no longer starts the PowerShell child. A
+  chat with no transcript at all is answered as missing at once.
+- **The console's Open opens without PowerShell as well**
+  (Shell::open_chat), with the same
+  switch; PowerShell is still started when the native open cannot
+  answer before anything is written. A fault inside that open no longer
+  closes the console: it falls back or ends the open, and the console
+  stays (console::set_panic_hook).
+
 ## 1.3.20 — A prompt that repeats, a check of the install, and a digest of the day
+
+- **Panel view's warnings stand above the panel, no longer in it.** The
+  notices - memory, a leak, an error, the limit's ask, a reload asked,
+  what a chip said - were short tinted tiles inside the panel, which grew
+  and shrank as one came and went, with the right of each tile left
+  blank. They are now lines in a strip over the panel's top edge
+  (notes::build): a glyph in the notice's
+  colour and the first line of its words, cut where the panel's width
+  runs out, with no box and no ground. The panel keeps its height whatever
+  is said, and the strip goes under the panel where the screen's top is
+  too near. A rest on a line brings its card and chip as the tile did;
+  the reload's answers stand beside its line. Character view keeps its
+  own notes. Each glyph and word has a thin rim from the other end of
+  the scale, dark under the dark theme's light words, so a line reads
+  over a light window or a busy wallpaper as well as a dark one.
 
 - **`chatq -Every` sends the same prompt to a chat on a schedule.**
   `chatq 'card redesign' -Prompt 'weekly digest' -Every 'weekdays 09:00'`
@@ -75,8 +1362,7 @@
   publisher's owner, so no token (Publish-Marketplace).
   Only when that fails does it open the manage page for the upload by hand,
   as before; `s` still skips the Marketplace. Sign in once with `az login
-  --tenant <the Default Directory's ID> --allow-no-subscriptions`
-  (docs/marketplace-spec.md, "Publishing from this PC").
+  --tenant <the Default Directory's ID> --allow-no-subscriptions`.
 - **The tray menu's Skin holds the character's choices.** Show lines in
   Panel view and folded, Character size and HUD size moved from Settings
   to Skin, between the packs and Refresh; Settings keeps the panel's and
@@ -122,8 +1408,7 @@
   anything is written, the overlay logs `native fell back` and starts
   the PowerShell child instead; once the request is written it never
   does, so a chat is never opened twice. The console's Open and the
-  extension's buttons still use PowerShell. The plan is in
-  docs/open-native-spec.md.
+  extension's buttons still use PowerShell.
 
 ## 1.3.16 — Lines in a card beside the panel in Panel view and folded, opt-in
 
@@ -3696,7 +4981,7 @@ is its last version.
   publish, with `redaechan.chat-session-agent-mk5` as its replacement;
   the old ID gets no release. The public repo is synced only after
   publish.yml has published the new listing, since its README's badge,
-  link and install line name it (docs/marketplace-spec.md).
+  link and install line name it.
 - **For the one who develops:** the self-test's last section, `versions`,
   fails when the files a release bumps disagree. The workspace's VS Code
   watcher now skips `tests/.sandbox`: the PowerShell extension opened
@@ -6305,8 +7590,7 @@ Nothing you run changes: the overlay loads neither yet.
   start. **Why:** the question waits on you, and a phone that can show it
   can as well take the answer. It rests on how Claude Code 2.1.283 treats
   a hook on this tool, which its documentation does not describe, hence
-  the landed check and the default of off. docs/phone-ask-spec.md has the
-  design and what the spike saw.
+  the landed check and the default of off.
 - **The watcher starts under any execution policy.** The setup window and
   the outbox's sender, Windows PowerShell 5.1, start a watcher to listen
   for the phone's replies. For someone who only ever set a policy in
@@ -6622,8 +7906,6 @@ version of the extension waits for the window's chats before it reloads.
   continue beside it; both land here. Claude Code continues an open
   terminal session by itself, but not a chat whose tab was closed, a
   process chatq ended, or a PC that slept - and never says so on the phone.
-  The spec, with how the two modes were fitted together, is
-  docs/auto-continue-spec.md.
 
 ### An update, and the chats a reload would stop
 
@@ -7047,8 +8329,7 @@ version of the extension waits for the window's chats before it reloads.
 - **Releases from CI:** `.github/workflows/publish.yml`
   publishes a `v*` tag and makes its GitHub release, signing in as an
   Entra app rather than with a PAT. Run by hand, it publishes nothing: it
-  builds the VSIX, signs in, and checks that the publisher accepts the app
-  (docs/marketplace-spec.md, Publishing).
+  builds the VSIX, signs in, and checks that the publisher accepts the app.
 
 ## 0.7.0 — one extension on the VS Code Marketplace
 

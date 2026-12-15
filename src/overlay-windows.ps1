@@ -211,7 +211,7 @@ public static class ChatOverlayFront {
 # name or a choice, under the pointer only ever a faint ground, and a cyan
 # fill takes dark text (onAccent). trim is the frame's line and the dark look's ornaments
 # (New-ChatOverlayDecor); the light look's is its edge, so that look draws
-# as it did. trayRing rings the tray icon's dot (Set-ChatOverlayTrayColor),
+# as it did. trayRing rings the tray icon's dot,
 # #RRGGBB as System.Drawing reads it, like the states the tray shows: the
 # icon's own dark frame in the light look. serif is the face of the dark
 # look's chat titles (Set-ChatOverlaySerif) - by now a condensed technical
@@ -437,8 +437,6 @@ function New-ChatOverlayWindow {
     $stack = [System.Windows.Controls.StackPanel]::new()
     $decor = New-ChatOverlayDecor $frame $stack; $frame.Child = $decor.Grid
     $w.Content = $frame
-    # only ever raised while unlocked - a locked window lets the mouse through
-    $frame.add_MouseLeftButtonDown({ Invoke-ChatOverlayDrag })
     $frame.add_MouseEnter({ $script:ChatOverlayHost.PointerIn = $true })
     $frame.add_MouseLeave({ $script:ChatOverlayHost.PointerIn = $false; $script:ChatOverlayHost.LeftAt = Get-Date })
     # The console's mode only - the panel never has the keyboard, nor a
@@ -696,31 +694,12 @@ function Set-ChatOverlayEdgesPlacement {
 }
 
 function Show-ChatOverlayEdges {
-    # The edges come with the pointer and go with it, set for the fold and
-    # placed before they show - and again after, as WPF sizes a window of
-    # its own accord as it first shows it. The bar of buttons, the chip and
-    # the card go back over them: the bar's settings box, open below it, is
-    # over the panel's rim on a short panel, and a card with no room beside
-    # the panel goes over its edge.
+    # The edges go away (they are never shown from here)
     param($H, [bool]$Show)
     $H.EdgesShown = $Show
     if (-not $H.EdgesWin) { return }
-    if ($Show) {
-        Update-ChatOverlayEdges $H
-        Set-ChatOverlayEdgesPlacement $H
-        $H.EdgesWin.Show()
-        # WPF sets WS_EX_APPWINDOW again as it shows a window
-        [ChatOverlayNative]::ApplyExStyle($H.EdgesHwnd, $false)
-        [ChatOverlayNative]::KeepTopmost($H.EdgesHwnd)
-        if ($H.ControlsShown -and $H.CtlHwnd -ne [IntPtr]::Zero) { [ChatOverlayNative]::KeepTopmost($H.CtlHwnd) }
-        if ($H.ChipKey -and $H.ChipHwnd -ne [IntPtr]::Zero) { [ChatOverlayNative]::KeepTopmost($H.ChipHwnd) }
-        if ($H.CardKey -and $H.CardHwnd -ne [IntPtr]::Zero) { [ChatOverlayNative]::KeepTopmost($H.CardHwnd) }
-        Set-ChatOverlayEdgesPlacement $H
-    }
-    else {
-        Show-ChatOverlayEdgeHint $H ''
-        $H.EdgesWin.Hide()
-    }
+    Show-ChatOverlayEdgeHint $H ''
+    $H.EdgesWin.Hide()
 }
 
 function Select-ChatOverlayPalette {
@@ -751,7 +730,6 @@ function Update-ChatOverlayTheme {
     $H.ViewKey = $null
     if ($H.Snap) {
         Update-ChatOverlayView $H $H.Snap
-        if ($H.Tray) { Update-ChatOverlayTray $H $H.Snap }
     }
 }
 
@@ -851,7 +829,9 @@ function New-ChatOverlayControls {
     $bar.ToolTip = 'Drag to move - drag the panel''s top or bottom edge for more or fewer rows'
     # the panel's width less its indent each side, kept in step
     # (Set-ChatOverlayControlsPlacement); the console's width is no panel's
-    if ($H.Win -and $H.Mode -ne 'console') { $bar.Width = [Math]::Max(0, $H.Win.Width - 2 * $script:ChatOverlayBarIndent) }
+    # 0.0, since an int literal makes PowerShell pick Max(int,int) and cut the
+    # panel's width, which WPF keeps snapped to device pixels (162.4 at 125%)
+    if ($H.Win -and $H.Mode -ne 'console') { $bar.Width = [Math]::Max(0.0, $H.Win.Width - 2 * $script:ChatOverlayBarIndent) }
     $bar.add_MouseLeftButtonDown({ param($s, $e) $e.Handled = $true; Start-ChatOverlayGripDrag $s })
     $bar.add_MouseMove({ param($s, $e) Move-ChatOverlayGripDrag })
     $bar.add_MouseLeftButtonUp({ param($s, $e) Stop-ChatOverlayGripDrag $s })
@@ -1156,7 +1136,7 @@ function Set-ChatOverlayControlsPlacement {
     if (-not $H -or $H.Mode -eq 'console') { return }
     Set-ChatOverlayEdgesPlacement $H
     if ($H.Controls -and $H.Win) {
-        $wide = [Math]::Max(0, $H.Win.Width - 2 * $script:ChatOverlayBarIndent)
+        $wide = [Math]::Max(0.0, $H.Win.Width - 2 * $script:ChatOverlayBarIndent)
         # a size or place passed in is from before the new width: measured anew
         if ($H.Controls.Width -ne $wide) { $H.Controls.Width = $wide; $Dip = $null; $Target = $null }
     }
@@ -1420,15 +1400,6 @@ function Get-ChatOverlayWorkArea {
     return [System.Windows.Forms.Screen]::FromRectangle([System.Drawing.Rectangle]::new($Rect[0], $Rect[1], [Math]::Max(1, $Rect[2]), [Math]::Max(1, $Rect[3]))).WorkingArea
 }
 
-function Save-ChatOverlayPlace {
-    # where the panel is now, kept in overlay-state.json for the next start;
-    # not before it was first placed, while it waits off every screen
-    param($H)
-    if (-not $H -or -not $H.State -or -not $H.Placed -or -not $H.Hwnd -or $H.Hwnd -eq [IntPtr]::Zero) { return }
-    $r = [ChatOverlayNative]::GetRect($H.Hwnd)
-    if ($r) { $H.State.x = $r[0]; $H.State.y = $r[1]; Save-ChatOverlayState $H.State }
-}
-
 function Set-ChatOverlayRowCount {
     # at most this many rows, drawn now; not saved - the caller says when
     param($H, [int]$Rows)
@@ -1552,9 +1523,8 @@ function Move-ChatOverlaySizeDrag {
 
 function Stop-ChatOverlaySizeDrag {
     # let go - or the capture lost some other way: the size is kept in
-    # config.json - rows and Recent's count, each only once changed -
-    # where the panel is in overlay-state.json. A top edge dragged moved the
-    # panel's top, which its height cap goes by.
+    # config.json - rows and Recent's count, each only once changed. A top
+    # edge dragged moved the panel's top, which its height cap goes by.
     param($Handle)
     $H = $script:ChatOverlayHost
     if (-not $H -or -not $H.SizeDrag) { return }
@@ -1574,7 +1544,6 @@ function Stop-ChatOverlaySizeDrag {
         $H.Ctx.RecentSig = $null
         if ($H.CtlStack) { New-ChatOverlayControls $H }
     }
-    Save-ChatOverlayPlace $H
     if ($d.Top) { Sync-ChatOverlayHeightCap $H }
     # an open settings box's sliders to what was dragged to; a shut one's
     # as it opens
@@ -1595,7 +1564,6 @@ function Set-ChatOverlayCollapsed {
     # the chevron turns, and the edges lose or get back their top and bottom
     if ($H.CtlWin) { New-ChatOverlayControls $H }
     Update-ChatOverlayEdges $H
-    Update-ChatOverlayMenu $H
 }
 
 function Set-ChatOverlayOpacity {
@@ -1610,7 +1578,7 @@ function Set-ChatOverlayOpacity {
     if ($H.CtlLine) { $H.CtlLine.Opacity = $v }
     # and the hover card, the mouse going through it at any opacity
     if ($H.CardWin) { $H.CardWin.Opacity = $v }
-    # and the chip's copy of a name, never its ground (Set-ChatOverlayChipName)
+    # and the chip's copy of a name, never its ground
     foreach ($n in @($H.ChipNames)) { if ($n) { $n.Opacity = $v } }
     if ($H.OpacityText) { $H.OpacityText.Text = "$([int][Math]::Round($v * 100))%" }
     $H.PendingOpacity = $v
@@ -1692,27 +1660,7 @@ function Set-ChatOverlayAutoChoice {
         Write-ChatOverlayLog "auto-continue $v from the panel" -Always
         if ($H.CtlStack) { New-ChatOverlayControls $H }
         $H.ViewKey = $null
-        if ($H.Menu) { Update-ChatOverlayMenu $H }
         if ($v -eq 'on') { Show-ChatOverlayAutoNotice $H }
-    }
-    catch { Write-ChatOverlayLog "settings: $($_.Exception.Message)" }
-}
-
-function Set-ChatOverlayCrashChoice {
-    # The tray's Crashed chats (Continue or Ask), through
-    # Invoke-ChatOverlayVerb: config.json's top-level autoContinueCrash
-    # (Set-ChatqAutoContinueCrash), read back, and a fresh look at what was
-    # cut off on the next pass
-    param($H, [bool]$On)
-    if (-not $H) { return }
-    if ([bool]$H.Ctx.Config.autoContinueCrash -eq $On) { return }
-    try {
-        [void](Set-ChatqAutoContinueCrash -Value $On)
-        Save-ChatOverlaySetting $H @{}
-        $H.Ctx.CutAt = [datetime]::MinValue
-        Write-ChatOverlayLog "crash continue $(if ($On) { 'on' } else { 'off' }) from the panel" -Always
-        $H.ViewKey = $null
-        if ($H.Menu) { Update-ChatOverlayMenu $H }
     }
     catch { Write-ChatOverlayLog "settings: $($_.Exception.Message)" }
 }
@@ -1753,15 +1701,10 @@ function Update-ChatOverlaySpin {
 }
 
 function Hide-ChatOverlayByButton {
-    # minimize hides the panel to the tray, and says once where it went
+    # minimize hides the panel
     $H = $script:ChatOverlayHost
     if (-not $H) { return }
     Invoke-ChatOverlayVerb 'hide'
-    if ($H.Tray -and -not $H.HideTold) {
-        $H.HideTold = $true
-        $key = if ($H.Hotkey) { " or press $($H.HotkeyText)" } else { '' }
-        Show-ChatOverlayBalloon $H "Hidden. Click the tray icon$key to show it again."
-    }
 }
 
 function Test-ChatOverlayRowOpenable {
@@ -1812,7 +1755,7 @@ function Get-ChatOverlayChipActions {
         elseif ($r -ge $n) { "Queue a continue for each of the $n chats a VS Code restart cut off, saying what it ended" }
         else { "Queue a continue for each of the $n chats the limit or a VS Code restart cut off" }
         return @(
-            [pscustomobject]@{ Id = 'ask-go'; Label = "continue $n"; Tip = "$go, to go one at a time: $(@($titles) -join ', ')" }
+            [pscustomobject]@{ Id = 'ask-go'; Label = "continue $n"; Tip = "$go, to go $(Format-ChatqGoWords ([int](Get-ChatField $Row 'slots')) $n $n): $(@($titles) -join ', ')" }
             [pscustomobject]@{ Id = 'ask-leave'; Label = 'leave them'; Tip = (Format-ChatqAskLeaveTip @{ Count = $n; Restart = $r }) }
         )
     }
@@ -1863,52 +1806,22 @@ function Test-ChatOverlayDeleteArmed {
     return ([bool]$ArmedKey -and $ArmedKey -eq $Key -and $ArmedAt -and ($Now - [datetime]$ArmedAt).TotalMilliseconds -lt $Ms)
 }
 
-function Test-ChatOverlayChipPressCounts {
-    # whether a press on a chip that came up under the pointer counts: once
-    # it has been up -Ms by the mouse's own clock (-ShownTick, -PressTick:
-    # Environment.TickCount, MouseButtonEventArgs.Timestamp). Sooner, the
-    # click was on its way to what is under the panel before the chip could
-    # be seen - no one reacts to a thing appearing in under 300 ms. Later,
-    # it is aimed at the chip: to insist the pointer leave first made every
-    # click that waited on the chip where it comes up say click again. Pure.
-    param($ShownTick, [int64]$PressTick, [int]$Ms = 300)
-    if ($null -eq $ShownTick) { return $false }
-    $d = Get-ChatConsoleSince ([int64]$ShownTick) $PressTick
-    # a press stamped before the chip came up (queued behind its Show)
-    # wraps to near 2^32: the earliest of all, not the latest
-    return ($d -ge $Ms -and $d -lt 2147483648)
-}
-
 function Reset-ChatOverlayDeleteArm {
     # delete back to its first click's face - only when it asked: a greyed
-    # one keeps its grey. The icon that asked goes back to dim, and the
-    # chip's sure? goes.
+    # one keeps its grey. The icon that asked goes back to dim.
     param($H)
     if (-not $H) { return }
     if ($H.DelArmKey) {
         if ($H.DelArmGlyph) { $H.DelArmGlyph.Stroke = Get-ChatOverlayBrush 'dim' }
-        if ($H.ChipHint -and $H.ChipHint.Text -eq 'sure?') { Set-ChatOverlayChipHint $H '' }
     }
     $H.DelArmKey = $null
     $H.DelArmAt = $null
     $H.DelArmGlyph = $null
 }
 
-function Set-ChatOverlayChipHint {
-    # the chip's words beside its icons (New-ChatOverlayChipContent): sure?,
-    # opening and its seconds, click again - in -Color; none, and nothing
-    # shows there. Its room is kept either way, so the icons never move.
-    param($H, [string]$Text, [string]$Color = 'dim')
-    if (-not $H -or -not $H.ChipHint) { return }
-    $H.ChipHint.Text = $Text
-    $H.ChipHint.Foreground = Get-ChatOverlayBrush $Color
-    if ($H.ChipHintBox) { $H.ChipHintBox.Visibility = if ($Text) { 'Visible' } else { 'Hidden' } }
-}
-
 function Invoke-ChatOverlayDeleteChip {
     # delete clicked: the first click only asks - the bin, -Glyph (the
-    # chip's unless the console's own), turns the error's colour, and the
-    # chip says "sure?", for 4 s - and a second one
+    # console's own), turns the error's colour, for 4 s - and a second one
     # on the same row in that time deletes; the second half of a
     # double-click is no answer. How it went is said by the panel's said marker,
     # as an open's is, and in the tray. Never throws into the window's thread.
@@ -1920,7 +1833,6 @@ function Invoke-ChatOverlayDeleteChip {
         if (-not (Test-ChatOverlayDeleteArmed $H.DelArmKey $H.DelArmAt $key (Get-Date))) {
             # another row's ask, or this one's run out, back to its face
             Reset-ChatOverlayDeleteArm $H
-            if (-not $Glyph) { $Glyph = $H.ChipDelGlyph; Set-ChatOverlayChipHint $H 'sure?' 'error' }
             $H.DelArmKey = $key
             $H.DelArmAt = Get-Date
             $H.DelArmGlyph = $Glyph
@@ -1939,42 +1851,11 @@ function Invoke-ChatOverlayDeleteChip {
 }
 
 function Get-ChatOverlayChipNameSig {
-    # the ring the chip draws round its row's tile (Set-ChatOverlayChipName)
+    # the ring the chip draws round its row's tile
     # as one string: the tile's size. Pure.
     param($Row, [object[]]$Name)
     if (-not $Row) { return '' }
     return ((@($Name | Where-Object { $_ } | ForEach-Object { "$($_.Part):$($_.Width):$($_.Height)" })) -join ',')
-}
-
-function Invoke-ChatOverlayChipRelease {
-    # A release on chip -On after a press on -Pressed: acts only when they
-    # are the same chip, so a press dragged from one onto another does
-    # nothing. open goes as before; delete through Invoke-ChatOverlayDeleteChip,
-    # which asks twice; the banner's two answers through
-    # Invoke-ChatOverlayAskAnswer, about the keys its row carries;
-    # auto-continue's two through Invoke-ChatOverlayAutoChip, the chip gone
-    # first - that part is the WPF panel's, the native one hides its own
-    # (App::clicked) - which never takes the unread dot away (only an open
-    # does).
-    param($H, [string]$Pressed, [string]$On)
-    if (-not $Pressed -or $Pressed -ne $On) { return }
-    switch ($On) {
-        'open' { Invoke-ChatOverlayOpen $H $H.ChipRow }
-        'delete' { if (Test-ChatOverlayRowDeletable $H.ChipRow) { Invoke-ChatOverlayDeleteChip $H $H.ChipRow } }
-        'ask-go' { Invoke-ChatOverlayAskAnswer $H 'continue' @(Get-ChatField $H.ChipRow 'keys') }
-        'ask-leave' { Invoke-ChatOverlayAskAnswer $H 'leave' @(Get-ChatField $H.ChipRow 'keys') }
-        'reload-go' { Invoke-ChatOverlayReloadAnswer $H $H.ChipRow 'reload' }
-        'reload-later' { Invoke-ChatOverlayReloadAnswer $H $H.ChipRow 'later' }
-        { $_ -in 'dont', 'continue' } { $row = $H.ChipRow; Hide-ChatOverlayChip $H; Invoke-ChatOverlayAutoChip $H $row $On }
-    }
-}
-
-function Test-ChatOverlayCardLeft {
-    # whether the hover card, and the chip's icons and words before it, go
-    # on the panel's left (-Panel, a rect): the side of it with more of its
-    # screen (-Screen, the work area), the left on a tie. Pure.
-    param([int[]]$Panel, $Screen)
-    return (($Panel[0] - $Screen.X) -ge ($Screen.X + $Screen.Width - ($Panel[0] + $Panel[2])))
 }
 
 function New-ChatOverlayChipWindow {
@@ -2001,11 +1882,10 @@ function New-ChatOverlayChipContent {
     Get-ChatOverlayChipActions), in three parts that are placed apart
     in one see-through window: open as a ring round the row's
     tile ($H.ChipName), to be lit
-    ($H.ChipNames, Set-ChatOverlayChipName) - $H.ChipNameBox; its words -
+    ($H.ChipNames) - $H.ChipNameBox; its words -
     auto-continue's, a banner's answers - one bordered chip each, side by
     side ($H.ChipWords); and delete (New-ChatOverlayActionIcon) on the
-    tile, on the panel's ground, after room for what the chip says ($H.ChipHint,
-    Set-ChatOverlayChipHint) - $H.ChipIcons. Made anew when the look
+    tile, on the panel's ground - $H.ChipIcons. Made anew when the look
     changes, and when the row's actions or its tile's size do
     (Get-ChatOverlayChipNameSig) - the banner's count can change under a
     pointer at rest.
@@ -2036,213 +1916,8 @@ function New-ChatOverlayChipContent {
     $H.DelArmAt = $null
     $H.DelArmGlyph = $null
     $H.ChipFaceDirty = $false
-    foreach ($a in @($H.ChipActions | Where-Object { $_ })) {
-        # a greyed chip: faint, no hover; its release acts on nothing
-        # (Invoke-ChatOverlayChipRelease)
-        $off = [bool](Get-ChatField $a 'Disabled')
-        $els = @()
-        if ([string]$a.Id -eq 'open') { Set-ChatOverlayChipName $H $a; continue }
-        if ([string]$a.Id -eq 'delete') {
-            if (-not $H.ChipHint) {
-                # room kept for the longest it says, its words at the right
-                # of it on their own ground; an open still running says so
-                $room = [System.Windows.Controls.Grid]::new()
-                $room.Width = 72
-                $room.Margin = [System.Windows.Thickness]::new(0, 0, 3, 0)
-                # over the tile: a click there is the ring's, under it
-                $room.IsHitTestVisible = $false
-                $hb = [System.Windows.Controls.Border]::new()
-                $hb.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
-                $hb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-                $hb.CornerRadius = [System.Windows.CornerRadius]::new(3)
-                $hb.Background = Get-ChatOverlayBrush 'panel'
-                $hb.Padding = [System.Windows.Thickness]::new(4, 0, 4, 1)
-                $hb.Child = New-ChatOverlayText '' 'dim' 11
-                [void]$room.Children.Add($hb)
-                [void]$H.ChipIcons.Children.Add($room)
-                $H.ChipHint = $hb.Child
-                $H.ChipHintBox = $hb
-                Set-ChatOverlayChipHint $H $(if ($H.OpenProc) { 'opening' } else { '' })
-            }
-            $face = New-ChatOverlayActionIcon $a
-            $b = [System.Windows.Controls.Border]::new()
-            $b.CornerRadius = $face.CornerRadius
-            # over the tile's own (New-ChatOverlayTileBin): see-through, but
-            # still taking the pointer
-            $b.Background = [System.Windows.Media.Brushes]::Transparent
-            # its face's height, not the hint box's beside it
-            $b.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-            $b.Child = $face
-            $H.ChipDelGlyph = $face.Child
-            if (-not $off) {
-                $b.add_MouseEnter({ param($s, $e) $s.Child.Background = Get-ChatOverlayBrush 'hover' })
-                $b.add_MouseLeave({ param($s, $e) $s.Child.Background = $null })
-            }
-            [void]$H.ChipIcons.Children.Add($b)
-            $els += $b
-        }
-        else {
-            $b = [System.Windows.Controls.Border]::new()
-            $b.CornerRadius = [System.Windows.CornerRadius]::new(4)
-            $b.Background = Get-ChatOverlayBrush 'panel'
-            $b.BorderBrush = Get-ChatOverlayBrush 'edge'
-            $b.BorderThickness = [System.Windows.Thickness]::new(1)
-            $b.Padding = [System.Windows.Thickness]::new(7, 1, 7, 2)
-            if ($H.ChipWords.Children.Count) { $b.Margin = [System.Windows.Thickness]::new(4, 0, 0, 0) }
-            $b.Child = New-ChatOverlayText ([string]$a.Label) $(if ($off) { 'faint' } else { 'text' }) 11
-            if (-not $off) {
-                $b.add_MouseEnter({ param($s, $e) $s.Background = Get-ChatOverlayBrush 'hover' })
-                $b.add_MouseLeave({ param($s, $e) $s.Background = Get-ChatOverlayBrush 'panel' })
-            }
-            [void]$H.ChipWords.Children.Add($b)
-            $els += $b
-        }
-        foreach ($b in $els) { Register-ChatOverlayChipPress $b $a }
-    }
     # a part with nothing in it takes no room
     $H.ChipWin.Content = $g
-}
-
-function Set-ChatOverlayChipName {
-    # The chip's open, -Action: a ring round the row's tile ($H.ChipName),
-    # as big as it and as round, clear until
-    # lit - its border the accent's colour (Set-ChatOverlayNameLit, the
-    # ring in $H.ChipNames). The tile shows through it: a copy of it would
-    # have its clock to keep in step. No ground of its own but one just
-    # there to take the click: a ground of the panel's colour over a panel
-    # that lets what is behind it show through was a box, read back from
-    # the screen. Made anew alone when only the tile's size changed:
-    # a delete asking keeps asking.
-    param($H, $Action)
-    $H.ChipNameBox.Children.Clear()
-    $H.ChipNames = @()
-    $H.ChipNameSig = Get-ChatOverlayChipNameSig $H.ChipRow $H.ChipName
-    # no row: the chip hidden and made anew for a look (Update-ChatOverlayTheme)
-    if (-not $H.ChipRow) { return }
-    foreach ($n in @($H.ChipName | Where-Object { $_ })) {
-        $lit = (Get-ChatOverlayBrush 'accent').Color
-        $ring = [System.Windows.Controls.Border]::new()
-        $ring.Tag = 'ring'
-        $ring.Width = [double]$n.Width
-        $ring.Height = [double]$n.Height
-        $ring.CornerRadius = [System.Windows.CornerRadius]::new(6)
-        $ring.BorderThickness = [System.Windows.Thickness]::new(2)
-        $ring.BorderBrush = [System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.Color]::FromArgb(0, $lit.R, $lit.G, $lit.B))
-        # as faint as the panel's own, never its ground: under 1 that would
-        # be nothing, and let the click through (Set-ChatOverlayOpacity)
-        if ($H.Win) { $ring.Opacity = $H.Win.Opacity }
-        $b = [System.Windows.Controls.Border]::new()
-        $b.Background = Get-ChatOverlayBrush '#01000000'
-        $b.CornerRadius = $ring.CornerRadius
-        $b.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
-        $b.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
-        $b.Cursor = [System.Windows.Input.Cursors]::Hand
-        $b.Child = $ring
-        [void]$H.ChipNameBox.Children.Add($b)
-        $H.ChipNames += $ring
-        Register-ChatOverlayChipPress $b $Action
-    }
-}
-
-function Register-ChatOverlayChipPress {
-    <#
-    One of the chip's faces, -El, takes -Action's click. A press counts once
-    the chip is armed or has been up long enough
-    to be seen (Test-ChatOverlayChipPressCounts), and only on the face of
-    the action it was let go on: pressed on one and let go on another,
-    nothing happens. One that does not count is no click, but not a silent
-    one: the chip says click again, and is armed for it.
-    #>
-    param($El, $Action)
-    $El.ToolTip = [string]$Action.Tip
-    $El.Tag = [string]$Action.Id
-    $El.add_MouseLeftButtonDown({
-            param($s, $e)
-            $e.Handled = $true
-            $X = $script:ChatOverlayHost
-            $at = if ($e.Timestamp) { [int64]$e.Timestamp } else { [int64][Environment]::TickCount }
-            $X.ChipPressed = [bool]$X.ChipArmed -or (Test-ChatOverlayChipPressCounts $X.ChipShownTick $at)
-            $X.ChipPressedId = [string]$s.Tag
-            if ([string]$s.Tag -eq 'open') {
-                Set-ChatOverlayNameLit $X.ChipNames $true -Now -Down
-                # a drag of the panel if it moves before it is let go
-                # (Move-ChatOverlayTileDrag)
-                $r = [ChatOverlayNative]::GetRect($X.Hwnd)
-                $c = [ChatOverlayNative]::GetRect($X.ChipHwnd)
-                $m = [System.Windows.Forms.Control]::MousePosition
-                if ($r -and $c) { $X.TileDrag = @{ Mx = $m.X; My = $m.Y; X = $r[0]; Y = $r[1]; Cx = $c[0]; Cy = $c[1] }; [void]$s.CaptureMouse() }
-            }
-        })
-    $El.add_MouseLeftButtonUp({
-            param($s, $e)
-            $e.Handled = $true
-            $X = $script:ChatOverlayHost
-            if (Stop-ChatOverlayTileDrag $X $s) { return }
-            $was = [string]$X.ChipPressedId
-            $armed = [bool]$X.ChipPressed
-            $X.ChipPressed = $false
-            $X.ChipPressedId = $null
-            if ($was -eq 'open') { Set-ChatOverlayNameLit $X.ChipNames $true -Now }
-            if ($was -eq [string]$s.Tag -and -not $armed) {
-                $X.ChipArmed = $true
-                $greyed = @($X.ChipActions | Where-Object { $_ -and [string]$_.Id -eq $was -and (Get-ChatField $_ 'Disabled') }).Count
-                if (-not $greyed -and -not ($X.OpenProc -and $was -eq 'open')) {
-                    if ($s.Child -is [System.Windows.Controls.TextBlock]) { $s.Child.Text = 'click again' } else { Set-ChatOverlayChipHint $X 'click again' }
-                    $X.ChipFaceDirty = $true
-                }
-                return
-            }
-            Invoke-ChatOverlayChipRelease $X $(if ($armed) { $was } else { '' }) ([string]$s.Tag)
-        })
-    if ([string]$Action.Id -eq 'open') {
-        $El.add_MouseMove({ param($s, $e) Move-ChatOverlayTileDrag $script:ChatOverlayHost })
-        $El.add_LostMouseCapture({ param($s, $e) [void](Stop-ChatOverlayTileDrag $script:ChatOverlayHost $null) })
-        $El.add_MouseLeave({ param($s, $e) $X = $script:ChatOverlayHost; if ($X.ChipPressedId -eq 'open') { Set-ChatOverlayNameLit $X.ChipNames $true -Now } })
-    }
-}
-
-function Test-ChatOverlayTileDragStarts {
-    # whether a press on a tile has moved far enough to drag the panel
-    # rather than open: more than -Slop pixels either way. Pure.
-    param([int]$Dx, [int]$Dy, [int]$Slop = 4)
-    return ([Math]::Abs($Dx) -gt $Slop -or [Math]::Abs($Dy) -gt $Slop)
-}
-
-function Move-ChatOverlayTileDrag {
-    # A press on a tile's ring ($H.TileDrag, Register-ChatOverlayChipPress)
-    # that moves past the slop (Test-ChatOverlayTileDragStarts) drags the
-    # panel as the bar does (Start-ChatOverlayGripDrag): the card goes, the
-    # ring unlit, and the chip moves with the panel. Never an open after.
-    param($H)
-    if (-not $H -or -not $H.TileDrag) { return }
-    $d = $H.TileDrag
-    $m = [System.Windows.Forms.Control]::MousePosition
-    $dx = $m.X - $d.Mx
-    $dy = $m.Y - $d.My
-    if (-not $H.GripDrag) {
-        if (-not (Test-ChatOverlayTileDragStarts $dx $dy)) { return }
-        $H.GripDrag = @{ Mx = $d.Mx; My = $d.My; X = $d.X; Y = $d.Y }
-        $H.Dragging = $true
-        Hide-ChatOverlayCard $H
-        Set-ChatOverlayNameLit $H.ChipNames $false -Now
-    }
-    Move-ChatOverlayGripDrag
-    [ChatOverlayNative]::MoveTo($H.ChipHwnd, $d.Cx + $dx, $d.Cy + $dy)
-}
-
-function Stop-ChatOverlayTileDrag {
-    # let go of a press on a tile, -El the ring that took the mouse: true
-    # when it had dragged the panel - kept where it ended, the press spent
-    # - so the release opens nothing
-    param($H, $El)
-    if (-not $H -or -not $H.TileDrag) { return $false }
-    $H.TileDrag = $null
-    if ($El -and $El.IsMouseCaptured) { $El.ReleaseMouseCapture() }
-    if (-not $H.GripDrag) { return $false }
-    Stop-ChatOverlayGripDrag $null
-    $H.ChipPressed = $false
-    $H.ChipPressedId = $null
-    return $true
 }
 
 function Hide-ChatOverlayChip {
@@ -2266,38 +1941,11 @@ function Hide-ChatOverlayChip {
 # the open chip - the same rest on a row, the same leaving -
 # on every row a card is for, whether the chip has
 # anything to offer there or not. A body 330 units wide, and a tail 7 long
-# toward the panel (Set-ChatOverlayCardShape), its tip 5 off it: clear of the
+# toward the panel, its tip 5 off it: clear of the
 # band its edges take (ChatOverlayEdgeOut).
 $script:ChatOverlayCardWidth = 330
 $script:ChatOverlayCardTail = 7
 $script:ChatOverlayCardGap = 5
-
-function Get-ChatOverlayCardPlacement {
-    # The card beside the panel (-Panel, a rect) on the side of it with more
-    # of its screen (-Screen, the work area) - the left on a tie
-    # (Test-ChatOverlayCardLeft) - -Gap off it, and past -Push more: the
-    # chip's icons and words there; its
-    # top level with its row's (-Row, a rect), and kept on the screen: over
-    # the panel's edge sooner than off it. -Below - a usage gauge's card -
-    # under its row instead, -Gap down, centred on it and kept on the
-    # screen - over it (Above) where the screen's foot leaves no room under
-    # it - TipX where the row's middle falls across the card. All in
-    # screen pixels, -Size its width and height. Pure, for the tests.
-    param([int[]]$Panel, [int[]]$Row, [int[]]$Size, $Screen, [int]$Gap, [int]$Push = 0, [switch]$Below)
-    if ($Below) {
-        $mid = $Row[0] + $Row[2] / 2.0
-        $x = [Math]::Max($Screen.X, [Math]::Min([int][Math]::Round($mid - $Size[0] / 2.0), $Screen.X + $Screen.Width - $Size[0]))
-        $y = $Row[1] + $Row[3] + $Gap
-        $above = $y + $Size[1] -gt $Screen.Y + $Screen.Height -and $Row[1] - $Gap - $Size[1] -ge $Screen.Y
-        $y = if ($above) { $Row[1] - $Gap - $Size[1] } else { [Math]::Max($Screen.Y, [Math]::Min($y, $Screen.Y + $Screen.Height - $Size[1])) }
-        return [pscustomobject]@{ X = [int]$x; Y = [int]$y; Left = $false; Below = $true; Above = [bool]$above; TipX = [int][Math]::Round($mid - $x) }
-    }
-    $left = Test-ChatOverlayCardLeft $Panel $Screen
-    $x = if ($left) { $Panel[0] - $Gap - $Push - $Size[0] } else { $Panel[0] + $Panel[2] + $Gap + $Push }
-    $x = [Math]::Max($Screen.X, [Math]::Min($x, $Screen.X + $Screen.Width - $Size[0]))
-    $y = [Math]::Max($Screen.Y, [Math]::Min($Row[1], $Screen.Y + $Screen.Height - $Size[1]))
-    return [pscustomobject]@{ X = [int]$x; Y = [int]$y; Left = $left; Below = $false; Above = $false; TipX = 0 }
-}
 
 function New-ChatOverlayCardWindow {
     <#
@@ -2312,316 +1960,9 @@ function New-ChatOverlayCardWindow {
     $c.Width = $script:ChatOverlayCardWidth + $script:ChatOverlayCardTail
     $c.FontFamily = $H.Win.FontFamily
     $c.FontSize = 12
-    # WPF sizes it a moment after its face changes: placed again then, so a
-    # card grown taller never runs off the foot of the screen
-    $c.add_SizeChanged({ $X = $script:ChatOverlayHost; if ($X -and $X.CardKey) { Set-ChatOverlayCardPlacement $X } })
     $H.CardWin = $c
     $H.CardHwnd = [System.Windows.Interop.WindowInteropHelper]::new($c).EnsureHandle()
     [ChatOverlayNative]::ApplyExStyle($H.CardHwnd, $true)
-}
-
-function New-ChatOverlayCardContent {
-    <#
-    The card's face, from its model (Get-ChatOverlayCardModel): a bubble
-    in the panel's ground and trim, its tail toward the chat's row
-    (Set-ChatOverlayCardShape). Whose it is first - its project a line of
-    its own, its title under it held to two lines, the panel's row being
-    its tile alone - and under
-    them what its state says that the state line does not
-    (Get-ChatOverlayCardWords), then a rule. A usage gauge's card, -M's
-    Usage, is its provider's line instead (Add-ChatOverlayUsage): each
-    window's percent, one reset time, and when the figure is from.
-    What the chat does or waits on,
-    under its state's word in that state's colour - a tool call at work
-    with a clock for how long (Update-ChatOverlayCardClock) - the calls
-    before it and its todo list's count, each under a word of its own; then
-    your prompt and Claude's reply, each held to a few lines. A line's
-    height is held to the sans text's, so Hangul, whose face sits taller,
-    still fits the lines given.
-    #>
-    param($H, $M)
-    $ls = $H.CardWin.FontFamily.LineSpacing
-    # the outline on a canvas, which asks no room of its own: the body's
-    # words alone size the card
-    $root = [System.Windows.Controls.Grid]::new()
-    $shape = [System.Windows.Shapes.Path]::new()
-    $shape.Fill = Get-ChatOverlayBrush 'frame'
-    $shape.Stroke = Get-ChatOverlayBrush 'trim'
-    $shape.StrokeThickness = 1
-    $canvas = [System.Windows.Controls.Canvas]::new()
-    [void]$canvas.Children.Add($shape)
-    [void]$root.Children.Add($canvas)
-    $frame = [System.Windows.Controls.Border]::new()
-    $frame.Width = $script:ChatOverlayCardWidth
-    $frame.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
-    $frame.Padding = [System.Windows.Thickness]::new(12, 9, 12, 10)
-    [void]$root.Children.Add($frame)
-    $H.CardShape = @{ Path = $shape; Body = $frame; Sig = $null; Left = $true; TipY = 0; Below = $false; Above = $false }
-    $s = [System.Windows.Controls.StackPanel]::new()
-    $frame.Child = $s
-    $H.CardClock = $null
-    # the usage line's reset time, which a tick takes off once it has
-    # passed (Update-ChatOverlayClock)
-    $H.Clocks = [System.Collections.Generic.List[object]]::new()
-    if (Get-ChatField $M 'Usage') {
-        # under its gauge, its tail on top (Set-ChatOverlayCardShape)
-        $H.CardShape.Below = $true
-        $frame.Margin = [System.Windows.Thickness]::new(0, $script:ChatOverlayCardTail, 0, 0)
-        Add-ChatOverlayUsage $H $s $M.Usage
-        $H.CardWin.Content = $root
-        return
-    }
-    if (Get-ChatField $M 'Notice') {
-        # a marker's (Add-ChatOverlayNotice): its word in its tone's colour,
-        # then its words in full, a line each, wrapped - the first in the
-        # text's colour, the rest dim
-        $n = $M.Notice
-        $w = New-ChatOverlayText ([string]$n.Word) ([string]$n.Tone) 10 -Bold
-        $w.Tag = 'word'
-        [void]$s.Children.Add($w)
-        $first = $true
-        foreach ($ln in @(([string]$n.Text) -split "`n" | Where-Object { $_ })) {
-            $t = New-ChatOverlayText $ln $(if ($first) { 'text' } else { 'dim' }) $(if ($first) { 12 } else { 11 })
-            $t.TextWrapping = [System.Windows.TextWrapping]::Wrap
-            $t.Margin = [System.Windows.Thickness]::new(0, $(if ($first) { 2 } else { 3 }), 0, 0)
-            $t.Tag = 'text'
-            $first = $false
-            [void]$s.Children.Add($t)
-        }
-        $H.CardWin.Content = $root
-        return
-    }
-    # wrapped, to -Lines lines at most, the last cut with an ellipsis
-    $wrap = {
-        param($t, [int]$Lines, [double]$Size)
-        $t.TextWrapping = [System.Windows.TextWrapping]::Wrap
-        $t.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
-        $t.LineStackingStrategy = [System.Windows.LineStackingStrategy]::BlockLineHeight
-        $t.LineHeight = $Size * $ls
-        $t.MaxHeight = $Lines * $Size * $ls + 1
-    }
-    $rule = {
-        $b = [System.Windows.Controls.Border]::new()
-        $b.Height = 1
-        $b.Background = Get-ChatOverlayBrush 'edge'
-        $b.Margin = [System.Windows.Thickness]::new(0, 7, 0, 6)
-        $b
-    }
-    $g = [System.Windows.Controls.Grid]::new()
-    foreach ($w in 64, 0) {
-        $cd = [System.Windows.Controls.ColumnDefinition]::new()
-        $cd.Width = if ($w) { [System.Windows.GridLength]::new($w) } else { [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star) }
-        $g.ColumnDefinitions.Add($cd)
-    }
-    # a line of the grid: a word at the left, in -Color, and -Value after it
-    $add = {
-        param([string]$Word, [string]$Color, $Value)
-        $r = $g.RowDefinitions.Count
-        $rd = [System.Windows.Controls.RowDefinition]::new()
-        $rd.Height = [System.Windows.GridLength]::Auto
-        $g.RowDefinitions.Add($rd)
-        $top = if ($r) { 2 } else { 0 }
-        if ($Word) {
-            $w = New-ChatOverlayText $Word $Color 10 -Bold
-            $w.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-            $w.Margin = [System.Windows.Thickness]::new(0, $top, 0, 0)
-            [System.Windows.Controls.Grid]::SetRow($w, $r)
-            [void]$g.Children.Add($w)
-        }
-        $Value.Margin = [System.Windows.Thickness]::new(0, $top, 0, 0)
-        [System.Windows.Controls.Grid]::SetRow($Value, $r)
-        [System.Windows.Controls.Grid]::SetColumn($Value, 1)
-        [void]$g.Children.Add($Value)
-    }
-    $run = {
-        param([string]$Text, [string]$Color, [switch]$Bold, [double]$Size = 0)
-        $u = [System.Windows.Documents.Run]::new($Text)
-        $u.Foreground = Get-ChatOverlayBrush $Color
-        if ($Bold) { $u.FontWeight = [System.Windows.FontWeights]::SemiBold }
-        if ($Size) { $u.FontSize = $Size }
-        $u
-    }
-    # whose it is
-    if ($M.Project -or $M.Title) {
-        # the project a line of its own, the title under it
-        if ($M.Project) {
-            $pj = New-ChatOverlayText '' 'text' -Trim
-            $pj.Tag = if ($M.Title) { 'project' } else { 'who' }
-            $pj.Inlines.Add((& $run $M.Project 'project' -Bold))
-            [void]$s.Children.Add($pj)
-        }
-        if ($M.Title) {
-            $who = New-ChatOverlayText '' 'text'
-            $who.Tag = 'who'
-            $who.Inlines.Add((& $run $M.Title 'text'))
-            & $wrap $who 2 12
-            [void]$s.Children.Add($who)
-        }
-        if ($M.Words) {
-            $ww = New-ChatOverlayText ([string]$M.Words) 'dim' 11 -Trim
-            $ww.Tag = 'words'
-            $ww.Margin = [System.Windows.Thickness]::new(0, 1, 0, 0)
-            [void]$s.Children.Add($ww)
-        }
-        if ($M.Said) {
-            # the chip's open or delete about this chat, as its marker's card
-            # says it (Add-ChatOverlayOpenSay)
-            $sd = New-ChatOverlayText ([string]$M.Said.Text) ([string]$M.Said.Tone) 11
-            $sd.TextWrapping = [System.Windows.TextWrapping]::Wrap
-            $sd.Tag = 'said'
-            $sd.Margin = [System.Windows.Thickness]::new(0, 2, 0, 0)
-            [void]$s.Children.Add($sd)
-        }
-        [void]$s.Children.Add((& $rule))
-    }
-    # A call at work after a mark in its state's colour, one it asks to
-    # make in waiting's; or words; or, done for now, when
-    $now = [System.Windows.Controls.DockPanel]::new()
-    if ($M.Tool -and $null -ne $M.From) {
-        $ck = New-ChatOverlayText '' 'dim' 11
-        $ck.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
-        $ck.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-        [System.Windows.Controls.DockPanel]::SetDock($ck, [System.Windows.Controls.Dock]::Right)
-        [void]$now.Children.Add($ck)
-        $H.CardClock = @{ Text = $ck; From = [int64]$M.From }
-    }
-    $v = New-ChatOverlayText '' 'text' 0 -Trim
-    if ($M.Tool) {
-        if ($M.Tone -in 'busy', 'running') { $v.Inlines.Add((& $run "$([char]0x25B6) " $M.Tone -Size 9)) }
-        $v.Inlines.Add((& $run $M.Tool $(if ($M.Tone -eq 'waiting') { 'waiting' } else { 'text' }) -Bold))
-        if ($M.What) { $v.Inlines.Add((& $run "  $($M.What)" 'text')) }
-    }
-    elseif ($M.What) { $v.Inlines.Add((& $run $M.What 'text')) }
-    elseif ($M.At) { $v.Inlines.Add((& $run $M.At 'dim')) }
-    [void]$now.Children.Add($v)
-    & $add $M.Label $M.Tone $now
-    $first = $true
-    foreach ($st in @($M.Steps)) {
-        $t = New-ChatOverlayText '' 'dim' 11 -Trim
-        $t.Inlines.Add((& $run $st.Tool 'dim' -Bold))
-        if ($st.What) { $t.Inlines.Add((& $run "  $($st.What)" 'dim')) }
-        & $add $(if ($first) { 'EARLIER' } else { '' }) 'faint' $t
-        $first = $false
-    }
-    if ($M.Tasks) { & $add 'TASKS' 'faint' (New-ChatOverlayText $M.Tasks 'text' 0 -Trim) }
-    [void]$s.Children.Add($g)
-    $first = $true
-    # the newest two: this card does not scroll, the native one's does
-    foreach ($u in @($M.Turns | Select-Object -Last 2)) {
-        if ($first) { [void]$s.Children.Add((& $rule)) }
-        $w = New-ChatOverlayText "$($u.Who)$(if ($u.At) { " $($script:ChatqDot) $($u.At)" })" 'faint' 10 -Bold
-        if (-not $first) { $w.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0) }
-        $first = $false
-        [void]$s.Children.Add($w)
-        # yours you know; Claude's is the news
-        $you = $u.Who -eq 'YOU'
-        $t = New-ChatOverlayText ([string]$u.Text) $(if ($you) { 'dim' } else { 'text' })
-        & $wrap $t $(if ($you) { 3 } else { 5 }) 12
-        $t.Margin = [System.Windows.Thickness]::new(0, 1, 0, 0)
-        [void]$s.Children.Add($t)
-    }
-    $H.CardWin.Content = $root
-    Update-ChatOverlayCardClock $H
-}
-
-function Set-ChatOverlayCardPlacement {
-    # beside the panel, past the chip's words while it is up ($H.ChipOut),
-    # level with the card's row wherever that is drawn now - a usage
-    # gauge's under it, or over it near the screen's foot
-    # (Get-ChatOverlayCardPlacement) - its tail at the
-    # row's middle (Set-ChatOverlayCardShape): moved only when that changed
-    param($H)
-    if (-not $H.CardKey -or -not $H.CardWin -or -not $H.CardWin.Content -or $H.CardHwnd -eq [IntPtr]::Zero -or -not $H.CardRect) { return }
-    $p = [ChatOverlayNative]::GetRect($H.Hwnd)
-    if (-not $p) { return }
-    $px = Get-ChatOverlayScale $H $p -Device
-    $w = $H.CardWin
-    $hgt = $w.ActualHeight
-    if (-not $w.IsVisible -or $hgt -le 0) {
-        $w.Content.Measure([System.Windows.Size]::new($w.Width, [double]::PositiveInfinity))
-        $hgt = $w.Content.DesiredSize.Height
-    }
-    $size = @([int][Math]::Ceiling($w.Width * $px), [int][Math]::Ceiling($hgt * $px))
-    $push = if ($H.ChipWin -and $H.ChipWin.IsVisible) { [int]$H.ChipOut } else { 0 }
-    $below = [bool]$H.CardShape.Below
-    $at = Get-ChatOverlayCardPlacement $p ([int[]]$H.CardRect) $size (Get-ChatOverlayWorkArea $p) ([int][Math]::Round($script:ChatOverlayCardGap * $px)) $push -Below:$below
-    $r = [int[]]$H.CardRect
-    if ($below) {
-        # the tail's room on the side it comes from
-        $H.CardShape.Above = [bool]$at.Above
-        $tl = $script:ChatOverlayCardTail
-        $H.CardShape.Body.Margin = if ($at.Above) { [System.Windows.Thickness]::new(0, 0, 0, $tl) } else { [System.Windows.Thickness]::new(0, $tl, 0, 0) }
-    }
-    $tip = if ($below) { $at.TipX / $px } else { (($r[1] + $r[3] / 2) - $at.Y) / $px }
-    Set-ChatOverlayCardShape $H $at.Left $tip $hgt
-    $c = [ChatOverlayNative]::GetRect($H.CardHwnd)
-    if ($c -and $c[0] -eq $at.X -and $c[1] -eq $at.Y) { return }
-    [ChatOverlayNative]::MoveTo($H.CardHwnd, $at.X, $at.Y)
-}
-
-function Set-ChatOverlayCardShape {
-    <#
-    The card's outline: its body, rounded, and a tail from the side that
-    faces the panel (-Left: the card on the panel's left, so its tail on
-    the right), its tip -TipY units down - the middle of the chat's row -
-    so the card reads as that chat's own words. Kept on the body's straight
-    edge when the row's middle is past it, as on a card held up off the
-    screen's foot. A usage gauge's card ($H.CardShape.Below) hangs under
-    it instead: its body -Tail down, the tail up from its top, -TipY then
-    units across - over it ($H.CardShape.Above), the tail down from its
-    foot. Drawn again only when the side, the tip or the card's
-    -Height changed.
-    #>
-    param($H, [bool]$Left, [double]$TipY, [double]$Height)
-    $sh = $H.CardShape
-    if (-not $sh -or $Height -le 0) { return }
-    $w = $script:ChatOverlayCardWidth
-    $t = $script:ChatOverlayCardTail
-    $rad = 8
-    $half = 6
-    if ($sh.Below) {
-        $x = [Math]::Round([Math]::Max($rad + $half, [Math]::Min($TipY, $w - $rad - $half)))
-        $up = [bool]$sh.Above
-        $sig = "below|$up|$x|$Height"
-        if ($sh.Sig -eq $sig) { return }
-        $sh.Sig = $sig
-        $sh.TipY = $x
-        $sh.Body.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
-        $top = if ($up) { 0 } else { $t }
-        $body = [System.Windows.Media.RectangleGeometry]::new([System.Windows.Rect]::new(0.5, $top + 0.5, $w - 1, [Math]::Max(1, $Height - $t - 1)), $rad, $rad)
-        $base = if ($up) { $Height - $t - 2.5 } else { $t + 2.5 }
-        $f = [System.Windows.Media.PathFigure]::new()
-        $f.StartPoint = [System.Windows.Point]::new($x - $half, $base)
-        $f.Segments.Add([System.Windows.Media.LineSegment]::new([System.Windows.Point]::new($x, $(if ($up) { $Height - 0.5 } else { 0.5 })), $true))
-        $f.Segments.Add([System.Windows.Media.LineSegment]::new([System.Windows.Point]::new($x + $half, $base), $true))
-        $f.IsClosed = $true
-        $tail = [System.Windows.Media.PathGeometry]::new()
-        $tail.Figures.Add($f)
-        $sh.Path.Data = [System.Windows.Media.CombinedGeometry]::new([System.Windows.Media.GeometryCombineMode]::Union, $body, $tail)
-        return
-    }
-    $y = if ($Height -lt 2 * ($rad + $half)) { $Height / 2 } else { [Math]::Max($rad + $half, [Math]::Min($TipY, $Height - $rad - $half)) }
-    $y = [Math]::Round($y)
-    $sig = "$Left|$y|$Height"
-    if ($sh.Sig -eq $sig) { return }
-    $sh.Sig = $sig
-    $sh.Left = $Left
-    $sh.TipY = $y
-    $sh.Body.HorizontalAlignment = if ($Left) { [System.Windows.HorizontalAlignment]::Left } else { [System.Windows.HorizontalAlignment]::Right }
-    # half a unit in, so the 1-unit trim falls inside the window
-    $x0 = if ($Left) { 0 } else { $t }
-    $body = [System.Windows.Media.RectangleGeometry]::new([System.Windows.Rect]::new($x0 + 0.5, 0.5, $w - 1, $Height - 1), $rad, $rad)
-    # the tail's base 2 inside the body, so the two join with no seam
-    $base = if ($Left) { $x0 + $w - 2.5 } else { $x0 + 2.5 }
-    $tip = if ($Left) { $w + $t - 0.5 } else { 0.5 }
-    $f = [System.Windows.Media.PathFigure]::new()
-    $f.StartPoint = [System.Windows.Point]::new($base, $y - $half)
-    $f.Segments.Add([System.Windows.Media.LineSegment]::new([System.Windows.Point]::new($tip, $y), $true))
-    $f.Segments.Add([System.Windows.Media.LineSegment]::new([System.Windows.Point]::new($base, $y + $half), $true))
-    $f.IsClosed = $true
-    $tail = [System.Windows.Media.PathGeometry]::new()
-    $tail.Figures.Add($f)
-    $sh.Path.Data = [System.Windows.Media.CombinedGeometry]::new([System.Windows.Media.GeometryCombineMode]::Union, $body, $tail)
 }
 
 function Hide-ChatOverlayCard {
@@ -2636,73 +1977,6 @@ function Hide-ChatOverlayCard {
     $H.CardClock = $null
     $H.CardShape = $null
     $H.Clocks = [System.Collections.Generic.List[object]]::new()
-}
-
-# Deferred: DEFERRED.md "The hover card's work on the panel's thread"
-function Update-ChatOverlayCard {
-    <#
-    What the card says, from its row as drawn now ($H.ChipRow unless -Row is
-    given), made anew only when that changed. The transcript is read again
-    only when it grew, or the row's is another: as a card shows,
-    and at each pass while one does - never by a pass of its own. Never throws into
-    the window's thread.
-    #>
-    param($H, $Row = $H.ChipRow)
-    if (-not $H -or -not $H.CardKey -or -not $H.CardWin -or -not $Row) { return }
-    try {
-        # a gauge's card: its provider's figures as drawn now, no transcript
-        if ([string](Get-ChatField $Row 'kind') -eq 'usage') {
-            $u = $Row.usage
-            $sig = (@('usage', $u.provider, $u.status, $u.stale) + @(@($u.windows) | ForEach-Object { "$($_.label)=$($_.percent)=$($_.severity)=$($_.limited)=$($_.resetsAt)" })) -join "`n"
-            if ($sig -eq $H.CardSig) { return }
-            $H.CardSig = $sig
-            New-ChatOverlayCardContent $H ([pscustomobject]@{ Usage = $u })
-            if ($H.CardWin.IsVisible) { Set-ChatOverlayCardPlacement $H }
-            return
-        }
-        # a marker's card: its word and words as its tag carries them now
-        # (Get-ChatOverlayNoticeModel) - an open's seconds, memory's percent
-        $nm = Get-ChatOverlayNoticeModel $Row
-        if ($nm) {
-            $sig = "notice`n$($nm.Word)`n$($nm.Tone)`n$($nm.Text)"
-            if ($sig -eq $H.CardSig) { return }
-            $H.CardSig = $sig
-            New-ChatOverlayCardContent $H ([pscustomobject]@{ Notice = $nm })
-            if ($H.CardWin.IsVisible) { Set-ChatOverlayCardPlacement $H }
-            return
-        }
-        $src = Get-ChatOverlayCardSource $H.Ctx $Row
-        $len = if ($src.Path) { try { [System.IO.FileInfo]::new($src.Path).Length } catch { [int64]-1 } } else { [int64]-1 }
-        if ($src.Path -ne $H.CardPath -or ($src.Path -and (-not $H.CardTail -or $len -ne $H.CardTail.Length))) {
-            $H.CardPath = $src.Path
-            $H.CardTail = if ($src.Path) { Read-ChatOverlayCardTail $src.Path } else { $null }
-        }
-        $m = Get-ChatOverlayCardModel $Row $H.CardTail $src ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
-        $m | Add-Member -NotePropertyName Words -NotePropertyValue (Get-ChatOverlayCardWords $Row $m)
-        # the chip's open or delete said about this chat, while it is
-        # (Set-ChatOverlayOpenSay's -About)
-        $said = $H.OpenSay
-        $m | Add-Member -NotePropertyName Said -NotePropertyValue $(if ($said -and $said.About -and $said.About -eq [string](Get-ChatField $Row 'key')) { $said })
-        $sig = (@($m.Project, $m.Title, $m.Words, "$($m.Said.Tone)=$($m.Said.Text)", $m.Label, $m.Tone, $m.Tool, $m.What, $m.From, $m.At, $m.Tasks) +
-            @($m.Steps | ForEach-Object { "$($_.Tool)=$($_.What)" }) + @($m.Turns | ForEach-Object { "$($_.Who)=$($_.At)=$($_.Text)" })) -join "`n"
-        if ($sig -eq $H.CardSig) { return }
-        $H.CardSig = $sig
-        New-ChatOverlayCardContent $H $m
-        # a face made anew while up has its outline to draw, its height the
-        # same or not (Set-ChatOverlayCardShape)
-        if ($H.CardWin.IsVisible) { Set-ChatOverlayCardPlacement $H }
-    }
-    catch { Write-ChatOverlayLog "card: $($_.Exception.Message)" }
-}
-
-function Update-ChatOverlayCardClock {
-    # every tick, while a card shows a tool call at work: how long it has
-    # been at it, as a row's clock counts (Format-ChatOverlayRowClock)
-    param($H)
-    $c = $H.CardClock
-    if (-not $H.CardKey -or -not $c) { return }
-    $t = (Format-ChatOverlayRowClock @{ From = $c.From; To = $null; Live = $true; Hold = $false } ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())).Trim()
-    if ($c.Text.Text -ne $t) { $c.Text.Text = $t }
 }
 
 function Start-ChatShowFreshProcess {
@@ -2737,8 +2011,7 @@ function Start-ChatShowFreshProcess {
 function Set-ChatOverlayOpenSay {
     # the panel's said marker said, or taken away ($null), and drawn at
     # once (Add-ChatOverlayOpenSay); -About, the key of the chat it is
-    # about, whose card says it too while up (Update-ChatOverlayCard). The
-    # headless host's console (Open-ChatOverlayHeadlessConsole) says it on
+    # about. The headless host's console (Open-ChatOverlayHeadlessConsole) says it on
     # the native panel too, an event of its own process's sent on to its
     # host (Add-ChatOverlaySaid, Save-ChatConsoleUi).
     param($H, $Say, [string]$About = '')
@@ -2749,7 +2022,6 @@ function Set-ChatOverlayOpenSay {
     $H.OpenSay = $Say
     if ($Say -and $H.EventOwner) { Add-ChatOverlaySaid $H.EventOwner $Say $About }
     if ($H.Stack -and $H.Snap) { Update-ChatOverlayView $H $H.Snap }
-    Update-ChatOverlayCard $H
 }
 
 function Invoke-ChatOverlayOpen {
@@ -2787,7 +2059,6 @@ function Invoke-ChatOverlayOpen {
     $sid = [string]$Row.sessionId
     $H.OpenSessionId = $sid
     $H.OpenSid = $sid.Substring(0, [Math]::Min(8, $sid.Length))
-    Set-ChatOverlayChipHint $H 'opening'
     Write-ChatOverlayLog "open: $($H.OpenSid)" -Always
 }
 
@@ -2967,9 +2238,7 @@ function Update-ChatOverlayOpen {
             $H.OpenSay.Text = $busy.Text
             # its marker's tag, and the card up on it or on the chat
             if ($H.OpenLine) { $H.OpenLine.Tag.text = $busy.Text }
-            if ($H.CardKey -and $H.CardKey -in 'notice:said', [string]$H.OpenSay.About) { Update-ChatOverlayCard $H }
         }
-        if ($H.ChipHint -and $H.ChipHint.Text -ne 'sure?') { Set-ChatOverlayChipHint $H 'opening' }
         return
     }
     if ($ended) {
@@ -2991,7 +2260,6 @@ function Update-ChatOverlayOpen {
     $H.OpenProc = $null
     $H.OpenSid = $null
     $H.OpenSessionId = $null
-    Set-ChatOverlayChipHint $H ''
     Hide-ChatOverlayChip $H
     Set-ChatOverlayOpenSay $H $line ([string]$H.OpenKey)
 }
@@ -3011,12 +2279,13 @@ function Select-ChatOverlayActiveUsage {
 function Add-ChatOverlayGauge {
     <#
     A provider's usage as the panel draws it (Select-ChatOverlayActiveUsage):
-    a gauge alone, one thin bar a window - the 5h one over the weekly -
+    a gauge alone, one thin bar a window - the 5h one over the weekly,
+    and over them a thinner time line to the next reset -
     across the panel, filled to its percent in the server's colour for it,
     critical at the limit, faint for a figure gone stale. -Letter: more
     than one provider on the panel, so a mark at the left says whose (Cl,
     Cx, Cp). No words: the percents, when it resets and when the figure
-    is from are on its hover card (Add-ChatOverlayUsage), which a
+    is from are on its hover card, which a
     rest on it brings up. Tagged with a row of kind usage for that;
     it has no chip (Get-ChatOverlayChipActions)
     and is no chat row (Test-ChatOverlayOpenRowElement).
@@ -3037,6 +2306,29 @@ function Add-ChatOverlayGauge {
     }
     $bars = [System.Windows.Controls.StackPanel]::new()
     $bars.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+    # over them, with a reset ahead, a thin flat line lit by the share gone
+    # of the window whose reset comes first (Get-ChatOverlayResetGone), in
+    # the native Character view's EXP colour (look.rs hudExp); faint gone
+    # stale. Drawn as the panel is, so it moves when the panel is redrawn.
+    $gone = Get-ChatOverlayResetGone $Usage.windows
+    if ($null -ne $gone) {
+        $time = [System.Windows.Controls.Grid]::new()
+        $time.Height = 2
+        $time.Tag = 'time'
+        foreach ($share in $gone, (1 - $gone)) {
+            $cd = [System.Windows.Controls.ColumnDefinition]::new()
+            $cd.Width = [System.Windows.GridLength]::new($share, [System.Windows.GridUnitType]::Star)
+            $time.ColumnDefinitions.Add($cd)
+        }
+        $track = [System.Windows.Controls.Border]::new()
+        $track.Background = Get-ChatOverlayBrush 'track'
+        [System.Windows.Controls.Grid]::SetColumnSpan($track, 2)
+        $fill = [System.Windows.Controls.Border]::new()
+        $fill.Background = Get-ChatOverlayBrush $(if ($Usage.stale) { 'faint' } else { '#FF96EBDF' })
+        [void]$time.Children.Add($track)
+        [void]$time.Children.Add($fill)
+        [void]$bars.Children.Add($time)
+    }
     foreach ($w in @($Usage.windows)) {
         $pct = [Math]::Max(0.0, [Math]::Min(100.0, [double]$w.percent))
         $bar = [System.Windows.Controls.Grid]::new()
@@ -3061,57 +2353,6 @@ function Add-ChatOverlayGauge {
     }
     [void]$g.Children.Add($bars)
     [void]$Panel.Children.Add($g)
-}
-
-function Add-ChatOverlayUsage {
-    # A usage gauge's hover card (New-ChatOverlayCardContent): its provider
-    # in one line, numbers alone - the gauge it hovers over is the bar. The
-    # name, each window and its percent - plain text, warning and worse in
-    # the server's colour for it - and at the end when the figure is from.
-    # After one window's percent, when it resets (Get-ChatOverlayResetWindow:
-    # the latest reset of a window at its limit, else the 5h one's), as a
-    # clock time that goes once it has passed (Update-ChatOverlayClock). It
-    # wraps rather than trims, so a long line takes a second rather than
-    # hiding a window.
-    param($H, $Panel, $Usage)
-    $line = [System.Windows.Controls.DockPanel]::new()
-    $line.LastChildFill = $true
-    $line.Margin = [System.Windows.Thickness]::new(0, 1, 0, 1)
-    $tone = if ($Usage.stale) { 'faint' } else { 'text' }
-    $name = New-ChatOverlayText ([string]$Usage.provider) $tone -Bold
-    $name.Width = 56
-    [System.Windows.Controls.DockPanel]::SetDock($name, [System.Windows.Controls.Dock]::Left)
-    $end = New-ChatOverlayText ([string]$Usage.status) 'faint' 11
-    $end.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
-    $end.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-    [System.Windows.Controls.DockPanel]::SetDock($end, [System.Windows.Controls.Dock]::Right)
-    $mid = [System.Windows.Controls.TextBlock]::new()
-    $mid.TextWrapping = [System.Windows.TextWrapping]::Wrap
-    $resets = Get-ChatOverlayResetWindow @($Usage.windows)
-    $first = $true
-    foreach ($w in @($Usage.windows)) {
-        if (-not $first) { $sep = [System.Windows.Documents.Run]::new(" $($script:ChatqDot) "); $sep.Foreground = Get-ChatOverlayBrush 'faint'; $mid.Inlines.Add($sep) }
-        $first = $false
-        $l = [System.Windows.Documents.Run]::new("$($w.label) ")
-        $l.Foreground = Get-ChatOverlayBrush 'dim'
-        $mid.Inlines.Add($l)
-        $p = [System.Windows.Documents.Run]::new("$($w.percent)%")
-        $p.FontWeight = [System.Windows.FontWeights]::SemiBold
-        # normal reads as plain text; only warning and worse take a colour
-        $p.Foreground = Get-ChatOverlayBrush $(if ($Usage.stale) { 'faint' } elseif ($w.limited) { 'critical' } elseif ($w.severity -in 'warning', 'critical') { [string]$w.severity } else { 'text' })
-        $mid.Inlines.Add($p)
-        if ($resets -and $w.label -eq $resets -and $w.resetsAt) {
-            $t = Format-ChatOverlayResetAt $w.resetsAt
-            $r = [System.Windows.Documents.Run]::new($(if ($t) { " resets $t" } else { '' }))
-            $r.Foreground = Get-ChatOverlayBrush $(if ($w.limited) { 'critical' } else { 'dim' })
-            $mid.Inlines.Add($r)
-            $H.Clocks.Add(@{ Block = $r; At = $w.resetsAt })
-        }
-    }
-    [void]$line.Children.Add($name)
-    [void]$line.Children.Add($end)
-    [void]$line.Children.Add($mid)
-    [void]$Panel.Children.Add($line)
 }
 
 function Get-ChatOverlaySegPoints {
@@ -3389,7 +2630,7 @@ function New-ChatOverlayTileBin {
 function Get-ChatOverlayRowWords {
     # What a row says past its tile - at the console list's line's right
     # end (Add-ChatOverlayRow), under a hover card's name
-    # (Get-ChatOverlayCardWords): a Recent
+    # a Recent
     # line how long ago; any other only what its tile cannot. The tile's
     # colour already says idle, working, running or needs you, so those
     # words alone are not said, nor after a queued prompt's badge. A
@@ -3404,20 +2645,6 @@ function Get-ChatOverlayRowWords {
     $sep = " $($script:ChatqDot) "
     $i = $w.LastIndexOf($sep)
     if ($i -gt 0 -and $w.Substring($i + $sep.Length) -in $plain) { return $w.Substring(0, $i) }
-    return $w
-}
-
-function Get-ChatOverlayCardWords {
-    # What a chat's state says past its tile (Get-ChatOverlayRowWords), for
-    # its hover card to say under its name, the panel's row having no room
-    # for it - unless the card's own state line (-Model's What) says it
-    # already, as a cut-off's reset or a queued prompt's turn; a Recent
-    # chat's how long ago is the card's FINISHED. Pure.
-    param($Row, $Model)
-    if ([string](Get-ChatField $Row 'kind') -eq 'recent') { return '' }
-    $w = Get-ChatOverlayRowWords $Row
-    $what = [string](Get-ChatField $Model 'What')
-    if (-not $w -or ($what -and ($w.Contains($what) -or $what.Contains($w)))) { return '' }
     return $w
 }
 
@@ -3475,8 +2702,7 @@ function New-ChatOverlayRowIcons {
     A row's delete (Get-ChatOverlayChipActions) as an icon at its right
     end, always there, faint where it cannot delete; its open is its name
     (New-ChatOverlayRowName). The console's list alone draws it: the
-    panel's row is its tile, and the chip has the delete
-    (New-ChatOverlayChipContent). -Live: it takes the click itself
+    panel's row is its tile. -Live: it takes the click itself
     (Invoke-ChatOverlayRowIcon). $null for a row with none. Tagged icons.
     #>
     param($Row, [switch]$Live)
@@ -3489,23 +2715,20 @@ function New-ChatOverlayRowIcons {
     $p.Tag = 'icons'
     foreach ($a in $acts) {
         $b = New-ChatOverlayActionIcon $a
-        if (-not $Live) { $b.IsHitTestVisible = $false }
-        else {
-            $b.DataContext = $Row
-            $b.Cursor = [System.Windows.Input.Cursors]::Hand
-            $b.Background = [System.Windows.Media.Brushes]::Transparent
-            if (-not (Get-ChatField $a 'Disabled')) {
-                $b.add_MouseEnter({ param($s, $e) $s.Background = Get-ChatOverlayBrush 'hover' })
-                $b.add_MouseLeave({ param($s, $e) $s.Background = [System.Windows.Media.Brushes]::Transparent })
-            }
-            # the row under it is not picked by a click on it
-            $b.add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; Invoke-ChatOverlayRowIcon $script:ChatOverlayHost $s })
-            # the list rebuilt while delete asks: the new bin asks on, red
-            $H = $script:ChatOverlayHost
-            if ([string]$a.Id -eq 'delete' -and $H -and (Test-ChatOverlayDeleteArmed $H.DelArmKey $H.DelArmAt ([string](Get-ChatField $Row 'key')) (Get-Date))) {
-                $H.DelArmGlyph = $b.Child
-                $b.Child.Stroke = Get-ChatOverlayBrush 'error'
-            }
+        $b.DataContext = $Row
+        $b.Cursor = [System.Windows.Input.Cursors]::Hand
+        $b.Background = [System.Windows.Media.Brushes]::Transparent
+        if (-not (Get-ChatField $a 'Disabled')) {
+            $b.add_MouseEnter({ param($s, $e) $s.Background = Get-ChatOverlayBrush 'hover' })
+            $b.add_MouseLeave({ param($s, $e) $s.Background = [System.Windows.Media.Brushes]::Transparent })
+        }
+        # the row under it is not picked by a click on it
+        $b.add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; Invoke-ChatOverlayRowIcon $script:ChatOverlayHost $s })
+        # the list rebuilt while delete asks: the new bin asks on, red
+        $H = $script:ChatOverlayHost
+        if ([string]$a.Id -eq 'delete' -and $H -and (Test-ChatOverlayDeleteArmed $H.DelArmKey $H.DelArmAt ([string](Get-ChatField $Row 'key')) (Get-Date))) {
+            $H.DelArmGlyph = $b.Child
+            $b.Child.Stroke = Get-ChatOverlayBrush 'error'
         }
         [void]$p.Children.Add($b)
     }
@@ -3601,10 +2824,7 @@ function Set-ChatOverlayNameLit {
     colour, its underline drawn from the left, and the open's glyph slid
     in at its end, 160 ms, the second name's 40 ms after the first's; off,
     all back in 110. -Now: at once, for a name drawn anew under a pointer
-    already on it. -Down: pressed, the text a unit lower until let go. The
-    chip's ring round a panel row's tile (tagged ring,
-    Set-ChatOverlayChipName) is lit the same way: its border from clear to
-    the accent's colour, and back.
+    already on it. -Down: pressed, the text a unit lower until let go.
     #>
     param([object[]]$Names, [bool]$On, [switch]$Now, [switch]$Down)
     $dur = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds($(if ($On) { 160 } else { 110 })))
@@ -3625,11 +2845,6 @@ function Set-ChatOverlayNameLit {
         $wait = [TimeSpan]::FromMilliseconds($(if ($On) { 40 * $i } else { 0 }))
         $later = if ($On) { 60 } else { 0 }
         $i++
-        if ([string]$g.Tag -eq 'ring') {
-            $lit = (Get-ChatOverlayBrush 'accent').Color
-            & $go $g.BorderBrush ([System.Windows.Media.SolidColorBrush]::ColorProperty) $(if ($On) { $lit } else { [System.Windows.Media.Color]::FromArgb(0, $lit.R, $lit.G, $lit.B) })
-            continue
-        }
         foreach ($c in $g.Children) {
             switch ([string]$c.Tag) {
                 'underline' { & $go $c.RenderTransform ([System.Windows.Media.ScaleTransform]::ScaleXProperty) ([double]$(if ($On) { 1 } else { 0 })) }
@@ -3656,8 +2871,8 @@ function Add-ChatOverlayTileRow {
     One chat on the panel: its tile alone (New-ChatOverlayTile) - where it
     runs and how long it has been in its state, in that state's colour -
     one a line. Its project, its title and what its state says are on its
-    hover card (New-ChatOverlayCardContent), which a rest on the row brings
-    up; the tile is its open, the chip ringing it (Set-ChatOverlayChipName),
+    hover card, which a rest on the row brings
+    up; the tile is its open, the chip ringing it,
     and the chip has its delete too. A Recent line (kind recent) has no
     clock: a faint dot, how long ago and its delete, in a box of its own
     the chip rings the same. Either is tagged tile. -Clocks: the list the tile's clock
@@ -3804,39 +3019,10 @@ function Update-ChatOverlayRowClocks {
     # the panel's rows, or the console's list while it shows; none while
     # the panel is hidden.
     param($H)
-    $list = if ($H.Mode -eq 'console') { if ($H.Con) { $H.Con.RowClocks } } elseif (-not $H.Hidden -and -not $H.FullHidden) { $H.RowClocks }
+    $list = if ($H.Mode -eq 'console') { if ($H.Con) { $H.Con.RowClocks } }
     if (-not $list) { return }
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     foreach ($c in $list) { Set-ChatOverlaySegClock $c.Clock (Format-ChatOverlayRowClock $c.Spec $now) }
-}
-
-function New-ChatOverlayDotLine {
-    # A first line as the folded panel (Add-ChatOverlayCompact) draws it: a
-    # dot in -Dot's colour, by the first line, then -Text in -TextColor and -Right after
-    # it in -RightColor, smaller - wrapped, as the panel is no wider than a
-    # tile (Get-ChatOverlayPanelWidth). The text is tagged text.
-    param([string]$Dot, [string]$Right, [string]$RightColor, [string]$Text, [string]$TextColor)
-    $line = [System.Windows.Controls.DockPanel]::new()
-    $line.LastChildFill = $true
-    $d = [System.Windows.Shapes.Ellipse]::new()
-    $d.Width = 8
-    $d.Height = 8
-    $d.Margin = [System.Windows.Thickness]::new(0, 5, 7, 0)
-    $d.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
-    $d.Fill = Get-ChatOverlayBrush $Dot
-    [System.Windows.Controls.DockPanel]::SetDock($d, [System.Windows.Controls.Dock]::Left)
-    [void]$line.Children.Add($d)
-    $t = New-ChatOverlayText $Text $TextColor
-    $t.TextWrapping = [System.Windows.TextWrapping]::Wrap
-    $t.Tag = 'text'
-    if ($Right) {
-        $r = [System.Windows.Documents.Run]::new(" $Right")
-        $r.Foreground = Get-ChatOverlayBrush $RightColor
-        $r.FontSize = 11
-        $t.Inlines.Add($r)
-    }
-    [void]$line.Children.Add($t)
-    return $line
 }
 
 # A notice's marker (Add-ChatOverlayNotice): a short tile, 20 units tall and
@@ -3845,15 +3031,6 @@ function New-ChatOverlayDotLine {
 $script:ChatOverlayMarkWidth = 34
 $script:ChatOverlayMarkHeight = 20
 $script:ChatOverlayMarkMargin = 2
-
-function Get-ChatOverlayNoticeModel {
-    # A marker's card (New-ChatOverlayCardContent): Word, Tone and Text as
-    # its row's tag carries them - a notice's, the reset ask's, a reload's
-    # (Add-ChatOverlayNotice) - or $null for any other row. Pure.
-    param($Row)
-    if (-not $Row -or [string](Get-ChatField $Row 'kind') -notin 'notice', 'ask', 'reload') { return $null }
-    return [pscustomobject]@{ Word = [string](Get-ChatField $Row 'word'); Tone = [string](Get-ChatField $Row 'tone'); Text = [string](Get-ChatField $Row 'text') }
-}
 
 function Get-ChatOverlayNoteNotice {
     <#
@@ -3912,7 +3089,7 @@ function Add-ChatOverlayNotice {
     tile in its tone's colour, washed in as a tile that needs you is
     (Get-ChatOverlayTileWash) unless it only says (dim), holding its glyph
     (New-ChatOverlayNoticeGlyph) and no words. Its words are on its hover
-    card (Get-ChatOverlayNoticeModel), which a rest on it brings up, as on
+    card, which a rest on it brings up, as on
     a usage gauge. -Notice is its tag - key, kind, tone, word, text - for
     the chip's row rects; no row count takes it for a row
     (Test-ChatOverlayOpenRowElement). Returns the marker's row.
@@ -3962,9 +3139,13 @@ function Add-ChatOverlayAsk {
     $left = @(@(Get-ChatField $Ask 'left') | Where-Object { $_ })
     $tip = @($titles) + @($left)
     $text = (@("$(Format-ChatqAskHead $Ask) $($script:ChatqDot) $(Format-ChatqAskCount $Ask) can continue") + $tip) -join "`n"
-    $wrap = Add-ChatOverlayNotice $Panel ([pscustomobject]@{ key = 'ask'; kind = 'ask'; provider = ''; sessionId = ''; cwd = ''; count = $n; keys = $keys; titles = $titles
-            restart = [int](Get-ChatField $Ask 'restart'); tone = 'cutoff'; word = 'CONTINUE?'; text = $text
-        })
+    $row = [pscustomobject]@{ key = 'ask'; kind = 'ask'; provider = ''; sessionId = ''; cwd = ''; count = $n; keys = $keys; titles = $titles
+        restart = [int](Get-ChatField $Ask 'restart'); tone = 'cutoff'; word = 'CONTINUE?'; text = $text
+    }
+    # the N the watcher runs with, where it is more than one: the chip's tip says how they go
+    $sl = [int](Get-ChatField $Ask 'slots')
+    if ($sl -gt 1) { $row | Add-Member -NotePropertyName slots -NotePropertyValue $sl }
+    $wrap = Add-ChatOverlayNotice $Panel $row
     if ($tip.Count) { $wrap.ToolTip = $tip -join "`n" }
 }
 
@@ -4070,20 +3251,6 @@ function Update-ChatOverlayView {
     $H.RowRects = $null
     $H.RowClocks = [System.Collections.Generic.List[object]]::new()
     $usage = @(Select-ChatOverlayActiveUsage $Snap)
-    if ($H.Collapsed) {
-        # its markers too, so a warning is still a rest away
-        Add-ChatOverlayCompact $P $Snap $usage
-        $line = $P.Children.Count
-        [void](Add-ChatOverlayHeadNotices $H $P $Snap)
-        Add-ChatOverlayReloads $H $P $Snap
-        Add-ChatOverlayOpenSay $H $P
-        Add-ChatOverlayUnlockedHint $H $P
-        # as many as fit under the cap: one past it would be cut off out of
-        # the pointer's reach
-        while ($P.Children.Count -gt $line -and -not (Test-ChatOverlayFits $H)) { $P.Children.RemoveAt($P.Children.Count - 1) }
-        Sync-ChatOverlayChipRow $H
-        return
-    }
     foreach ($u in $usage) { Add-ChatOverlayGauge $P $u -Letter:($usage.Count -gt 1) }
     # every note and banner a marker, its words on its card
     $marks = Add-ChatOverlayHeadNotices $H $P $Snap
@@ -4133,17 +3300,6 @@ function Update-ChatOverlayView {
     # (Get-ChatOverlayFootRoom)
     Add-ChatOverlayReloads $H $P $Snap
     Add-ChatOverlayOpenSay $H $P
-    Add-ChatOverlayUnlockedHint $H $P
-    Sync-ChatOverlayChipRow $H
-}
-
-function Sync-ChatOverlayChipRow {
-    # the chip goes with its row - open, recent, a banner or a gauge; one
-    # still drawn keeps the row's new data
-    param($H)
-    if (-not $H.ChipKey) { return }
-    $still = @(@($H.Stack.Children) | ForEach-Object { $_.Tag } | Where-Object { $_ -and $_ -isnot [string] -and [string](Get-ChatField $_ 'key') -eq $H.ChipKey }) | Select-Object -First 1
-    if ($still) { $H.ChipRow = $still } else { Hide-ChatOverlayChip $H }
 }
 
 function Get-ChatOverlaySayWord {
@@ -4172,8 +3328,7 @@ function Add-ChatOverlayOpenSay {
     The chip's open, delete or reload, said as a marker at the foot of the
     panel, under every row (Add-ChatOverlayNotice) - key notice:said, its
     words on its card, their seconds moved in place while an open runs
-    (Update-ChatOverlayOpen); the card of the chat it is about says it too
-    (Update-ChatOverlayCard). A marker above the rows pushed them down as
+    (Update-ChatOverlayOpen). A marker above the rows pushed them down as
     it came and went, and the click a second try needed then fell on
     another chat. Its room is kept whether it is there or not
     (Get-ChatOverlayFootRoom), so none is cut as it comes. The row's own state is left as it is: the
@@ -4275,62 +3430,8 @@ function Limit-ChatOverlayRows {
     return $n
 }
 
-function New-ChatOverlayUnlockedHint {
-    # the unlocked panel's hint, as its marker's tag (Add-ChatOverlayNotice):
-    # an open padlock in the unlocked colour, its words on its card
-    param($H)
-    $keyName = if ($H.Hotkey) { $H.HotkeyText } else { 'the tray menu' }
-    return [pscustomobject]@{ key = 'notice:unlocked'; kind = 'notice'; provider = ''; sessionId = ''; cwd = ''
-        tone = 'unlocked'; word = 'UNLOCKED'; text = "unlocked - drag to move $($script:ChatqDot) $keyName locks it" }
-}
-
-function Add-ChatOverlayUnlockedHint {
-    param($H, $Panel)
-    if ($H.Locked) { return }
-    [void](Add-ChatOverlayNotice $Panel (New-ChatOverlayUnlockedHint $H))
-}
-
-function Add-ChatOverlayCompact {
-    # Collapsed: a dot in the most urgent chat's colour and how many chats
-    # are in each state, wrapped to the panel's width, then -Usage's gauges
-    # (Add-ChatOverlayGauge) as the panel draws them - a rest on one brings
-    # its card up even folded. The chats the limit
-    # cut off that can continue now are counted apart, as the tray's
-    # tooltip counts them.
-    param($Panel, $Snap, [object[]]$Usage = @())
-    $c = $Snap.counts
-    $need = [int]$c.waiting + [int]$c.needsInput
-    $bits = @()
-    $cut = if ($c -and $c.PSObject.Properties['cutOff']) { [int]$c.cutOff } else { 0 }
-    $can = [int](Get-ChatField (Get-ChatField $Snap.header 'ask') 'count')
-    if ($need) { $bits += "$need waiting" }
-    # a VS Code window asking to reload: counted too, by its marker
-    # (Add-ChatOverlayHeadNotices)
-    $rl = @(@(Get-ChatField $Snap.header 'reload') | Where-Object { $_ }).Count
-    if ($rl) { $bits += "$rl reload$(if ($rl -ne 1) { 's' }) asked" }
-    # finished a turn while you were elsewhere, since you last opened it
-    # from the overlay: the dot a row would carry
-    $new = if ($c -and $c.PSObject.Properties['unread']) { [int]$c.unread } else { 0 }
-    if ($new) { $bits += "$new new" }
-    if ($can) { $bits += "$can can continue" }
-    $cut = [Math]::Max(0, $cut - $can)
-    # of those, how many auto-continue will continue by itself
-    $auto = if ($c -and $c.PSObject.Properties['auto']) { [int]$c.auto } else { 0 }
-    if ($cut) { $bits += "$cut cut off$(if ($auto) { " ($auto auto)" })" }
-    if ([int]$c.busy) { $bits += "$([int]$c.busy) working" }
-    if ([int]$c.running) { $bits += "$([int]$c.running) running" }
-    if ([int]$c.idle) { $bits += "$([int]$c.idle) idle" }
-    if ([int]$c.queued) { $bits += "$([int]$c.queued) queued" }
-    $state = if ($need) { 'waiting' } elseif ($cut -or $can) { 'cutoff' } elseif ([int]$c.busy) { 'busy' } elseif ([int]$c.running) { 'running' } else { 'idle' }
-    $line = New-ChatOverlayDotLine $state '' 'dim' $(if ($bits) { $bits -join " $($script:ChatqDot) " } else { 'no chats open' }) 'text'
-    [void]$Panel.Children.Add($line)
-    $use = @($Usage | Where-Object { $_ })
-    if ($use.Count) { $line.Margin = [System.Windows.Thickness]::new(0, 0, 0, 3) }
-    foreach ($u in $use) { Add-ChatOverlayGauge $Panel $u -Letter:($use.Count -gt 1) }
-}
-
 function Update-ChatOverlayClock {
-    # The reset time on a usage gauge's card (Add-ChatOverlayUsage), which
+    # The reset time on a usage gauge's card, which
     # goes once that time has passed
     param($H)
     $now = Get-Date
@@ -4388,40 +3489,6 @@ function Set-ChatOverlayPlacement {
     Sync-ChatOverlayHeightCap $H
 }
 
-function Invoke-ChatOverlayDrag {
-    # Unlocked, a press anywhere on the panel drags it (the bar of buttons
-    # has its own, Start-ChatOverlayGripDrag). Passes wait meanwhile:
-    # DragMove runs its own message loop, and the timer would fire inside it.
-    $H = $script:ChatOverlayHost
-    if (-not $H -or $H.Locked) { return }
-    $H.Dragging = $true
-    try { $H.Win.DragMove() } catch {}
-    $H.Dragging = $false
-    $r = [ChatOverlayNative]::GetRect($H.Hwnd)
-    if ($r) { $H.State.x = $r[0]; $H.State.y = $r[1]; Save-ChatOverlayState $H.State }
-    Sync-ChatOverlayHeightCap $H
-}
-
-function Set-ChatOverlayLocked {
-    # Locked: clicks go through to whatever is under it. Unlocked: it takes the
-    # mouse so it can be dragged, shows an edge in the unlocked colour, and
-    # locks itself again 2 minutes after the pointer leaves - a forgotten
-    # unlock would otherwise go on swallowing clicks over that corner of the
-    # screen.
-    param($H, [bool]$Locked)
-    $H.Locked = $Locked
-    Hide-ChatOverlayChip $H
-    if ($H.Hwnd -ne [IntPtr]::Zero) { [ChatOverlayNative]::ApplyExStyle($H.Hwnd, $Locked) }
-    $H.Frame.BorderBrush = Get-ChatOverlayBrush $(if ($Locked) { 'trim' } else { 'unlocked' })
-    $H.PointerIn = $false
-    $H.LeftAt = if ($Locked) { $null } else { Get-Date }
-    $H.State.locked = $Locked
-    Save-ChatOverlayState $H.State
-    $H.ViewKey = $null
-    if ($H.Snap) { Update-ChatOverlayView $H $H.Snap }
-    Update-ChatOverlayMenu $H
-}
-
 function Set-ChatOverlayShown {
     # the panel's windows off the screen or back, and nothing kept: hidden
     # to the tray (Set-ChatOverlayHidden), out of a full screen's way,
@@ -4446,68 +3513,20 @@ function Set-ChatOverlayShown {
 
 function Set-ChatOverlayHidden {
     param($H, [bool]$Hidden)
-    # Shown by hand while a full screen has it out of the way: kept shown
-    # until that full screen ends.
-    if (-not $Hidden -and $H.FullHidden) { $H.FullKept = $true }
     $H.FullHidden = $false
     $H.Hidden = $Hidden
     Set-ChatOverlayShown $H (-not $Hidden)
     $H.State.hidden = $Hidden
     Save-ChatOverlayState $H.State
-    Update-ChatOverlayMenu $H
 }
 
 function Close-ChatOverlayByHand {
     <#
-    The panel's x and the tray's Quit: closed until the next sign-in
-    (Set-ChatOverlayClosed), and said so in a balloon as it goes. The tray
-    icon takes its balloon with it, so the windows go first and the
-    process 4 s later; meanwhile ($H.Closing) the overlay asked for again
-    takes the close back (Undo-ChatOverlayClose), a restart becomes the
-    stop, and nothing else is taken (Invoke-ChatOverlayVerb). The commands
-    left for it are read once more as the 4 s end: a chatoverlay typed
-    in the last two, after the pass that would have read it, still brings
-    it back. With no tray to say it in, a stop at once, which keeps the
-    close all the same; where the sign-in cannot be told, a stop at once
-    with nothing kept, so nothing to say.
+    The panel's x: a stop, which keeps the close against this sign-in
+    (Invoke-ChatOverlayVerb 'stop', Set-ChatOverlayClosed).
     #>
     param($H)
-    if ($H.Closing) { return }
-    if ((-not $H.Tray -and -not $script:ChatOverlayBalloonSeam) -or -not (Set-ChatOverlayClosed $H.State)) { Invoke-ChatOverlayVerb 'stop'; return }
-    $H.Closing = $true
-    Write-ChatOverlayLog 'closed by hand, until the next sign-in' -Always
-    if (-not $H.Hidden -and -not $H.FullHidden) { Set-ChatOverlayShown $H $false }
-    Update-ChatOverlayMenu $H
-    Show-ChatOverlayBalloon $H 'Closed until you next sign in. Type chatoverlay to bring it back sooner.' -Ms 4000 -Kind 'close'
-    $t = [System.Windows.Threading.DispatcherTimer]::new()
-    $t.Interval = [TimeSpan]::FromSeconds(4)
-    $t.add_Tick({
-            param($s, $e)
-            $s.Stop()
-            $X = $script:ChatOverlayHost
-            if (-not $X -or -not $X.Closing) { return }
-            try { foreach ($v in @(Receive-ChatOverlayCommands)) { Invoke-ChatOverlayVerb $v } } catch { Write-ChatOverlayLog "close: $($_.Exception.Message)" }
-            if ($X.Closing) { Invoke-ChatOverlayVerb 'stop' }
-        })
-    $H.CloseTimer = $t
-    $t.Start()
-}
-
-function Undo-ChatOverlayClose {
-    <#
-    A close by hand taken back in its 4 s (Close-ChatOverlayByHand): the
-    overlay asked for again - chatoverlay, the hotkey, the tray, the
-    console. The stop it waited for is called off, the close is no longer
-    kept, and the panel shows again where it was shown before.
-    #>
-    param($H)
-    if (-not $H.Closing) { return }
-    if ($H.CloseTimer) { $H.CloseTimer.Stop(); $H.CloseTimer = $null }
-    $H.Closing = $false
-    Clear-ChatOverlayClosed $H.State
-    Write-ChatOverlayLog 'the close by hand taken back' -Always
-    if (-not $H.Hidden -and -not $H.FullHidden) { Set-ChatOverlayShown $H $true }
-    Update-ChatOverlayMenu $H
+    Invoke-ChatOverlayVerb 'stop'
 }
 
 # Deferred: DEFERRED.md "A place of its own for the console"
@@ -4552,8 +3571,6 @@ function Enter-ChatOverlayConsoleMode {
         try { $C.LookSlider.Value = $w.Opacity; $C.LookText.Text = "$([int][Math]::Round($w.Opacity * 100))%" }
         finally { $H.SettingsSync = $false }
     }
-    # one that started hidden still sits where it was made, off every screen
-    if (-not $H.Placed) { Set-ChatOverlayPlacement $H }
     # A slider not yet at rest is kept now, while the window is still the
     # panel: keeping it later would take the console's place for the
     # panel's (Get-ChatOverlayPending).
@@ -4562,7 +3579,7 @@ function Enter-ChatOverlayConsoleMode {
     if (-not $r) { return }
     $H.PanelWas = @{
         Rect = $r; Width = $w.Width; MaxHeight = $w.MaxHeight; MinWidth = $w.MinWidth; MinHeight = $w.MinHeight
-        Title = $w.Title; Rows = $H.Ctx.Config.maxRows; Collapsed = $H.Collapsed; Hidden = $H.Hidden
+        Title = $w.Title; Rows = $H.Ctx.Config.maxRows; Collapsed = $H.Collapsed
     }
     $H.Mode = 'console'
     Hide-ChatOverlayChip $H
@@ -4581,9 +3598,6 @@ function Enter-ChatOverlayConsoleMode {
     $w.Hide()
     # shown now whatever the panel was; hidden to the tray, it goes back there
     $H.Hidden = $false
-    # out of a full screen's way, it was asked for all the same: kept shown
-    # once back, until that full screen ends
-    if ($H.FullHidden) { $H.FullHidden = $false; $H.FullKept = $true }
     $w.Content = $C.Root
     $w.SizeToContent = [System.Windows.SizeToContent]::Manual
     $w.MaxHeight = [double]::PositiveInfinity
@@ -4604,7 +3618,6 @@ function Enter-ChatOverlayConsoleMode {
     $mode::ApplyInteractiveStyle($H.Hwnd)
     $mode::DropTopmost($H.Hwnd)
     [ChatOverlayNative]::Place($H.Hwnd, $at.X, $at.Y, $at.W, $at.H)
-    Update-ChatOverlayMenu $H
     # a fresh look at what the limit cut off, and at the chats
     $H.Ctx.CutAt = [datetime]::MinValue
     $C.Sigs = @{}
@@ -4622,9 +3635,10 @@ function Exit-ChatOverlayConsoleMode {
     <#
     Back to the panel: the draft and the console's size saved, then the
     window passive, click-through while locked and on top again, exactly
-    where it was, as wide, with the rows and fold it had - hidden, if it
-    was in the tray. Its right edge is held, never past the left of its
-    screen, and where that leaves the panel is kept for the next start.
+    where it was, as wide, with the rows and fold it had - and hidden: the
+    console's process never shows its panel. Its right edge is held, never
+    past the left of its screen; no place is saved, as nothing starts this
+    panel again.
     #>
     param($H)
     if (-not $H -or $H.Mode -ne 'console') { return }
@@ -4671,34 +3685,16 @@ function Exit-ChatOverlayConsoleMode {
     # Its width in pixels as the panel's scale made it: hidden, WPF's own
     # may still be that of a screen the console was dragged to.
     $wide = $P.Rect[2]
-    if ($P.Hidden) {
-        $H.Hidden = $true
-        if ($H.Snap) { Update-ChatOverlayView $H $H.Snap }
-    }
-    else {
-        # Shown first, then drawn: back on the panel's screen, WPF has that
-        # screen's scale for the height cap, not the one of a screen the
-        # console was dragged to.
-        $w.Show()
-        # WPF sets WS_EX_APPWINDOW again as it shows a window
-        [ChatOverlayNative]::ApplyExStyle($H.Hwnd, $H.Locked)
-        if ($H.Snap) { Update-ChatOverlayView $H $H.Snap }
-        $now = [ChatOverlayNative]::GetRect($H.Hwnd)
-        if ($now) { $wide = $now[2] }
-    }
+    $H.Hidden = $true
+    if ($H.Snap) { Update-ChatOverlayView $H $H.Snap }
     # the right edge where the panel had it, the left never off its screen
     $a = Get-ChatOverlayWorkArea $P.Rect
     $x = [int][Math]::Max([double]$a.X, $P.Rect[0] + $P.Rect[2] - $wide)
     [ChatOverlayNative]::MoveTo($H.Hwnd, $x, $P.Rect[1])
-    # the bar of buttons back with the panel, as wide as it, over it
-    if (-not $P.Hidden) { [ChatOverlayNative]::KeepTopmost($H.Hwnd); Show-ChatOverlayControls $H $true }
-    # kept, where it is not where the next start would put it
-    if ($H.State -and ($H.State.x -ne $x -or $H.State.y -ne $P.Rect[1])) { Save-ChatOverlayPlace $H }
     # an unlocked panel locks itself 2 minutes from now, not from before
     if (-not $H.Locked) { $H.LeftAt = Get-Date }
     # the settings box's slider to an opacity the console set
     Sync-ChatOverlaySettings $H
-    Update-ChatOverlayMenu $H
 }
 
 # The native panel's console (Start-ChatOverlayHeadlessHost): this one, the
@@ -4747,12 +3743,7 @@ function Open-ChatOverlayHeadlessConsole {
                     param($s, $e)
                     $X = $s.Tag
                     try {
-                        if ($X.Standalone) { Save-ChatConsoleUi $X }
-                        elseif ($X.Snap -and ((Get-Date) - $X.Ctx.SavedAt).TotalSeconds -ge 12) {
-                            $X.Snap.at = ConvertTo-ChatOverlayMs (Get-Date)
-                            Save-ChatqText $script:ChatOverlayPath (ConvertTo-Json $X.Snap -Depth 6 -Compress)
-                            $X.Ctx.SavedAt = Get-Date
-                        }
+                        Save-ChatConsoleUi $X
                     }
                     catch {}
                 })
@@ -4807,7 +3798,6 @@ function Update-ChatOverlayHeadlessConsole {
                 Update-ChatOverlayTheme $W
             }
             if ($Answer -and $W.Con) {
-                if ($Answer.Request) { $W.Con.Request = $Answer.Request }
                 $W.Con.JobsSig = $null
                 $W.Con.Sigs = @{}
             }
@@ -5259,104 +4249,6 @@ function Get-ChatIconSource {
     return $null
 }
 
-function Set-ChatOverlayTrayColor {
-    <#
-    The tray icon: the skin's face (Get-ChatIconBitmap), a crop not square
-    stretched to the square, with a dot at its bottom right in the most
-    urgent state's colour, ringed in the look's trayRing - red in the
-    dark look, near-black in the light one - so it reads on the face as on
-    the taskbar. The ring is part of the key the icon is kept by
-    (IconColor), so a change of look draws it again. Drawn at the size
-    Windows shows a small icon at this screen's scale, not scaled up from
-    16. With no face to read, the dot alone, as it was. The old icon handle
-    is destroyed, or every change would leak one.
-    #>
-    param($H, [string]$Hex)
-    $ringHex = [string]$script:ChatOverlayColors.trayRing
-    if (-not $H.Tray -or $H.IconColor -eq "$Hex|$ringHex") { return }
-    $n = [Math]::Min(64, [Math]::Max(16, [System.Windows.Forms.SystemInformation]::SmallIconSize.Width))
-    $bmp = [System.Drawing.Bitmap]::new($n, $n)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-    $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-    $g.Clear([System.Drawing.Color]::Transparent)
-    $br = [System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml($Hex))
-    $art = Get-ChatIconBitmap
-    if ($art) {
-        $g.DrawImage($art, 0, 0, $n, $n)
-        # half the icon wide; the ring a sixteenth, at least a pixel
-        $d = [Math]::Round($n * 0.5)
-        $r = [Math]::Max(1, [Math]::Round($n / 16))
-        $ring = [System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml($ringHex))
-        $g.FillEllipse($ring, $n - $d, $n - $d, $d, $d)
-        $ring.Dispose()
-        $g.FillEllipse($br, $n - $d + $r, $n - $d + $r, $d - 2 * $r, $d - 2 * $r)
-    }
-    else { $g.FillEllipse($br, $n * 5 / 32, $n * 5 / 32, $n * 22 / 32, $n * 22 / 32) }
-    $br.Dispose()
-    $g.Dispose()
-    $icon = $bmp.GetHicon()
-    $bmp.Dispose()
-    $H.Tray.Icon = [System.Drawing.Icon]::FromHandle($icon)
-    if ($H.IconHandle -ne [IntPtr]::Zero) { [void][ChatOverlayNative]::DestroyIcon($H.IconHandle) }
-    $H.IconHandle = $icon
-    $H.IconColor = "$Hex|$ringHex"
-}
-
-function Update-ChatOverlayTray {
-    param($H, $Snap)
-    if (-not $H.Tray) { return }
-    $c = $Snap.counts
-    $cut = if ($c -and $c.PSObject.Properties['cutOff']) { [int]$c.cutOff } else { 0 }
-    $name = if ([int]$c.waiting + [int]$c.needsInput) { 'waiting' } elseif ($cut) { 'cutoff' } elseif ($c.busy) { 'busy' } elseif ($c.running) { 'running' } else { 'idle' }
-    Set-ChatOverlayTrayColor $H $script:ChatOverlayColors[$name]
-    Set-ChatOverlayTrayText $H.Tray (Format-ChatOverlayTooltip $Snap)
-}
-
-function Set-ChatOverlayTrayText {
-    <#
-    The tray icon's tooltip, up to the 127 characters Windows keeps.
-    .NET Framework's NotifyIcon.Text throws at 64 - a check of its own, not
-    Windows' - and the name ahead of the counts left no room for 5h's
-    reset. So longer text goes past the check: into the field the setter
-    fills, then the icon updated as the setter does it. .NET's own (pwsh 7)
-    takes 127 as it is. Where neither works, cut to 63 as before.
-    #>
-    param($Tray, [string]$Text)
-    if ($Tray.Text -ceq $Text) { return }
-    if ($Text.Length -le 63) { $Tray.Text = $Text; return }
-    try { $Tray.Text = $Text; return } catch {}
-    try {
-        $f = [System.Reflection.BindingFlags]'NonPublic, Instance'
-        $t = [System.Windows.Forms.NotifyIcon]
-        $field = $t.GetField('text', $f)
-        $added = $t.GetField('added', $f)
-        $update = $t.GetMethod('UpdateIcon', $f, $null, [type[]]@([bool]), $null)
-        if ($field -and $added -and $update) {
-            $field.SetValue($Tray, $Text)
-            # not in the tray yet: showing it reads the field
-            if ($added.GetValue($Tray)) { [void]$update.Invoke($Tray, @($true)) }
-            return
-        }
-    }
-    catch { Write-ChatOverlayLog "tray text: $($_.Exception.Message)" }
-    $Tray.Text = $Text.Substring(0, 62) + $script:ChatqEllipsis
-}
-
-function Update-ChatOverlayMenu {
-    param($H)
-    if (-not $H.Menu.Lock) { return }
-    $H.Menu.Lock.Text = if ($H.Locked) { 'Unlock to move' } else { 'Lock' }
-    $H.Menu.Hide.Text = if ($H.Hidden -or $H.FullHidden -or $H.Closing) { 'Show' } else { 'Hide' }
-    $H.Menu.Fold.Text = if ($H.Collapsed) { 'Expand' } else { 'Collapse to one line' }
-    $H.Menu.Hotkey.Text = if ($H.Hotkey) { "hotkey  $($H.HotkeyText)" } elseif ($H.HotkeyText -and $H.HotkeyText -ne 'none') { "hotkey  $($H.HotkeyText) (taken)" } else { 'no hotkey' }
-    # auto-continue's item, checked while the switch is on, as the panel
-    # has config.json (the settings box and a reload keep that current)
-    if ($H.Menu.Auto) { $H.Menu.Auto.Checked = [string]$H.Ctx.Config.autoContinue -eq 'on' }
-    if ($H.Menu.Crash) { $H.Menu.Crash.Checked = [bool]$H.Ctx.Config.autoContinueCrash }
-}
-
 function Invoke-ChatOverlayAskAnswer {
     <#
     An answer to the ask about the chats the limit cut off - from the chip,
@@ -5398,7 +4290,6 @@ function Invoke-ChatOverlayAskAnswer {
         }
         $H.ViewKey = $null
         Update-ChatOverlayView $H (Invoke-ChatOverlayCycle $H.Ctx -Peek)
-        Update-ChatOverlayTray $H $H.Snap
         Update-ChatOverlayAsk $H
         if ($H.Mode -eq 'console' -and $H.Con) {
             $H.Con.JobsSig = $null
@@ -5409,81 +4300,11 @@ function Invoke-ChatOverlayAskAnswer {
     catch { Write-ChatOverlayLog "ask: $($_.Exception.Message)" }
 }
 
-function Invoke-ChatOverlayReloadAnswer {
-    <#
-    A reload chip clicked: the answer goes to the window that asked
-    (Write-ChatReloadAnswer), which acts on it within its 2 s poll - reload
-    as its notice's own button would, later taking the ask off here. The
-    banner goes at once: the ask is marked answered in the collector's
-    context, left out until the window has taken it off its file. Never
-    throws into the window's thread.
-    #>
-    param($H, $Row, [ValidateSet('reload', 'later')][string]$Answer)
-    if (-not $H -or -not $Row) { return }
-    try {
-        Hide-ChatOverlayChip $H
-        $hostPid = [int](Get-ChatField $Row 'pid')
-        $id = [string](Get-ChatField $Row 'id')
-        if (-not $hostPid -or -not $id) { return }
-        Write-ChatReloadAnswer -HostPid $hostPid -Id $id -Answer $Answer
-        Write-ChatOverlayLog "reload: $Answer, to the window of pid $hostPid" -Always
-        if ($H.Ctx) {
-            if ($H.Ctx.ReloadAnswered -isnot [hashtable]) { $H.Ctx.ReloadAnswered = @{} }
-            $H.Ctx.ReloadAnswered["${hostPid}:$id"] = Get-Date
-        }
-        $H.OpenSay = (Get-ChatOverlayReloadSay ([string](Get-ChatField $Row 'window')) $Answer)
-        $H.OpenSay.Until = (Get-Date).AddSeconds($H.OpenSay.Keep)
-        $H.ViewKey = $null
-        if ($H.Ctx) {
-            Update-ChatOverlayView $H (Invoke-ChatOverlayCycle $H.Ctx -Peek)
-            Update-ChatOverlayTray $H $H.Snap
-        }
-    }
-    catch { Write-ChatOverlayLog "reload chip: $($_.Exception.Message)" }
-}
-
-function Register-ChatOverlayHotkey {
-    # config hotkey (Ctrl+Alt+Shift+O): shows a hidden panel, else locks or
-    # unlocks it. Another program holding the same keys gets one balloon.
-    param($H)
-    $text = [string]$H.Ctx.Config.hotkey
-    if ($H.Hotkey -and $H.HotkeyText -eq $text) { return }
-    if ($H.Hotkey) { $H.Hotkey.Dispose(); $H.Hotkey = $null }
-    $H.HotkeyText = $text
-    $k = try { ConvertFrom-ChatOverlayHotkey $text } catch { Write-ChatOverlayLog "hotkey: $($_.Exception.Message)"; $null }
-    if ($k) {
-        $hk = [ChatOverlayHotkey]::new()
-        $hk.add_Pressed({ Invoke-ChatOverlayVerb 'hotkey' })
-        if ($hk.Register([uint32]$k.Mods, [uint32]$k.Vk)) { $H.Hotkey = $hk }
-        else {
-            $hk.Dispose()
-            Write-ChatOverlayLog "hotkey $text is taken by another program"
-            Show-ChatOverlayBalloon $H "$text is taken by another program - chatoverlay -Hotkey picks another" -Ms 8000 -Icon Info
-        }
-    }
-    Update-ChatOverlayMenu $H
-}
-
 function Invoke-ChatOverlayVerb {
-    # what a command, the tray menu or the hotkey asked for
+    # what a command asked for
     param([string]$Verb)
     $H = $script:ChatOverlayHost
     if (-not $H) { return }
-    # Closing by hand, its balloon still up (Close-ChatOverlayByHand). The
-    # overlay asked for again - chatoverlay's show, the hotkey, the tray,
-    # the console - takes the close back, and the hotkey does no more: it
-    # would unlock the panel just brought back. A restart - chatinstall's,
-    # the extension's - is the stop it waits for: the new process would
-    # start as asked for and lift the close made a moment ago. Nothing
-    # else is taken.
-    if ($H.Closing) {
-        if ($Verb -eq 'restart') { $Verb = 'stop' }
-        elseif ($Verb -in 'show', 'hotkey', 'console', 'console-key') {
-            Undo-ChatOverlayClose $H
-            if ($Verb -eq 'hotkey' -and -not ($H.Hidden -or $H.FullHidden)) { return }
-        }
-        elseif ($Verb -ne 'stop') { return }
-    }
     # A loop of its own - the folder picker's, which the timer's pass runs
     # in too, or the header's DragMove - still takes the hotkeys, the tray
     # and the commands. The window is not switched under it: the picker's
@@ -5493,92 +4314,35 @@ function Invoke-ChatOverlayVerb {
     # already, under the picker or the pointer.
     $busy = ($H.Con -and $H.Con.Modal) -or $H.Dragging -or $H.GripDrag -or $H.SizeDrag
     if ($busy -and $H.Mode -eq 'console') {
-        if ($Verb -in 'console', 'console-key') { return }
-        if ($Verb -in 'stop', 'close', 'restart', 'lock', 'unlock', 'toggle', 'hide', 'collapse', 'expand', 'reset', 'hotkey') { $H.Held += @($Verb); return }
+        if ($Verb -eq 'console') { return }
+        if ($Verb -in 'stop', 'close', 'hide', 'collapse', 'expand') { $H.Held += @($Verb); return }
     }
     # The console's mode first goes back to the panel for what acts on the
-    # panel - each of those assumes the passive window. The panel's own
-    # hotkey only goes back; a show asks for what the window does already.
+    # panel - each of those assumes the passive window. A show asks for what
+    # the window does already; the panel under it stays hidden, as the
+    # console's process never shows it.
     if ($H.Mode -eq 'console') {
-        if ($Verb -eq 'hotkey') { Exit-ChatOverlayConsoleMode $H; return }
-        if ($Verb -eq 'show') { $H.PanelWas.Hidden = $false; return }
-        if ($Verb -in 'stop', 'close', 'restart', 'lock', 'unlock', 'toggle', 'hide', 'collapse', 'expand', 'reset') { Exit-ChatOverlayConsoleMode $H }
+        if ($Verb -eq 'show') { return }
+        if ($Verb -in 'stop', 'close', 'hide', 'collapse', 'expand') { Exit-ChatOverlayConsoleMode $H }
     }
     switch ($Verb) {
         # Every stop is one asked for by hand - chatoverlay -Stop,
-        # chatuninstall, and the close below as it ends; an update's is a
-        # restart. Kept against this sign-in, so the next shell's auto start
+        # chatuninstall, and the close below as it ends. Kept against this
+        # sign-in, so the next shell's auto start
         # leaves it closed (Test-ChatOverlayClosedByHand). chatuninstall
         # lifts it again once the overlay has gone: a reinstall is a fresh
         # start, not a close.
         'stop' { [void](Set-ChatOverlayClosed $H.State); $H.Stop = $true; Stop-ChatOverlayDispatcher $H }
         # the panel's x and the tray's Quit: the same, said as it goes
         'close' { Close-ChatOverlayByHand $H }
-        'restart' { $H.Restart = $true; Stop-ChatOverlayDispatcher $H }
-        'reload' {
-            # A slider not yet at rest is written first, then all read back:
-            # else the panel kept what the slider set and config.json the
-            # shell's, until the rest wrote the slider's over it anyway. The
-            # shell's word on that same setting in those 700 ms loses.
-            try { $pend = Get-ChatOverlayPending $H; if ($pend.Count) { Set-ChatOverlayConfig $pend } }
-            catch { Write-ChatOverlayLog "settings: $($_.Exception.Message)" }
-            $H.Ctx.Config = Get-ChatOverlayConfig
-            # the console has the window: the panel takes the rows as it
-            # comes back (Exit-ChatOverlayConsoleMode); else the redraw
-            # below draws them
-            if ($H.Mode -eq 'console') { $H.PanelWas.Rows = $H.Ctx.Config.maxRows }
-            # one opacity for the panel and the console
-            $H.Win.Opacity = $H.Ctx.Config.opacity
-            Register-ChatOverlayHotkey $H
-            Register-ChatConsoleHotkey $H
-            $H.ViewKey = $null
-            # made anew, so the settings box shows what a shell just set
-            $H.ThemeName = $null
-            Update-ChatOverlayTheme $H
-        }
-        'lock' { Set-ChatOverlayLocked $H $true }
-        'unlock' { Set-ChatOverlayLocked $H $false }
-        'toggle' { Set-ChatOverlayLocked $H (-not $H.Locked) }
         'show' { if ($H.Hidden -or $H.FullHidden) { Set-ChatOverlayHidden $H $false } }
         'hide' { if (-not $H.Hidden) { Set-ChatOverlayHidden $H $true } }
-        'reset' { Set-ChatOverlayPlacement $H -Corner }
-        'hotkey' { if ($H.Hidden -or $H.FullHidden) { Set-ChatOverlayHidden $H $false } else { Set-ChatOverlayLocked $H (-not $H.Locked) } }
         'collapse' { if (-not $H.Collapsed) { Set-ChatOverlayCollapsed $H $true } }
         'expand' { if ($H.Collapsed) { Set-ChatOverlayCollapsed $H $false } }
         # The tray's item, the button, chatconsole and a start with it: the
         # console, or the one open brought forward - never closed, as a
         # command waits up to a pass, by when it may be in front anyway.
         'console' { Enter-ChatOverlayConsoleMode $H -Activate }
-        # The console hotkey (Register-ChatConsoleHotkey): again while the
-        # console has the keyboard, back to the panel; covered or minimized,
-        # it comes forward instead.
-        'console-key' {
-            $active = if ($script:ChatConsoleActiveSeam) { [bool](& $script:ChatConsoleActiveSeam) } else { $H.Win.IsActive }
-            if ($H.Mode -eq 'console' -and $active) { Exit-ChatOverlayConsoleMode $H }
-            else { Enter-ChatOverlayConsoleMode $H -Activate }
-        }
-        # The tray's Phone alerts...: the setup window, a process of its own.
-        # -NoWait: this is the window's thread, and a wait for the dialog's
-        # lock would freeze the panel for seconds. Held like the rest while
-        # the console runs a loop of its own - the dialog would come up over
-        # a picker that is still waiting for its answer. Whatever goes wrong
-        # is the overlay log's, never thrown into the dispatcher.
-        'phone' {
-            if ($busy -and $H.Mode -eq 'console') { $H.Held += @($Verb); return }
-            try { [void](Start-ChatqPhoneSetup -NoWait) } catch { Write-ChatOverlayLog "phone setup: $($_.Exception.Message)" }
-        }
-        # The tray's Auto-continue cut-off chats: the settings box's Cut off
-        # row by another way in. Held like the phone's while the console
-        # runs a loop of its own.
-        { $_ -in 'auto-on', 'auto-ask', 'auto-off' } {
-            if ($busy -and $H.Mode -eq 'console') { $H.Held += @($Verb); return }
-            Set-ChatOverlayAutoChoice $H $(switch ($Verb) { 'auto-on' { 'continue' } 'auto-off' { 'leave' } default { 'ask' } })
-        }
-        # The tray's Crashed chats (Continue or Ask), held the same way
-        { $_ -in 'crash-on', 'crash-off' } {
-            if ($busy -and $H.Mode -eq 'console') { $H.Held += @($Verb); return }
-            Set-ChatOverlayCrashChoice $H ($Verb -eq 'crash-on')
-        }
     }
 }
 
@@ -5660,14 +4424,11 @@ function Close-ChatOverlayWindow {
     param($H)
     try { if ($H.Timer) { $H.Timer.Stop() } } catch {}
     try { if ($H.HoverTimer) { $H.HoverTimer.Stop() } } catch {}
-    try { if ($H.Hotkey) { $H.Hotkey.Dispose(); $H.Hotkey = $null } } catch {}
-    try { if ($H.ConHotkey) { $H.ConHotkey.Dispose(); $H.ConHotkey = $null } } catch {}
     # the console's draft kept - its size too, should it be showing - before
     # the window it shows in closes for good below
     $H.ShuttingDown = $true
     try { if ($H.Con) { Save-ChatConsoleDraft $H } } catch {}
     try { if ($H.Tray) { $H.Tray.Visible = $false; $H.Tray.Dispose(); $H.Tray = $null } } catch {}
-    try { if ($H.IconHandle -ne [IntPtr]::Zero) { [void][ChatOverlayNative]::DestroyIcon($H.IconHandle); $H.IconHandle = [IntPtr]::Zero } } catch {}
     try { if ($H.CtlWin) { $H.CtlWin.Close() } } catch {}
     try { if ($H.EdgesWin) { $H.EdgesWin.Close() } } catch {}
     try { if ($H.ChipWin) { $H.ChipWin.Close() } } catch {}
@@ -5701,7 +4462,7 @@ function New-ChatOverlayHostState {
         ScreenSig = $null; Stop = $false; Restart = $false; ShuttingDown = $false; Menu = @{}
         # out of a full screen's way, and shown again by hand during it;
         # closing by hand, and the timer that
-        # ends it (Close-ChatOverlayByHand, Undo-ChatOverlayClose)
+        # ends it (Close-ChatOverlayByHand)
         FullHidden = $false; FullKept = $false; Closing = $false; CloseTimer = $null
         # a faint line's height, measured once (Get-ChatOverlayLineHeight)
         LineHeight = $null
@@ -5734,7 +4495,7 @@ function New-ChatOverlayHostState {
         ChipWords = $null; ChipIcons = $null; ChipHint = $null; ChipHintBox = $null; ChipDelGlyph = $null; DelArmGlyph = $null
         # the hover card: its window, the row it shows for and that row's
         # rect, its transcript's tail as last read and from where, what it
-        # says as drawn, and its clock (Update-ChatOverlayCard)
+        # says as drawn, and its clock
         CardWin = $null; CardHwnd = [IntPtr]::Zero; CardKey = $null; CardRect = $null; CardTail = $null; CardPath = $null; CardSig = $null; CardClock = $null; CardShape = $null
         # the rows' rects the chip goes by, kept until they are drawn anew
         # or the panel moves or changes size

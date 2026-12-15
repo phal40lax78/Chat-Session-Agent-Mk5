@@ -57,6 +57,8 @@ body {
 .chip[data-ev="usage"] { --chip: #8a5a00; }
 .chip[data-ev="summary"] { --chip: #4b5563; }
 .prefill { margin: 0; font-size: 14px; color: var(--warn); }
+/* the button the notification's button chose: outlined, not pressed */
+button.chosen { outline: 3px solid var(--accent); outline-offset: 2px; }
 .chip[data-ev="permission"] { --chip: #b3261e; }
 .permit { display: flex; flex-direction: column; gap: 6px; }
 .permit p { margin: 0; }
@@ -69,9 +71,10 @@ body {
     word-break: keep-all; overflow-wrap: anywhere;
 }
 .compose { flex: 1 1 auto; display: flex; flex-direction: column; gap: 6px; min-height: 9rem; }
-/* a question answerable from here (askMode): its card's Send answer is the
-   one thing to do, so the prompt box and its Send go until it is answered */
-[data-asking] .compose, [data-asking] #send, [data-asking] #cSend, [data-asking] #prefill { display: none; }
+/* a question answerable from here (askMode): answering it is the thing to
+   do, so the prompt box and what the notification chose for it go until it
+   is answered. Send stays: it is the one button that sends the answer too */
+[data-asking] .compose, [data-asking] #prefill, [data-asking] #chosen { display: none; }
 textarea {
     flex: 1 1 auto; width: 100%; min-height: 7rem; resize: none;
     font: inherit; font-size: 17px; line-height: 1.45;
@@ -99,13 +102,22 @@ textarea.sent { color: var(--muted); }
 .log { list-style: none; margin: 0; padding: 0; font-size: 13px; color: var(--muted); }
 .log li { padding: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .actions { margin-top: auto; display: flex; flex-direction: column; gap: 10px; }
-.more { display: flex; flex-wrap: wrap; gap: 8px; }
+/* what to send, one row each (#more, #cActs): a radio dot, the row the thing
+   to tap - it only picks; the one Send below sends it */
+.more { display: flex; flex-direction: column; gap: 6px; }
 .more button {
-    flex: 1 1 0; min-width: 6.5rem; min-height: 44px; padding: 8px 12px;
+    display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 8px 12px; text-align: left;
     font: inherit; font-size: 15px; border-radius: 12px;
     border: 1px solid var(--line); background: var(--card); color: var(--fg);
 }
-.more button[data-armed="1"] { border-color: var(--bad); color: var(--bad); font-weight: 600; }
+.more button::before {
+    content: ""; flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%;
+    border: 2px solid var(--muted); background: transparent;
+}
+.more button[aria-checked="true"] {
+    border-color: var(--accent); background: var(--wait-bg); font-weight: 600; box-shadow: inset 4px 0 0 var(--accent);
+}
+.more button[aria-checked="true"]::before { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 3px var(--card); }
 .primary {
     width: 100%; min-height: 56px; padding: 10px 16px; border: 0; border-radius: 0;
     font: inherit; font-size: 18px; font-weight: 650;
@@ -115,8 +127,8 @@ textarea.sent { color: var(--muted); }
 button { cursor: pointer; touch-action: manipulation; }
 button:active:not(:disabled) { transform: scale(.98); }
 button:disabled { opacity: .45; cursor: default; }
-/* four small buttons sit two by two rather than three and a lone one */
-.more button:first-child:nth-last-child(4), .more button:first-child:nth-last-child(4) ~ button { flex-basis: calc(50% - 4px); }
+/* Other chats and Status, one row under Send */
+.alinks { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .fine { margin: 0; text-align: center; font-size: 12px; color: var(--muted); }
 .about { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.5; }
 /* the cards: pairing, not paired, a link that cannot be used. What to read
@@ -163,7 +175,7 @@ button:disabled { opacity: .45; cursor: default; }
 .warn { padding: 10px 12px; border-radius: 12px; background: var(--warn-bg); border-left: 4px solid var(--warn); font-size: 15px; }
 .card-foot { display: flex; flex-direction: column; gap: 10px; }
 /* the keyboard is up (or the screen is small): only what sending needs, the
-   small buttons in one row, so Send stays on screen above the keys */
+   choices as chips in one row, so Send stays on screen above the keys */
 @media (max-height: 520px) {
     .app { gap: 8px; padding-top: max(8px, env(safe-area-inset-top)); }
     .log, .app .fine, .about { display: none; }
@@ -171,10 +183,13 @@ button:disabled { opacity: .45; cursor: default; }
     .compose { min-height: 0; }
     textarea { min-height: 4.5rem; }
     .actions { gap: 8px; }
-    .more { flex-wrap: nowrap; gap: 6px; }
-    .more button, .more button:first-child:nth-last-child(4), .more button:first-child:nth-last-child(4) ~ button {
-        flex: 1 1 0; min-width: 0; min-height: 40px; padding: 4px 6px; font-size: 14px; line-height: 1.2;
+    .more { flex-direction: row; gap: 6px; }
+    .more button {
+        display: block; flex: 1 1 0; width: auto; min-width: 0; min-height: 40px; padding: 4px 6px; font-size: 14px; line-height: 1.2;
+        text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
+    .more button::before { display: none; }
+    .more button[aria-checked="true"] { box-shadow: inset 0 -3px 0 var(--accent); }
     .primary { min-height: 50px; }
     .card-body { padding-top: 8px; }
 }
@@ -225,6 +240,8 @@ button:disabled { opacity: .45; cursor: default; }
     border: 1px solid var(--line); background: var(--card); color: var(--fg);
 }
 .linkish { border-color: transparent; background: transparent; color: var(--accent); padding: 4px 6px; }
+a.linkish { display: inline-flex; align-items: center; text-decoration: none; white-space: nowrap; }
+a.linkish[hidden] { display: none; }
 #bUsage { display: grid; grid-template-columns: max-content max-content minmax(3rem, 1fr) max-content; gap: 3px 8px; align-items: center; font-size: 13px; }
 .usage .un { font-weight: 650; }
 .usage .uw { color: var(--muted); }
@@ -260,6 +277,13 @@ button:disabled { opacity: .45; cursor: default; }
     border: 0; border-left: 3px solid var(--c, var(--idle)); border-radius: 0; background: var(--row); color: var(--fg); font: inherit;
     box-shadow: inset 0 0 0 1px var(--rline);
     clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 7px 100%, 0 calc(100% - 7px));
+    /* the cuts' own edges: the clip takes the outline off both corners, so
+       the edges stopped short of each other there. A 7px tile in each cut
+       corner draws its line in the outline's colour (as .chat's 9px one) */
+    background-image:
+        linear-gradient(to top right, transparent calc(50% - 1.25px), var(--rline) calc(50% - 1.25px), var(--rline) 50%, transparent 50%),
+        linear-gradient(to top right, transparent 50%, var(--rline) 50%, var(--rline) calc(50% + 1.25px), transparent calc(50% + 1.25px));
+    background-origin: border-box; background-position: 100% 0, 0 100%; background-size: 7px 7px; background-repeat: no-repeat;
 }
 /* the quest badge, a box: yellow with a '!' for work in progress, an empty
    red one for what waits on you or was cut off, green with a tick when done,
@@ -280,10 +304,10 @@ button:disabled { opacity: .45; cursor: default; }
 [data-sec="idle"] { --c: var(--idle); }
 [data-sec="recent"] { --c: var(--line); }
 [data-sec="folder"] { --c: var(--accent); }
-.row[data-sec="recent"] { background: transparent; }
+.row[data-sec="recent"] { background-color: transparent; }
 .row[data-sec="recent"] .rt { font-weight: 500; color: var(--muted); }
 [data-sec="older"] { --c: var(--line); }
-.row[data-sec="older"] { background: transparent; }
+.row[data-sec="older"] { background-color: transparent; }
 /* --line is faint as a heading's text in the light look; the dark look's
    yellow heads (last block) must keep winning, so this is light alone */
 @media not all and (prefers-color-scheme: dark) {
@@ -373,7 +397,7 @@ button:disabled { opacity: .45; cursor: default; }
 .abody .note { margin: 0 0 8px; color: var(--warn); font-weight: 600; }
 .astate { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; font-size: 14px; color: var(--muted); }
 .astate button { min-height: 36px; padding: 4px 12px; border-radius: 10px; border: 1px solid var(--accent); background: transparent; color: var(--accent); font: inherit; font-weight: 600; }
-/* the question the chat waits on (docs/phone-ask-spec.md): above the whole
+/* the question the chat waits on: above the whole
    answer and the box, since it is what the chat is stopped at */
 .ask {
     display: flex; flex-direction: column; gap: 8px; flex: 0 0 auto; max-height: 55vh; overflow-y: auto;
@@ -405,7 +429,6 @@ button:disabled { opacity: .45; cursor: default; }
     border: 1px solid var(--line); background: var(--card); color: var(--fg); font: inherit; font-size: 16px;
 }
 .acount { margin: 0; }
-.asend { min-height: 48px; font-size: 17px; }
 @media (max-height: 520px) {
     .ask { max-height: 30vh; }
     /* the answer stays while you type, in a box of its own that scrolls,
@@ -473,7 +496,6 @@ button:disabled { opacity: .45; cursor: default; }
     content: ""; position: absolute; inset: 2px; background: var(--row);
     clip-path: polygon(0 0, 100% 0, 100% 100%, 40% 100%, 0 60%);
 }
-#cActs [data-act="status"], #cActs [data-act="read"] { display: none; }
 /* a short box: two lines, growing no further */
 .chat .compose { flex: 0 0 auto; min-height: 0; }
 .chat textarea { flex: 0 0 auto; min-height: 0; height: 4.2rem; }
@@ -511,9 +533,41 @@ button:disabled { opacity: .45; cursor: default; }
     .chat .talk > .answer, .chat .talk > .ask { background: transparent; }
     .chat .talk::before { color: var(--hud-cyan); }
     .chat .ahead button, .chat .more button { border-color: rgba(94, 246, 255, .5); background: transparent; color: var(--hud-cyan); }
+    /* background-color, not the shorthand: it would reset the corner tile's image below */
+    .chat .more button[aria-checked="true"] { border-color: var(--accent); background-color: rgba(255, 248, 80, .1); }
+    .chat .more button::before { border-color: var(--hud-cyan); }
+    .chat .more button[aria-checked="true"]::before { border-color: var(--accent); }
     .chat .abody { scrollbar-color: var(--hud-red) transparent; }
     .chat textarea { border-color: rgba(255, 93, 84, .6); background: #0b0b0d; }
     .chat textarea:focus { outline-color: var(--q-proj); }
+}
+/* the cut corner's own edge: the clip takes the corner off with its
+   border, so the right and bottom edges stopped short of each other. A 9px
+   tile in the corner draws the cut's line in the edge's colour (--edge,
+   set as the border's colour is, selector for selector). */
+.chat .answer, .chat .ask, .chat .talk, .chat textarea, .chat .more button, .chat .ahead button, .chat .astate button, .chat .status, .chat .status button {
+    --edge: var(--line);
+    background-image: linear-gradient(to bottom right, transparent calc(50% - 1.25px), var(--edge) calc(50% - 1.25px), var(--edge) 50%, transparent 50%);
+    background-origin: border-box; background-position: 100% 100%; background-size: 9px 9px; background-repeat: no-repeat;
+}
+.chat textarea:focus, .chat .astate button { --edge: var(--accent); }
+/* the status box (the red one too) and its Try again: both were cut at the
+   corner with no stroke on it - the box had only its left border, the
+   button a round corner of its own - so the corner read as broken off. Now
+   each is stroked all round in its kind's colour, the cut included. */
+.chat .status { --edge: var(--accent); border: 1px solid var(--edge); border-left-width: 4px; }
+.chat .status[data-kind="ok"] { --edge: var(--ok); }
+.chat .status[data-kind="bad"], .chat .status button { --edge: var(--bad); }
+.chat .status button { border-radius: 0; clip-path: var(--cut); }
+.chat .more button[aria-checked="true"] { --edge: var(--accent); }
+/* the cut corner clips an outline outside the box: the notification's mark
+   sits inside it */
+.chat .more button.chosen { outline-offset: -4px; }
+@media (prefers-color-scheme: dark) {
+    .chat .answer, .chat .ask, .chat .talk { --edge: var(--hud-red); }
+    .chat .ahead button, .chat .more button { --edge: rgba(94, 246, 255, .5); }
+    .chat textarea { --edge: rgba(255, 93, 84, .6); }
+    .chat textarea:focus { --edge: var(--q-proj); }
 }
 </style>
 </head>
@@ -545,6 +599,7 @@ button:disabled { opacity: .45; cursor: default; }
         <div class="under"><span id="hint"></span><span id="count" class="count"></span></div>
     </div>
     <p id="prefill" class="prefill" data-kind="note" hidden></p>
+    <p id="chosen" class="prefill" data-kind="note" hidden></p>
     <p id="about" class="about" hidden></p>
     <div id="status" class="status" role="status" aria-live="polite" hidden><span id="statusText"></span><button id="again" type="button" hidden>Try again</button></div>
     <ol id="log" class="log"></ol>
@@ -552,7 +607,10 @@ button:disabled { opacity: .45; cursor: default; }
         <div id="more" class="more"></div>
         <button id="send" class="primary" type="button"></button>
         <p id="fine" class="fine"></p>
-        <button id="toBoard" class="linkish" type="button">Other chats</button>
+        <div class="alinks">
+            <button id="toBoard" class="linkish" type="button">Other chats</button>
+            <button id="stat" class="linkish" type="button" data-label="Status" hidden>Status</button>
+        </div>
     </footer>
 </main>
 <section id="card" class="card" hidden>
@@ -593,6 +651,7 @@ button:disabled { opacity: .45; cursor: default; }
         <button id="bNew" class="newchat" type="button" hidden>+ New chat</button>
         <button id="bBack" class="linkish" type="button" hidden>The alert</button>
         <span id="bListen" class="blisten"></span>
+        <a id="bTunnel" class="linkish" target="_blank" rel="noopener noreferrer" hidden>Open in VS Code</a>
         <button id="bStat" class="linkish" type="button">Status</button>
     </footer>
 </section>
@@ -768,7 +827,7 @@ var ChatqCrypto = (function () {
     async function seal(k, aid, act, text, fixed, h) {
         return sealWith(k, aid, fixed, function (nonce, ts) { return buildPayload(act, text, nonce, ts, h); });
     }
-    // An answer to a question the chat waits on (docs/phone-ask-spec.md):
+    // An answer to a question the chat waits on:
     // buildPayload's layout, act answer and text empty, then rid, qh, a and o
     // last, in that order - as a permit's h goes last - so every other reply
     // is byte for byte what it always was. x: { rid, qh, a, o }
@@ -823,9 +882,12 @@ var ChatqPage = (function () {
         // Send now, on a usage alert about a reset coming; a permission
         // request's Allow once and Deny
         'wake', 'permit', 'refuse',
-        // the answer to a question the chat waits on, sent from its card
-        // (docs/phone-ask-spec.md), not from a button of buttonsFor's
+        // the answer to a question the chat waits on: picked from the card,
+        // sent by the one Send like the rest, but not an act of buttonsFor's
         'answer'];
+    // do= in an alert's link (a button on the phone's notification) names one
+    // of these, and only marks that button; see parseFragment
+    var CHOSEN_ACTS = ['permit', 'refuse', 'retry', 'allow', 'skip', 'wake'];
     var LABEL_MAX = 40, HOST_MAX = 30;
     // text= from outside the page (a Tasker reply) longer than this is dropped
     var TEXT_MAX = 16000;
@@ -872,6 +934,11 @@ var ChatqPage = (function () {
             // (readText): a broken one never makes the whole link bad
             if (parts[i].slice(0, eq) === 'text') { rawText = parts[i].slice(eq + 1); continue; }
             var val;
+            // do= is a hint like text=: a broken one is none, never a bad link
+            if (parts[i].slice(0, eq) === 'do') {
+                try { q['do'] = decodeURIComponent(parts[i].slice(eq + 1)); } catch (e) { }
+                continue;
+            }
             try { val = decodeURIComponent(parts[i].slice(eq + 1)); } catch (e) { return { ok: false, why: 'bad' }; }
             q[parts[i].slice(0, eq)] = val;
         }
@@ -908,6 +975,10 @@ var ChatqPage = (function () {
                 // PC goes by its own record of the alert, never by this
                 wake: q.w === '1',
                 text: readText(rawText),
+                // do=: a button of the notification, which marks that button
+                // here and nothing more - never sent, never pressed. Any
+                // other value is none, and never makes the link bad
+                chosen: CHOSEN_ACTS.indexOf(q['do']) >= 0 ? q['do'] : '',
                 // a permission request's card, sealed for this phone: taken
                 // only in its own shape, and opened only with the phone's key
                 card: /^chatq1c\.[a-z2-7]{10}\.[A-Za-z0-9_.-]+$/.test(q.r || '') ? q.r : '',
@@ -922,14 +993,17 @@ var ChatqPage = (function () {
         };
     }
     // Words typed outside the page - a Tasker reply - for the box, and only
-    // for the box. NOTHING in a link sends, acts, confirms or presses a
-    // button. The page holds this phone's key; an alert's id is no secret
+    // for the box. do= only marks a choice (chosenButton); NOTHING in a link
+    // sends, acts, picks or presses a button. The page holds this phone's key; an alert's id is no secret
     // (Join logs its pushes, the lock screen shows them), and anything can
     // open a link - another app, a web page, a QR code, a restored tab, a
     // link preview. A link that sent would seal and post whatever it says
     // with this phone's key, and the MAC would check out: the MAC proves
     // this page sealed it, not that the person meant it. The tap on Send
-    // is the one thing that does. So text is typed into the box, and there
+    // is the one thing that does - with one exception, which no link
+    // brings about and which changes nothing on the PC: the read of the
+    // alert's whole answer (askAlertRead), sealed and bound to this alert,
+    // once per alert opened. Nothing else sends without a tap. So text is typed into the box, and there
     // it waits. + is a space first (Tasker's and Java's URL encoders write
     // spaces so; a real + comes as %2B); a broken escape, or more than
     // TEXT_MAX characters, is none at all; control characters but the
@@ -966,6 +1040,38 @@ var ChatqPage = (function () {
         if (!spec || !spec.text) return { text: null, note: t ? 'This alert takes no text - what was sent along was left out.' : '' };
         if (!t) return { text: d, note: '' };
         return { text: t, note: PREFILL_NOTE + (d.trim() && d.trim() !== t ? ' It replaced what was typed here before.' : '') };
+    }
+    // What the page offers to send, from buttonsFor's spec: { list, status }.
+    // list is the send act then the more ones, without Status - the choices
+    // the one Send sends - and status is the Status act, which has a link of
+    // its own. A spec whose send act is Status keeps everything in list and
+    // has no status: Status is then all there is to send.
+    function choices(spec) {
+        var all = spec ? [spec.send].concat(spec.more || []) : [];
+        if (spec && spec.send && spec.send.act === 'status') return { list: all, status: null };
+        var list = [], status = null;
+        all.forEach(function (a) {
+            if (!a) return;
+            if (a.act === 'status') status = a; else list.push(a);
+        });
+        return { list: list, status: status };
+    }
+    // The choice a notification's button chose (f.chosen): { button, note }.
+    // It is looked for in the send act, then the more ones; one this page
+    // does not offer now (a deadline passed, the card did not open, the job
+    // moved on) is none, and the note says so. Nothing chosen: no note. The
+    // page only marks the choice - picking it and the tap on Send are what
+    // send, and the notification does neither.
+    function chosenButton(spec, chosen) {
+        if (!chosen) return { button: null, note: '' };
+        var all = spec ? [spec.send].concat(spec.more || []) : [];
+        for (var i = 0; i < all.length; i++) {
+            if (all[i] && all[i].act === chosen) {
+                var many = choices(spec).list.length > 1;
+                return { button: all[i], note: 'Chosen on the notification - ' + (many ? 'pick ' + all[i].label + ', then Send.' : 'tap ' + all[i].label + ' to send it.') };
+            }
+        }
+        return { button: null, note: 'The notification\'s answer is not offered here now - pick one below.' };
     }
     // What the phone keeps, in IndexedDB (db 'chatq', store 'phone'): where
     // replies go and the phone's key as a CryptoKey that will not export.
@@ -1066,8 +1172,9 @@ var ChatqPage = (function () {
         else if ((m = /Version\/(\d+).*Safari/.exec(ua))) br = 'Safari ' + m[1];
         return (br ? os + ' - ' + br : os).replace(/[^\x20-\x7e]|["\\]/g, '').slice(0, LABEL_MAX);
     }
-    // { text: shows the box, send: the big button, more: the small ones,
-    //   placeholder, hint }. Every act here must be one the watcher knows.
+    // { text: shows the box, send: the first choice, more: the others (see
+    //   choices), placeholder, hint }. Every act here must be one the watcher
+    //   knows. None asks for a second tap: a choice is picked, then Send.
     // job 'live' (j=live): the alert is about a chat run directly in VS Code,
     // not a chatq job, so there is no run to continue, retry, skip or stop.
     // wake (w=1): a usage alert about a reset coming, which offers Send now.
@@ -1089,7 +1196,7 @@ var ChatqPage = (function () {
             var deny = { act: 'refuse', label: 'Deny' };
             var note = { text: true, optional: true, placeholder: 'A note for Claude, with Deny (optional)', hint: 'the note goes only with Deny', about: '' };
             if (permit && !(now >= permit.u)) {
-                return Object.assign(note, { send: { act: 'permit', label: 'Allow once', confirm: 'Tap again to allow' }, more: [deny, status] });
+                return Object.assign(note, { send: { act: 'permit', label: 'Allow once' }, more: [deny, status] });
             }
             if (permit) return { text: false, send: status, more: [], placeholder: '', hint: '', about: '' };
             return Object.assign(note, { send: deny, more: [status] });
@@ -1123,7 +1230,7 @@ var ChatqPage = (function () {
                 hint: held ? 'not the answer: a new prompt, for after the PC answers - behind a question, it asks you again first' : 'goes into this chat when it is idle', about: ''
             };
         }
-        var skip = { act: 'skip', label: 'Skip', confirm: 'Tap again to skip' };
+        var skip = { act: 'skip', label: 'Skip' };
         var r = { text: true, send: { act: 'prompt', label: 'Send' }, more: [status], placeholder: 'Next prompt for this chat', hint: '', about: '' };
         if (e === 'needs input') {
             r.more = [];
@@ -1135,7 +1242,7 @@ var ChatqPage = (function () {
             r.more = [{ act: 'retry', label: 'Retry' }, skip, status];
             r.placeholder = 'A new prompt for this chat';
         } else if (e === 'started') {
-            r.more = [{ act: 'stop', label: 'Stop', confirm: 'Tap again to stop' }, status];
+            r.more = [{ act: 'stop', label: 'Stop' }, status];
             r.placeholder = 'Prompt to queue after this run';
             r.hint = 'runs once this run finishes';
         }
@@ -1143,7 +1250,7 @@ var ChatqPage = (function () {
         // chat you run yourself, or chatq's own requeued run: skip is an act
         // the watcher knows, so nothing new goes over the wire
         if (e === 'limited' && job === 'queued') {
-            r.more = [{ act: 'skip', label: 'Don\'t continue', confirm: 'Tap again - it will not continue' }, status];
+            r.more = [{ act: 'skip', label: 'Don\'t continue' }, status];
             r.placeholder = 'Next prompt - goes after the continue';
         }
         return r;
@@ -1342,6 +1449,7 @@ var ChatqPage = (function () {
         MAX_PAYLOAD: MAX_PAYLOAD, WARN_AT: WARN_AT, ACTS: ACTS, LABEL_MAX: LABEL_MAX,
         normEvent: normEvent, serverOf: serverOf, parseFragment: parseFragment, alertFragment: alertFragment,
         readText: readText, prefill: prefill, TEXT_MAX: TEXT_MAX, PREFILL_NOTE: PREFILL_NOTE,
+        CHOSEN_ACTS: CHOSEN_ACTS, chosenButton: chosenButton, choices: choices,
         storedRecord: storedRecord, parseStored: parseStored, pairingFor: pairingFor, onPc: onPc, codeText: codeText, whereTo: whereTo, READABLE: READABLE,
         parsePhone: parsePhone, phoneRecord: phoneRecord, deviceLabel: deviceLabel, buttonsFor: buttonsFor,
         payloadBytes: payloadBytes, counter: counter, heading: heading, hostOf: hostOf, postUrl: postUrl,
@@ -1352,7 +1460,7 @@ var ChatqPage = (function () {
 /* chatq-logic-end */
 
 /* chatq-board-begin */
-// The PC -> phone channel and the board (docs/phone-board-spec.md): pure
+// The PC -> phone channel and the board: pure
 // functions over bytes and data, like the two blocks above, which
 // tests/board-page-check.js lifts out and holds to
 // tests/fixtures/down-vector.json and compose-vector.json - made by Node's
@@ -1756,7 +1864,7 @@ var ChatqBoard = (function () {
     // board: a job's Send now, Skip (Don't continue for a continue),
     // Stop, Continue, Allow edits & continue (Claude's alone), Retry; a cut
     // off chat with nothing queued its Continue at reset; and the last
-    // answer. Skip and Stop ask for a second tap.
+    // answer. None asks for a second tap: the chat view picks an act, then Send.
     function chatActions(type, row, b) {
         var out = [];
         var jobs = type === 'queue' ? [{ h: row.h, n: row.n, s: row.s, k: row.k, p: row.p }] : (row.jobs || []);
@@ -1765,18 +1873,18 @@ var ChatqBoard = (function () {
             if (j.s === 'queued') {
                 busy = true;
                 out.push({ act: 'now', label: 'Send now', h: j.h, n: j.n });
-                out.push(j.k === 'continue' ? { act: 'skip', label: 'Don\'t continue', confirm: 'Tap again - it will not continue', h: j.h, n: j.n } :
-                    { act: 'skip', label: 'Skip #' + j.n, confirm: 'Tap again to skip', h: j.h, n: j.n });
+                out.push(j.k === 'continue' ? { act: 'skip', label: 'Don\'t continue', h: j.h, n: j.n } :
+                    { act: 'skip', label: 'Skip #' + j.n, h: j.h, n: j.n });
             } else if (j.s === 'running') {
                 busy = true;
-                out.push({ act: 'stop', label: 'Stop #' + j.n, confirm: 'Tap again to stop', h: j.h, n: j.n });
+                out.push({ act: 'stop', label: 'Stop #' + j.n, h: j.h, n: j.n });
             } else if (j.s === 'needs-input') {
                 out.push({ act: 'retry', label: 'Continue', h: j.h, n: j.n });
                 if ((j.p || 'claude') === 'claude') out.push({ act: 'allow', label: 'Allow edits & continue', h: j.h, n: j.n });
-                out.push({ act: 'skip', label: 'Skip #' + j.n, confirm: 'Tap again to skip', h: j.h, n: j.n });
+                out.push({ act: 'skip', label: 'Skip #' + j.n, h: j.h, n: j.n });
             } else if (j.s === 'failed') {
                 out.push({ act: 'retry', label: 'Retry #' + j.n, h: j.h, n: j.n });
-                out.push({ act: 'skip', label: 'Skip #' + j.n, confirm: 'Tap again to skip', h: j.h, n: j.n });
+                out.push({ act: 'skip', label: 'Skip #' + j.n, h: j.h, n: j.n });
             }
         });
         var chat = type === 'queue' ? chatOfJob(b, row) : row;
@@ -1838,6 +1946,19 @@ var ChatqBoard = (function () {
         if (b.until) return 'Listens until ' + hhmm(b.until) + ' (an alert is out)';
         return 'Listens while an alert is out';
     }
+    // The board's Open in VS Code link: this PC's VS Code Remote Tunnel,
+    // as the address the PC put on the sealed board (reply.tunnel) - the
+    // page holds no address of its own, so it comes whole and is checked
+    // here: vscode.dev over TLS, /tunnel/ and one name
+    // ($script:ChatqTunnelNameRx), nothing more. '' with none, or one that
+    // is anything else. The PC alone, no folder: which form of a Windows
+    // path vscode.dev takes was never checked on a real tunnel.
+    function tunnelUrl(b) {
+        var s = b && typeof b.tunnel === 'string' ? b.tunnel : '', u;
+        try { u = new URL(s); } catch (e) { return ''; }
+        if (u.protocol !== 'https:' || u.hostname !== 'vscode.dev' || u.port || u.username || u.password || u.search || u.hash) return '';
+        return /^\/tunnel\/[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/.test(u.pathname) ? u.href : '';
+    }
     // The usage lines: one per window, the provider named on its first,
     // the reset when it is limited, "as of" when the figure is an hour old
     function usageLines(usage) {
@@ -1881,15 +2002,14 @@ var ChatqBoard = (function () {
         gone: 'ntfy.sh keeps a long answer 3 hours - that one is gone.',
         asked: 'Asked - the PC sends it within about 15 s while it listens.',
         noanswer: 'No answer. The PC may be asleep, or no longer listening for this alert.',
-        nodecomp: 'This browser cannot open the whole answer.',
-        ask: 'Ask the PC for it'
+        nodecomp: 'This browser cannot open the whole answer.'
     };
     function answerHead(p) { return 'Claude\'s answer' + (p && p.at ? ' - ' + hhmm(p.at) : ''); }
     function cutText(n) { return n > 0 ? 'The first ' + Number(n).toLocaleString('en-US') + ' characters are left out.' : ''; }
     // A word the PC put in a why line (a mode, a version): one line, short
     function word(s) { return String(s || '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 40); }
-    // Why the phone cannot answer, in the page's words (docs/phone-ask-spec.md,
-    // 5.1): the line in place of the footer
+    // Why the phone cannot answer, in the page's words:
+    // the line in place of the footer
     function whyText(ask) {
         var w = ask.why, cli = word(ask.cli), m = word(ask.mode), cap = word(ask.cap);
         if (w === 'off') return 'Answer it at the PC. To answer from the phone: chatnotify -Ask on.';
@@ -1902,7 +2022,7 @@ var ChatqBoard = (function () {
         return 'Answer it at the PC.';
     }
     function lateText(until) { return hhmm(until) ? 'Answer it at the PC - the phone could answer until ' + hhmm(until) + '.' : 'Answer it at the PC.'; }
-    // A question the chat waits on (docs/phone-ask-spec.md), as the PC sent
+    // A question the chat waits on, as the PC sent
     // it on a board row or with an alert's whole answer: a card for each
     // question - n of m, its header, its text, every option with its
     // description. null when there is none.
@@ -1910,7 +2030,8 @@ var ChatqBoard = (function () {
     //   can false  the same, its why in place of the footer
     //   can true   answerable until `until`: open, each card a radio group
     //              (a checkbox each for a multiple choice) and Other, and a
-    //              Send answer that asks for a second tap. Past until, or a
+    //              send act - the page lists it as My answer beside the other
+    //              choices, and its one Send sends it. Past until, or a
     //              rid or qh not in its shape: read-only again
     function askView(ask, nowMs) {
         if (!ask || !Array.isArray(ask.q) || !ask.q.length) return null;
@@ -1938,7 +2059,7 @@ var ChatqBoard = (function () {
         return {
             kicker: n > 1 ? 'Claude asks ' + n + ' questions' : 'Claude asks', cards: cards, notes: notes, foot: foot, open: open,
             rid: open ? ask.rid : '', qh: open ? ask.qh : '', until: open ? until.getTime() : 0,
-            send: open ? { act: 'answer', label: 'Send answer', confirm: 'Tap again to send' } : null
+            send: open ? { act: 'answer', label: 'Send answer' } : null
         };
     }
     // --- an answer, as it is picked ------------------------------------------
@@ -2027,7 +2148,7 @@ var ChatqBoard = (function () {
         sameBytes: sameBytes, inflateRaw: inflateRaw, canInflate: canInflate, openDown: openDown, pollUrl: pollUrl, parseFeed: parseFeed,
         attachmentCheck: attachmentCheck, inlineSpans: inlineSpans, mdBlocks: mdBlocks, answerModel: answerModel, bubbleModel: bubbleModel, answerText: answerText,
         hhmm: hhmm, ageText: ageText, sections: sections, projects: projects, olderRows: olderRows, rowSign: rowSign, rowView: rowView, whereText: whereText, norm: norm, filterRows: filterRows,
-        chatOfJob: chatOfJob, chatActions: chatActions, stateLine: stateLine, modeText: modeText, listenText: listenText,
+        chatOfJob: chatOfJob, chatActions: chatActions, stateLine: stateLine, modeText: modeText, listenText: listenText, tunnelUrl: tunnelUrl,
         usageLines: usageLines, notices: notices, cardText: cardText, answerHead: answerHead, cutText: cutText, askView: askView,
         whyText: whyText, answerState: answerState, answerDraft: answerDraft, pickOption: pickOption, pickOther: pickOther, typeOther: typeOther,
         answerWire: answerWire, answerForm: answerForm, cleanOther: cleanOther
@@ -2056,8 +2177,9 @@ var ChatqBoard = (function () {
     // a browser whose IndexedDB never answers (it happens) falls back rather
     // than leave the page blank
     var DB_WAIT_MS = 3000;
-    // a second tap on Skip or Stop counts only this long after the first,
-    // so a double tap or a bouncing touch does not confirm itself
+    // a second tap on Forget, Send again or a replacing Pair counts only this
+    // long after the first, so a double tap or a bouncing touch does not
+    // confirm itself
     var CONFIRM_MS = 500;
     var $ = function (id) { return document.getElementById(id); };
     var mode = null, f = null, pf = null, phone = null, spec = null;
@@ -2072,6 +2194,9 @@ var ChatqBoard = (function () {
     // with another's key.
     var phones = [], phonesDb = true, plan = null, want = null;
     var busy = false, pending = null, sentText = null, reinit = false, pairing = null;
+    // the choice Send would send (an act, see drawPicks): what the person
+    // tapped, or the default; never kept anywhere, so a reload starts over
+    var picked = null;
     // each init counts up: one that finds a newer one started when its
     // storage read comes back leaves the screen to that one
     var gen = 0, armedAt = 0;
@@ -2480,8 +2605,8 @@ var ChatqBoard = (function () {
     }
 
     // Replacing a pairing the phone has takes a second, deliberate tap (as
-    // Skip and Stop do): one tap on a link someone made up would send every
-    // later reply to them
+    // Forget and Send again do): one tap on a link someone made up would send
+    // every later reply to them
     function pairArmed(btn) {
         var ask = btn.getAttribute('data-confirm');
         if (!ask) return true;
@@ -2638,8 +2763,10 @@ var ChatqBoard = (function () {
             var d = readDraft();
             if (d) {
                 ta.value = d.text;
-                if (d.sealed && typeof d.sealed.message === 'string' && d.sealed.text === d.text.trim()) {
-                    pending = { message: d.sealed.message, b: spec.send, btn: $('send'), text: d.sealed.text };
+                // the prompt is one of the choices, not always the first
+                var pb = actOf(P.choices(spec).list, 'prompt');
+                if (pb && d.sealed && typeof d.sealed.message === 'string' && d.sealed.text === d.text.trim()) {
+                    pending = { message: d.sealed.message, b: pb, btn: $('send'), text: d.sealed.text };
                 }
             }
         }
@@ -2657,21 +2784,11 @@ var ChatqBoard = (function () {
             f.text = '';
         }
         put('prefill', pre.note);
-        var more = $('more');
-        more.textContent = '';
-        spec.more.forEach(function (b) {
-            var btn = document.createElement('button');
-            btn.type = 'button';
-            btn.setAttribute('data-act', b.act);
-            btn.setAttribute('data-label', b.label);
-            btn.textContent = b.label;
-            btn.addEventListener('click', function () { press(b, btn); });
-            more.appendChild(btn);
-        });
-        more.hidden = !spec.more.length;
-        var send = $('send');
-        send.setAttribute('data-act', spec.send.act);
-        send.setAttribute('data-label', spec.send.label);
+        // the notification's choice: marked, never picked or sent, nothing
+        // focused (drawPicks marks it)
+        put('chosen', P.chosenButton(spec, f.chosen).note);
+        picked = null;
+        drawPicks();
         if (pending) show('bad', 'Not known to have arrived. Try again sends the very same message; the PC drops a second copy.', true);
         refresh();
         if (spec.text) {
@@ -2686,32 +2803,134 @@ var ChatqBoard = (function () {
         return !!pending && pending.b.act === act && pending.text === text;
     }
 
-    // the counter, and the big button's label and state, from the text now
+    // What the one Send can send now: buttonsFor's choices (without Status,
+    // which has its own link), the prompt left out while a question is
+    // answered from here, and that question's answer first while it is open
+    // and not sent
+    function choiceList() {
+        if (!spec) return [];
+        var list = P.choices(spec).list.slice();
+        if ($('app').getAttribute('data-asking') !== null) list = list.filter(function (a) { return a.act !== 'prompt'; });
+        var st = asks.ask;
+        if (st && !st.sent) list.unshift(st.v.send);
+        return list;
+    }
+    // the act of this name in a list, or null
+    function actOf(list, name) {
+        for (var i = 0; i < list.length; i++) if (list[i].act === name) return list[i];
+        return null;
+    }
+    // the act Send sends: the only one there is, else the one picked
+    function current() {
+        var list = choiceList();
+        if (list.length === 1) return list[0];
+        return picked && list.indexOf(picked) >= 0 ? picked : null;
+    }
+    // The choices as rows, for the alert (#more) and the chat view (#cActs):
+    // a radio each, fewer than two acts none at all (that one act is Send's).
+    // A tap only picks - pick(act) - and is ignored while anything is out;
+    // nothing here sends. marked: the act the notification chose, outlined.
+    function drawChoices(box, list, on, marked, pick, isBusy) {
+        box.textContent = '';
+        box.setAttribute('role', 'radiogroup');
+        box.setAttribute('aria-label', 'What to send');
+        box.hidden = list.length < 2;
+        if (list.length < 2) return;
+        var rows = [];
+        list.forEach(function (a) {
+            var btn = el('button', '', a.act === 'prompt' || a.act === 'message' ? 'My message' : a.act === 'answer' ? 'My answer' : a.label);
+            btn.type = 'button';
+            btn.setAttribute('role', 'radio');
+            btn.setAttribute('aria-checked', a === on ? 'true' : 'false');
+            btn.setAttribute('data-act', a.act);
+            btn.setAttribute('data-label', a.label);
+            btn.classList.toggle('chosen', a === marked);
+            btn.disabled = isBusy();
+            btn.addEventListener('click', function () {
+                if (isBusy()) return;
+                rows.forEach(function (r) { r.btn.setAttribute('aria-checked', r.act === a ? 'true' : 'false'); });
+                pick(a);
+            });
+            rows.push({ act: a, btn: btn });
+            box.appendChild(btn);
+        });
+    }
+    // The alert's choices, again: the default pick is the answer if there is
+    // one, else the prompt, else the one picked before if it is still
+    // offered. A one-act list has no rows; the notification's mark then goes
+    // on Send itself. Status's link shows when buttonsFor has one apart.
+    function drawPicks() {
+        if (!spec) return;
+        var list = choiceList(), mark = P.chosenButton(spec, f && f.chosen).button;
+        picked = actOf(list, 'answer') || actOf(list, 'prompt') || (picked && actOf(list, picked.act)) || null;
+        drawChoices($('more'), list, picked, mark, function (a) {
+            picked = a;
+            // a Send again asking for its second tap was for the prompt:
+            // another pick ends the asking
+            clearTimeout($('send')._disarm);
+            $('send').removeAttribute('data-armed');
+            refresh();
+        }, function () { return busy; });
+        $('send').classList.toggle('chosen', list.length === 1 && list[0] === mark);
+        var sa = P.choices(spec).status, stat = $('stat');
+        stat.hidden = !sa;
+        if (sa) {
+            stat.setAttribute('data-label', sa.label);
+            if (!busy) stat.textContent = sa.label;
+        }
+        refresh();
+    }
+
+    // Send's label and state, and the counter, from the choice and the text now
     function refresh() {
         if (!spec) return;
-        var send = $('send');
-        if (!spec.text) {
-            if (!busy) send.textContent = retrying(spec.send.act, '') ? 'Try again' : spec.send.label;
-            send.disabled = busy;
-            return;
+        var send = $('send'), b = current(), many = choiceList().length > 1;
+        // a second tap asked for was for the act Send had then (its data-act):
+        // if the choice moved on without a tap on a row - a question opened,
+        // a send reset the pick - the asking ends with it
+        if (send.getAttribute('data-armed') === '1' && send.getAttribute('data-act') !== (b ? b.act : null)) {
+            clearTimeout(send._disarm);
+            send.removeAttribute('data-armed');
         }
-        var ta = $('text');
-        var text = ta.value.trim();
-        var c = P.counter(text);
-        var count = $('count');
-        count.textContent = c.label;
-        count.setAttribute('data-state', c.state);
-        // what was just sent stays readable, greyed, until it is changed
-        var same = sentText !== null && text === sentText;
-        ta.classList.toggle('sent', same);
+        var text = spec.text ? $('text').value.trim() : '', over = false, same = false;
+        if (spec.text) {
+            var ta = $('text'), c = P.counter(text), count = $('count');
+            count.textContent = c.label;
+            count.setAttribute('data-state', c.state);
+            over = c.state === 'over';
+            // what was just sent stays readable, greyed, until it is changed
+            same = sentText !== null && text === sentText;
+            ta.classList.toggle('sent', same);
+        }
+        var label = 'Send', off = busy || !b;
+        if (b) {
+            var again;
+            if (b.act === 'answer') {
+                // the answer is ready when the form is, and a failed one is
+                // sent again only as the same choices
+                var st = asks.ask, form = B.answerForm(st.v, st.s, st.wire, st.ctx, P.MAX_PAYLOAD);
+                off = off || !form.ok;
+                again = answerPending(JSON.stringify([form.x.a, form.x.o]), st.v.rid);
+            } else {
+                again = retrying(b.act, b.act === 'prompt' || b.act === 'refuse' ? text : '');
+            }
+            label = again ? 'Try again' : b.act === 'prompt' && same ? 'Send again' : many ? 'Send' : b.label;
+            // Allow and Deny go with the box empty: the note is optional
+            if (b.act === 'prompt') off = off || !text || over;
+            if (b.act === 'refuse') off = off || over;
+            send.setAttribute('data-act', b.act);
+            send.setAttribute('data-label', b.label);
+        } else {
+            send.removeAttribute('data-act');
+        }
         // a button asking for its second tap keeps asking
-        if (!busy && send.getAttribute('data-armed') !== '1') send.textContent = retrying(spec.send.act, text) ? 'Try again' : same ? 'Send again' : spec.send.label;
-        // Allow and Deny go with the box empty: the note is optional
-        send.disabled = busy || (!text && !spec.optional) || c.state === 'over';
+        if (!busy && send.getAttribute('data-armed') !== '1') send.textContent = label;
+        send.disabled = off;
+        $('stat').disabled = busy;
     }
 
     function buttons() {
-        return Array.prototype.slice.call($('more').querySelectorAll('button')).concat([$('send')]);
+        return Array.prototype.slice.call($('more').querySelectorAll('button')).concat([$('send'), $('stat')]);
     }
 
     function setBusy(on, which) {
@@ -2719,16 +2938,17 @@ var ChatqBoard = (function () {
         buttons().forEach(function (b) {
             b.disabled = on;
             if (on && b === which) b.textContent = 'Sending\u2026';
-            if (!on && b.id !== 'send') b.textContent = b.getAttribute('data-label');
+            if (!on && b.id === 'stat') b.textContent = b.getAttribute('data-label');
         });
         $('app').setAttribute('aria-busy', on ? 'true' : 'false');
         refresh();
-        // the question's own Send, off while anything is out
+        // the question's inputs, off while anything is out
         if (asks.ask) askSync(asks.ask);
     }
 
-    // Skip and Stop cannot be taken back: the first tap asks, the second
-    // acts - but only a deliberate second tap, not one within CONFIRM_MS
+    // A step that cannot be taken back, or repeated by a bounce - Forget, a
+    // prompt sent again - asks first: the first tap asks, the second acts,
+    // but only a deliberate second tap, not one within CONFIRM_MS
     function armed(b, btn) {
         if (!b.confirm) return true;
         if (btn.getAttribute('data-armed') === '1') {
@@ -2743,7 +2963,7 @@ var ChatqBoard = (function () {
         btn._disarm = setTimeout(function () {
             btn.removeAttribute('data-armed');
             if (!busy) btn.textContent = b.label;
-            // the big button's label is the box's to say: edited meanwhile,
+            // Send's label is refresh's to say: edited meanwhile,
             // it is no longer Send again
             if (btn.id === 'send') refresh();
         }, 3000);
@@ -2752,9 +2972,15 @@ var ChatqBoard = (function () {
 
     function show(kind, text, canRetry) { showStatus('status', 'statusText', 'again', kind, text, canRetry); }
 
+    // Send, and Ctrl+Enter in the box: sends the choice picked
+    function sendTap() {
+        var b = current();
+        if (!b) return;
+        if (b.act === 'answer') return sendAnswer('ask');
+        return press(b, $('send'));
+    }
     async function press(b, btn) {
         if (busy || mode !== 'alert') return;
-        if (!armed(b, btn)) return;
         // the box is the prompt, or Deny's note; Allow sends no text at all
         var text = b.act === 'prompt' || b.act === 'refuse' ? $('text').value.trim() : '';
         if (b.act === 'prompt' && (!text || P.counter(text).state === 'over')) return;
@@ -2773,6 +2999,13 @@ var ChatqBoard = (function () {
         if (retrying(b.act, text)) {
             pending.btn = btn;
             return deliver();
+        }
+        // Deny with the box empty asks first: the note typed after the tap
+        // went to the run's done alert as a new prompt. The first tap leaves
+        // the box ready for it; a Deny with words goes at once.
+        if (b.act === 'refuse' && !text && !armed({ confirm: 'Tap again to deny without a note', label: 'Deny' }, btn)) {
+            if (btn.getAttribute('data-armed') === '1') $('text').focus();
+            return;
         }
         setBusy(true, btn);
         var sealed;
@@ -2808,6 +3041,13 @@ var ChatqBoard = (function () {
             saveDraft();
         }
         if (p.b.act === 'answer') askSent('ask', p.rid);
+        // what was sent is not sent again by the next tap on Send: the pick
+        // goes back to the default, not to the same act (Status, tapped
+        // apart from the choices, leaves the pick alone)
+        if (p.b.act !== 'prompt') {
+            if (p.btn !== $('stat')) picked = null;
+            drawPicks();
+        }
         log(p);
         show('ok', P.sentText(p.b), false);
         refresh();
@@ -2990,7 +3230,8 @@ var ChatqBoard = (function () {
     // the PC's list of chats (act list), asked for once by Older chats - the
     // board shows only the chats the overlay does - and kept for the load
     var older = { list: null, asking: false };
-    // the chat view: { type, row, chat, folder, gen, busy, pending }. gen is
+    // the chat view: { type, row, chat, folder, gen, busy, pending, acts (the
+    // job's acts it can send), canSend (a message can), picked }. gen is
     // this view's own number, never another's: an answer to a message sent
     // from a view left since lands nowhere, not in the view opened after it
     var cv = null, cvSeq = 0;
@@ -3103,6 +3344,8 @@ var ChatqBoard = (function () {
         $('bSearch').hidden = true;
         $('bNew').hidden = true;
         $('bListen').textContent = '';
+        // another PC's board may be the one on its way
+        $('bTunnel').hidden = true;
         drawNotes();
     }
     function drawNoAnswer() {
@@ -3157,6 +3400,9 @@ var ChatqBoard = (function () {
         $('bSearch').hidden = false;
         $('bNew').hidden = !(b.compose && (b.folders || []).length);
         $('bListen').textContent = B.listenText(b);
+        var tu = B.tunnelUrl(b);
+        $('bTunnel').hidden = !tu;
+        if (tu) $('bTunnel').href = tu; else $('bTunnel').removeAttribute('href');
         drawRows();
     }
     function drawRows() {
@@ -3254,6 +3500,9 @@ var ChatqBoard = (function () {
         cv.gen = ++cvSeq;
         cv.busy = false;
         cv.pending = null;
+        cv.acts = [];
+        cv.canSend = false;
+        cv.picked = null;
         mode = 'chat';
         clearTimeout(bd.refresh);
         views('chat');
@@ -3312,29 +3561,20 @@ var ChatqBoard = (function () {
         if (type === 'open' && row.prompt) { $('cPrompt').textContent = row.prompt; $('cPrompt').hidden = false; $('cWho').hidden = false; }
         // the question it waits on, every option with its description
         if (type === 'open' && row.state === 'waiting') drawAsk('cAsk', row.ask);
-        var acts = B.chatActions(type, row, b), box = $('cActs');
-        acts.forEach(function (a) {
-            var btn = el('button', '', a.label);
-            btn.type = 'button';
-            btn.setAttribute('data-act', a.act);
-            btn.setAttribute('data-label', a.label);
-            btn.addEventListener('click', function () { chatAct(a, btn); });
-            box.appendChild(btn);
-        });
-        // Status and Read the last answer have no buttons here (CSS): the
-        // last answer is asked for as the chat opens, as the PC card shows it
-        var shown = acts.filter(function (a) { return a.act !== 'status' && a.act !== 'read'; });
-        box.hidden = !shown.length;
+        var acts = B.chatActions(type, row, b);
+        // Status and Read the last answer are not choices here: the last
+        // answer is asked for as the chat opens, as the PC card shows it
+        cv.acts = acts.filter(function (a) { return a.act !== 'status' && a.act !== 'read'; });
         acts.forEach(function (a) { if (a.act === 'read') readChat(a.h); });
         // a message needs a chat to go to: a queue row whose chat the board
         // does not show offers only its job's acts
         var canSend = !!(chat && chat.h && b.compose);
+        cv.canSend = canSend;
         $('cCompose').hidden = !canSend;
-        $('cSend').hidden = !canSend;
         $('cHint').textContent = canSend ? 'goes into this chat as a queued prompt' : '';
         $('cText').placeholder = 'Next prompt for this chat';
         if (canSend) $('cText').value = readDraftC();
-        refreshC();
+        drawPicksC();
     }
     function openFolders() {
         var b = bd.b;
@@ -3381,7 +3621,8 @@ var ChatqBoard = (function () {
         $('cHint').textContent = '';
         $('cText').placeholder = 'What the new chat is to do';
         $('cText').value = readDraftC();
-        refreshC();
+        cv.canSend = true;
+        drawPicksC();
     }
     function readDraftC() {
         var k = draftKeyC();
@@ -3396,16 +3637,59 @@ var ChatqBoard = (function () {
         if (cv.type === 'new') return { act: 'new', x: { h: cv.folder.h, name: $('cName').value.trim().slice(0, 60), text: text } };
         return { act: 'send', x: { h: cv.chat.h, id: cv.chat.id8, text: text } };
     }
-    // the byte counter and Send, as the alert form has them
+    // What the chat's one Send can send now, as the alert's choiceList: the
+    // answer while its question is open and not sent, else a message when
+    // there is a chat to send one to, then the job's acts
+    var MESSAGE = { act: 'message', label: 'Send' };
+    function choiceListC() {
+        if (!cv) return [];
+        var st = asks.cAsk;
+        var first = st && !st.sent ? [st.v.send] : cv.canSend ? [MESSAGE] : [];
+        return first.concat(cv.acts || []);
+    }
+    function currentC() {
+        var list = choiceListC();
+        if (list.length === 1) return list[0];
+        return cv && cv.picked && list.indexOf(cv.picked) >= 0 ? cv.picked : null;
+    }
+    // the chat's choices again: the default pick is the answer, else the message
+    function drawPicksC() {
+        if (!cv) return;
+        var list = choiceListC();
+        cv.picked = actOf(list, 'answer') || actOf(list, 'message') || null;
+        drawChoices($('cActs'), list, cv.picked, null, function (a) {
+            cv.picked = a;
+            refreshC();
+        }, function () { return !!(cv && cv.busy); });
+        $('cSend').hidden = !list.length;
+        refreshC();
+    }
+    // the byte counter, and Send's label and state, from the choice and the
+    // text now
     function refreshC() {
         if (!cv || cv.type === 'folders') return;
-        var p = cPayload(), n = B.composeBytes(p.act, p.x), base = B.composeBytes(p.act, { h: 'aaaaaa', id: 'aaaaaaaa', name: '', text: '' });
-        var over = n > P.MAX_PAYLOAD;
-        $('cCount').textContent = over ? (n - P.MAX_PAYLOAD) + ' bytes too long' : (n - base) + ' / ' + (P.MAX_PAYLOAD - base) + ' bytes';
-        $('cCount').setAttribute('data-state', over ? 'over' : n >= P.WARN_AT ? 'warn' : 'ok');
-        var same = cv.pending && cv.pending.text === p.x.text;
-        $('cSend').textContent = cv.busy ? 'Sending\u2026' : same ? 'Try again' : 'Send';
-        $('cSend').disabled = cv.busy || !p.x.text || over;
+        var send = $('cSend'), a = currentC(), many = choiceListC().length > 1;
+        var p = null, over = false;
+        if (cv.canSend) {
+            p = cPayload();
+            var n = B.composeBytes(p.act, p.x), base = B.composeBytes(p.act, { h: 'aaaaaa', id: 'aaaaaaaa', name: '', text: '' });
+            over = n > P.MAX_PAYLOAD;
+            $('cCount').textContent = over ? (n - P.MAX_PAYLOAD) + ' bytes too long' : (n - base) + ' / ' + (P.MAX_PAYLOAD - base) + ' bytes';
+            $('cCount').setAttribute('data-state', over ? 'over' : n >= P.WARN_AT ? 'warn' : 'ok');
+        }
+        var label = 'Send', off = cv.busy || !a;
+        if (a && a.act === 'message') {
+            label = cv.pending && cv.pending.text === p.x.text ? 'Try again' : 'Send';
+            off = off || !p.x.text || over;
+        } else if (a && a.act === 'answer') {
+            var st = asks.cAsk, form = B.answerForm(st.v, st.s, st.wire, st.ctx, P.MAX_PAYLOAD);
+            label = st.sealed && st.sealedKey === JSON.stringify([form.x.a, form.x.o]) ? 'Try again' : many ? 'Send' : a.label;
+            off = off || !form.ok;
+        } else if (a) {
+            label = many ? 'Send' : a.label;
+        }
+        send.textContent = cv.busy ? 'Sending\u2026' : label;
+        send.disabled = off;
     }
     function setBusyC(on) {
         cv.busy = on;
@@ -3437,8 +3721,8 @@ var ChatqBoard = (function () {
         refreshC();
     }
     // The chat or its job moved on at the PC since this view was drawn, or
-    // its handle did: its buttons are not what the PC has any more, and a
-    // second tap would act on what the phone never showed. Back to the
+    // its handle did: its choices are not what the PC has any more, and a
+    // Send would act on what the phone never showed. Back to the
     // board, asked for afresh - the older chats too, when they were listed -
     // the refusal said there; the text waits in its draft for the chat.
     function outOfDate(say) {
@@ -3463,17 +3747,25 @@ var ChatqBoard = (function () {
         }, keep);
         if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     }
-    async function chatAct(a, btn) {
+    // Send, in the chat view: the choice picked
+    function sendTapC() {
+        var a = currentC();
+        if (!a) return;
+        if (a.act === 'message') return sendC();
+        if (a.act === 'answer') return sendAnswer('cAsk');
+        return chatAct(a);
+    }
+    async function chatAct(a) {
         if (!cv || cv.busy) return;
-        if (!armed(a, btn)) return;
-        if (a.act === 'read') return readChat(a.h);
         var my = cv.gen;
         setBusyC(true);
-        // Try again belongs to a message typed; an act is tapped again
+        // Try again belongs to a message typed; an act is picked and sent again
         var say = function (kind, text) { cShow(kind, text, false); };
         await sendAct(a.act, { h: a.h, n: a.n }, say, function () { return cv && cv.gen === my; }, function (res, sealed, failed) {
             if (!cv || cv.gen !== my) return;
             onAckC(res, sealed, failed, null);
+            // sent: the pick goes back to the default, not to the same act
+            if (!failed && cv && cv.gen === my) drawPicksC();
         });
     }
     // a chat's last answer, asked for by its handle
@@ -3487,18 +3779,21 @@ var ChatqBoard = (function () {
         var quiet = function (kind, text) { if (kind === 'bad') drawPanel(id, 'none', { text: text }); };
         await sendAct('read', { h: h }, quiet, live, function (res, sealed, failed) {
             if (!live() || failed) return;
-            settlePanel(id, res, function () { readChat(h); });
+            settlePanel(id, res, null);
         }, null, ['reply', 'ack']);
     }
 
     // --- the whole answer, above the box --------------------------------------------
 
     var panels = {};
-    function panel(id) { return panels[id] || (panels[id] = { gen: 0, payload: null, full: false, note: '' }); }
+    // asked: the PC was asked for this panel's answer by the page itself,
+    // once - kept apart from gen, which every ask and every look counts up
+    function panel(id) { return panels[id] || (panels[id] = { gen: 0, payload: null, full: false, note: '', asked: false }); }
     function stopPanel(id) { panel(id).gen++; }
-    // A panel in one of its states: loading, shown, none (with Ask the PC
-    // for it), gone, asked, noanswer, nodecomp. Built with createElement
-    // and textContent alone: nothing the PC sent is ever read as markup.
+    // A panel in one of its states: loading, shown, none, gone, asked,
+    // noanswer, nodecomp - all but shown are words alone, with no button to
+    // try again. Built with createElement and textContent alone: nothing the
+    // PC sent is ever read as markup.
     function drawPanel(id, state, extra) {
         var p = panel(id), box = $(id);
         extra = extra || {};
@@ -3529,12 +3824,6 @@ var ChatqBoard = (function () {
         }
         var st = el('div', 'astate');
         st.appendChild(el('span', '', extra.text || B.PANEL[state] || ''));
-        if (extra.ask) {
-            var ask = el('button', '', B.PANEL.ask);
-            ask.type = 'button';
-            ask.addEventListener('click', extra.ask);
-            st.appendChild(ask);
-        }
         box.appendChild(st);
     }
     // Claude's turn as the game's phone shows it: a small "CLAUDE - time"
@@ -3623,7 +3912,8 @@ var ChatqBoard = (function () {
         if (!v) return askMode(id);
         var st = v.open ? {
             ask: ask, v: v, wire: id === 'cAsk' ? 'compose' : 'alert', ctx: ctx, s: B.answerState(v, sget(ADRAFT + v.rid)),
-            inputs: [], texts: [], sent: false, sealed: null, key: '', timer: null, name: 'aq' + (++askSeq) + '-'
+            inputs: [], texts: [], btn: $(id === 'cAsk' ? 'cSend' : 'send'), sent: false, sealed: null, key: '', timer: null,
+            name: 'aq' + (++askSeq) + '-'
         } : null;
         box.appendChild(el('p', 'akick', v.kicker));
         v.cards.forEach(function (c, q) {
@@ -3652,17 +3942,6 @@ var ChatqBoard = (function () {
         if (st) {
             st.count = el('p', 'count acount');
             box.appendChild(st.count);
-            var btn = el('button', 'primary asend', v.send.label);
-            btn.type = 'button';
-            btn.setAttribute('data-act', v.send.act);
-            btn.setAttribute('data-label', v.send.label);
-            btn.addEventListener('click', function () {
-                if (asks[id] !== st || btn.disabled) return;
-                if (!armed(st.v.send, btn)) return;
-                sendAnswer(id);
-            });
-            st.btn = btn;
-            box.appendChild(btn);
             asks[id] = st;
             askSync(st);
             askTick(id, st);
@@ -3671,12 +3950,15 @@ var ChatqBoard = (function () {
         askMode(id);
     }
     // the page or chat view marked while its question can be answered from
-    // here and is not yet: CSS hides the prompt box and its Send. Read-only
-    // (no hook, the terminal, -Ask off) keeps them - a prompt is all it takes
+    // here and is not yet: CSS hides the prompt box, and the choices change -
+    // the answer joins them, and the page's prompt leaves. Read-only (no
+    // hook, the terminal, -Ask off) keeps the box - a prompt is all it takes
     function askMode(id) {
         var st = asks[id], host = $(id === 'cAsk' ? 'chat' : 'app');
         if (st && !st.sent) host.setAttribute('data-asking', '');
         else host.removeAttribute('data-asking');
+        if (id === 'cAsk') { if (cv) drawPicksC(); }
+        else if (spec) drawPicks();
     }
     // one question's choices: a radio each (a checkbox each for a multiple
     // choice), then Other with its one line of text
@@ -3730,7 +4012,8 @@ var ChatqBoard = (function () {
     // the alert page's failed answer is this very one - the same question
     // (rid) and the same choices (key) - so Try again may send it as sealed
     function answerPending(key, rid) { return !!pending && pending.b.act === 'answer' && pending.key === key && pending.rid === rid; }
-    // the inputs, the byte counter and Send, from the choices now
+    // the inputs and the byte counter, from the choices now; Send, which
+    // sends the answer when it is the choice picked, is refreshed after them
     function askSync(st) {
         var form = B.answerForm(st.v, st.s, st.wire, st.ctx, P.MAX_PAYLOAD), bz = askBusy(st), off = bz || st.sent;
         st.key = JSON.stringify([form.x.a, form.x.o]);
@@ -3742,18 +4025,11 @@ var ChatqBoard = (function () {
         st.count.textContent = form.label;
         st.count.hidden = !form.label;
         st.count.setAttribute('data-state', form.over ? 'over' : 'ok');
-        // a failed send of this very answer goes again as the same message
-        var again = st.wire === 'alert' ? answerPending(st.key, st.v.rid) : !!st.sealed && st.sealedKey === st.key;
-        var btn = st.btn;
-        btn.disabled = off || !form.ok;
-        if (btn.getAttribute('data-armed') !== '1') btn.textContent = bz ? 'Sending\u2026' : st.sent ? 'Sent' : again ? 'Try again' : st.v.send.label;
+        if (st.wire === 'alert') refresh(); else refreshC();
     }
-    // a choice changed: kept as the draft, and a second tap asked for anew -
-    // the one armed was for the answer as it was
+    // a choice changed: kept as the draft
     function askChanged(st) {
         sset(ADRAFT + st.v.rid, B.answerDraft(st.s));
-        var btn = st.btn;
-        if (btn.getAttribute('data-armed') === '1') { clearTimeout(btn._disarm); btn.removeAttribute('data-armed'); }
         askSync(st);
         if (st.wire === 'alert' && pending && pending.b.act === 'answer' && !answerPending(st.key, st.v.rid)) { pending = null; $('again').hidden = true; }
     }
@@ -3766,13 +4042,15 @@ var ChatqBoard = (function () {
         }, 60000);
     }
     // the answer went (alert: the POST; board: an ack ok): the draft goes,
-    // and Send says Sent
+    // the inputs go off and the answer leaves the choices
     function askSent(id, rid) {
         sdel(ADRAFT + rid);
         var st = asks[id];
         if (st && st.v.rid === rid) { st.sent = true; askSync(st); askMode(id); }
     }
-    // Send answer's second tap. On an alert's page it goes the way the
+    // Sending the answer, which Send does when the answer is the choice picked
+    // (once sent it is no choice, st.sent, so a double tap cannot answer
+    // twice). On an alert's page it goes the way the
     // page's other acts go - sealed with the alert's key, the status and Try
     // again below; in the board's chat view, as a compose act whose ack is
     // said in the chat's status line
@@ -3805,7 +4083,7 @@ var ChatqBoard = (function () {
         var my = cv.gen, keep = st.sealed && st.sealedKey === key ? st.sealed : null;
         setBusyC(true);
         askSync(st);
-        // Try again is Send answer itself, which sends the same message again
+        // Try again is Send itself with the answer picked, which sends the same message again
         var say = function (kind, text) { cShow(kind, text, false); };
         var went = await sendAct('answer', form.x, say, function () { return cv && cv.gen === my; }, function (res, sealed, failed) {
             if (!cv || cv.gen !== my) return;
@@ -3824,8 +4102,10 @@ var ChatqBoard = (function () {
     // chat waits on comes with it; sent alone (whole answers off), the
     // question is all there is to show. fresh: this reply is the PC's word
     // now (an alert's explicit read), so a question it no longer sends -
-    // answered at the PC meanwhile - comes off the page
-    function settlePanel(id, res, ask, noneState, fresh) {
+    // answered at the PC meanwhile - comes off the page. autoAsk: what asks
+    // the PC for the answer when none came - once (p.asked) and no more,
+    // the failure states being words alone, no button to ask again
+    function settlePanel(id, res, autoAsk, noneState, fresh) {
         var p = panel(id), pl = res && res.payload;
         if (res && res.nodecomp) return drawPanel(id, 'nodecomp');
         if (pl && pl.kind === 'reply') {
@@ -3837,55 +4117,74 @@ var ChatqBoard = (function () {
             if (pl.ask && !(pl.parts && pl.parts.length)) { $(id).hidden = true; $(id).textContent = ''; return; }
             return drawPanel(id, 'shown');
         }
-        if (pl && pl.kind === 'ack') return drawPanel(id, 'none', { text: pl.say || B.PANEL.none, ask: ask });
-        if (res && res.gone) return drawPanel(id, 'gone', { ask: ask });
-        return drawPanel(id, noneState || 'noanswer', { ask: ask });
+        if (autoAsk && !p.asked) { p.asked = true; return autoAsk(); }
+        if (pl && pl.kind === 'ack') return drawPanel(id, 'none', { text: pl.say || B.PANEL.none });
+        if (res && res.gone) return drawPanel(id, 'gone');
+        return drawPanel(id, noneState || 'noanswer');
     }
     // An alert's page: the whole answer, for done, needs input and failed
     // about a chat. With f=1 the PC sent it just before the push: looked for
-    // at once and every 4 s for 30 s. Without, the button asks for it.
+    // at once and every 4 s for 30 s, and if it did not come, asked for once.
+    // Without, it is asked for at once - no button, askAlertRead's note says why.
     function answerInit() {
         var id = 'answer', p = panel(id), my = ++p.gen;
         p.payload = null;
         p.full = false;
         p.note = '';
+        p.asked = false;
         $(id).hidden = true;
         drawAsk('ask', null);
         if (!f || f.jobless || B.FULL_EVENTS.indexOf(f.event) < 0) return;
         if (!B.canInflate()) return drawPanel(id, 'nodecomp');
-        var ask = function () { askAlertRead(); };
-        if (!f.full) return drawPanel(id, 'none', { ask: ask });
+        if (!f.full) { p.asked = true; return askAlertRead(); }
         drawPanel(id, 'loading');
         // a needs input alert's question comes with the whole answer: until
         // it is here, no prompt box to be taken for the place to answer it;
-        // what came (or did not) decides, askMode
-        if (f.event === 'needs input') $('app').setAttribute('data-asking', '');
+        // what came (or did not) decides, askMode - unless the wait found
+        // nothing and askAlertRead took over, which decides when it ends
+        if (f.event === 'needs input') { $('app').setAttribute('data-asking', ''); drawPicks(); }
         var since = f.at ? f.at - 120 : Math.floor(Date.now() / 1000) - 43200;
         waitDown(f.aid, since, 30000, ['reply'], 0, function () { return panel(id).gen === my && mode === 'alert'; }, function (res) {
-            settlePanel(id, res, ask, 'none');
-            askMode('ask');
+            settlePanel(id, res, askAlertRead, 'none');
+            if (p.gen === my) askMode('ask');
         });
     }
-    // act read, bound to the alert: the PC sends the whole answer again
+    // act read, bound to the alert: the PC sends the whole answer again.
+    // The page's one send without a tap, and the only one: asked for once
+    // per alert opened (p.asked - answerInit, or settlePanel when the wait
+    // found nothing), never again from here, and it changes nothing on the
+    // PC. Every end of it leaves askMode called, so an early data-asking
+    // (answerInit) never sticks.
     async function askAlertRead() {
         if (mode !== 'alert' || !f) return;
         var id = 'answer', p = panel(id), my = ++p.gen, aid = f.aid;
         var live = function () { return panel(id).gen === my && mode === 'alert' && f && f.aid === aid; };
         drawPanel(id, 'asked');
         var sealed;
-        try { sealed = await C.seal(await C.alertKey(phone.key, aid), aid, 'read', ''); } catch (e) { return drawPanel(id, 'none', { text: P.errorText({ kind: 'crypto' }, P.hostOf(phone.server)) }); }
+        try { sealed = await C.seal(await C.alertKey(phone.key, aid), aid, 'read', ''); } catch (e) {
+            drawPanel(id, 'none', { text: P.errorText({ kind: 'crypto' }, P.hostOf(phone.server)) });
+            return askMode('ask');
+        }
         var sent = Date.now();
         var r = await post(P.postUrl(phone), sealed.message);
         if (!live()) return;
-        if (!r.ok) return drawPanel(id, 'none', { text: P.errorText(r, P.hostOf(phone.server)), ask: askAlertRead });
+        if (!r.ok) {
+            drawPanel(id, 'none', { text: P.errorText(r, P.hostOf(phone.server)) });
+            return askMode('ask');
+        }
         var since = f.at ? Math.min(f.at - 120, Math.floor(sent / 1000) - 60) : Math.floor(sent / 1000) - 43200;
         // the one gone before is no answer to this ask
         waitDown(aid, since, 60000, ['reply'], POLL_MS, live, function (res) {
-            settlePanel(id, res && res.payload ? res : { nodecomp: res && res.nodecomp }, askAlertRead, 'noanswer', true);
+            settlePanel(id, res && res.payload ? res : { nodecomp: res && res.nodecomp }, null, 'noanswer', true);
+            askMode('ask');
         });
     }
 
-    $('send').addEventListener('click', function () { if (spec) press(spec.send, $('send')); });
+    $('send').addEventListener('click', function () { if (spec) sendTap(); });
+    $('stat').addEventListener('click', function () {
+        var s = spec && P.choices(spec).status;
+        if (s) press(s, $('stat'));
+    });
     $('again').addEventListener('click', function () { if (!busy) deliver(); });
     $('pair').addEventListener('click', function () { pairNow(); });
     // back to the chooser: no one-shot pick, so init asks again
@@ -3896,13 +4195,21 @@ var ChatqBoard = (function () {
             pending = null;
             $('again').hidden = true;
         }
+        // Deny asked for its second tap because the box was empty: a note
+        // typed since makes that asking moot, and Send is Deny again, which
+        // sends the note at once. Other askings (Send again) are refresh's.
+        var sd = $('send');
+        if (sd.getAttribute('data-armed') === '1' && sd.getAttribute('data-act') === 'refuse') {
+            clearTimeout(sd._disarm);
+            sd.removeAttribute('data-armed');
+        }
         saveDraft();
         refresh();
     });
     $('text').addEventListener('keydown', function (e) {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && spec && !$('send').disabled) {
             e.preventDefault();
-            press(spec.send, $('send'));
+            sendTap();
         }
     });
     // a second alert's link opened in this same tab changes only the fragment
@@ -3938,7 +4245,7 @@ var ChatqBoard = (function () {
         refreshC();
     });
     $('cName').addEventListener('input', function () { refreshC(); });
-    $('cSend').addEventListener('click', function () { sendC(); });
+    $('cSend').addEventListener('click', function () { sendTapC(); });
     $('cAgain').addEventListener('click', function () { if (cv && cv.pending && !cv.busy) sendC(); });
     if (typeof document.addEventListener === 'function') {
         // a board waiting for the page to be seen again asks once it is

@@ -28,12 +28,12 @@ function Test-ChatInProject {
     # would quietly drag the neighbour in, which is the bug this exists to fix.
     # -eq, not -ceq: the drive letter's case varies between tools.
     # The leaf is the loosest test - D:\a\app and D:\b\app share it - so a
-    # Codex row is held to its whole folder whenever the index has it.
+    # Codex or Gemini CLI row is held to its whole folder whenever the index has it.
     param($Row, $Scope)
     if (-not $Row.Group) { return $false }
     if ($Row.Provider -eq 'claude') { return $Row.Group -eq $Scope.Slug }
     $cwd = Get-ChatField $Row 'Cwd'
-    if ($Row.Provider -eq 'codex' -and $cwd) { return (Get-ChatqFolderKey $cwd) -eq $Scope.Folder }
+    if ($Row.Provider -in 'codex', 'gemini' -and $cwd) { return (Get-ChatqFolderKey $cwd) -eq $Scope.Folder }
     return $Row.Group -eq $Scope.Leaf
 }
 
@@ -100,13 +100,13 @@ function chatfind {
     .SYNOPSIS
     Find local AI chat transcripts by title or message text.
     .DESCRIPTION
-    Searches Claude Code, Copilot Chat and Codex transcripts on this machine and
+    Searches Claude Code, Copilot Chat, Codex and Gemini CLI transcripts on this machine and
     returns one object per match, so results can be piped. Also refreshes the
     index that makes chatrm's tab completion instant.
     .PARAMETER Text
     Text to look for in the chat title and the first/last user messages.
     .PARAMETER Provider
-    Limit the search: claude, copilot, codex. Defaults to all of them.
+    Limit the search: claude, copilot, codex, gemini. Defaults to all of them.
     .PARAMETER Deep
     Match anywhere in the transcript rather than title and previews. Slower.
     .PARAMETER All
@@ -130,7 +130,7 @@ function chatfind {
     Set-StrictMode -Off
 
     $needle = $Text -join ' '
-    if (-not $needle) { Write-Error 'usage: chatfind "text" [-Provider claude,copilot,codex] [-Deep] [-All] [-AllProjects]'; return }
+    if (-not $needle) { Write-Error 'usage: chatfind "text" [-Provider claude,copilot,codex,gemini] [-Deep] [-All] [-AllProjects]'; return }
     # emits objects, not formatted text, so results stay pipeable
     Find-ChatSessions -Needle $needle -Provider $Provider -Deep:$Deep -All:$All -AllProjects:$AllProjects | ForEach-Object {
         $r = $_.Record
@@ -305,7 +305,7 @@ function chatdigest {
     How far back: 12h, 1d (the default), 90m, or a time of day like 09:00 -
     today's, or yesterday's while it is still ahead.
     .PARAMETER Provider
-    Limit it: claude, copilot, codex. Defaults to all of them.
+    Limit it: claude, copilot, codex, gemini. Defaults to all of them.
     .PARAMETER AllProjects
     Every project rather than the one this directory belongs to.
     .EXAMPLE
@@ -342,6 +342,734 @@ function chatdigest {
         if ($c.Queue.Count) { Write-Host "$($pad)queue: $(Format-ChatCell ($c.Queue -join ', ') ($width - $pad.Length - 7) -NoPad)" -ForegroundColor DarkGray }
     }
     if ($d.Total -gt $d.Items.Count) { Write-Host "  + $($d.Total - $d.Items.Count) older - a shorter -Since shows fewer" -ForegroundColor DarkGray }
+    Write-Host ''
+}
+
+function Get-ChatUsageHistory {
+    # What the Claude transcripts say was spent, one row per local day - or per
+    # project folder with -ByProject - in the last -Days days, today included:
+    # Key, Input, Output, CacheWrite, CacheRead, Turns. Every assistant record
+    # carries message.usage. Claude Code writes one message more than once (a
+    # record per content block, a resumed chat's replay), so a message counts
+    # once, the first time its message.id + requestId is met; one with neither
+    # has nothing to match and counts as it stands. A turn is one such message;
+    # the synthetic ones (limit and overload notices) spent nothing and are
+    # left out. Subagent transcripts (<chat>/subagents/*.jsonl, isSidechain)
+    # are real spend and are read, unlike in the chat list, which hides them.
+    # Only files written since the window began are opened, a line at a time,
+    # and a line dated well before it is dropped unparsed. Scoped as chatfind
+    # is (Select-ChatInProject): this directory's project, or all of them when
+    # this is none Claude knows. -Root, -Cwd and -Now are for the tests.
+    param(
+        [int]$Days = 7,
+        [switch]$ByProject,
+        [switch]$AllProjects,
+        [string]$Cwd = $PWD.Path,
+        [string]$Root = (Join-Path $script:ChatClaudeHome 'projects'),
+        [datetime]$Now = (Get-Date)
+    )
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $start = $Now.Date.AddDays(1 - [Math]::Max(1, $Days))
+    # a record's UTC date can trail its local day by up to a day
+    $floor = $start.AddDays(-1).ToString('yyyy-MM-dd', $inv)
+    $dirs = @(Get-ChildItem -LiteralPath $Root -Directory -EA SilentlyContinue)
+    if (-not $AllProjects -and $dirs) {
+        $slug = (Get-ChatProjectScope $Cwd).Slug
+        $mine = @($dirs | Where-Object { $_.Name -eq $slug })
+        if ($mine) { $dirs = $mine }
+    }
+    $seen = [System.Collections.Generic.HashSet[string]]::new()
+    $rows = @{}
+    $leaves = @{}
+    foreach ($dir in $dirs) {
+        $leaf = $null
+        foreach ($file in @(Get-ChildItem -LiteralPath $dir.FullName -Filter *.jsonl -File -Recurse -EA SilentlyContinue |
+                    Where-Object { $_.LastWriteTime -ge $start })) {
+            try {
+                $fs = Open-ChatRead $file.FullName
+                $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8)
+            }
+            catch { continue }   # can vanish mid-scan
+            try {
+                while ($null -ne ($line = $sr.ReadLine())) {
+                    if (-not $leaf -and $ByProject) {
+                        # the slug cannot give the folder's name back; a record's cwd does
+                        $cm = [regex]::Match($line, '"cwd":"((?:[^"\\]|\\.)*)"')
+                        if ($cm.Success) { $leaf = Split-Path ($cm.Groups[1].Value.Replace('\\', '\').TrimEnd('\', '/')) -Leaf }
+                    }
+                    if (-not $line.Contains('"usage"') -or -not $line.Contains('"assistant"')) { continue }
+                    $tm = [regex]::Match($line, '"timestamp":"(\d{4}-\d\d-\d\d)')
+                    if ($tm.Success -and [string]::CompareOrdinal($tm.Groups[1].Value, $floor) -lt 0) { continue }
+                    $o = try { $line | ConvertFrom-Json } catch { $null }
+                    if (-not $o -and $line.Contains('"type":"assistant"')) {
+                        # 5.1's parser throws on a tool input with keys that differ only by case;
+                        # the record still spent tokens, so the figures are read off the text
+                        $rx = { param($p) $m = [regex]::Matches($line, $p); if ($m.Count) { $m[$m.Count - 1].Groups[1].Value } }
+                        $u = [pscustomobject]@{
+                            input_tokens                = & $rx '"input_tokens":(\d+)'
+                            output_tokens               = & $rx '"output_tokens":(\d+)'
+                            cache_creation_input_tokens = & $rx '"cache_creation_input_tokens":(\d+)'
+                            cache_read_input_tokens     = & $rx '"cache_read_input_tokens":(\d+)'
+                        }
+                        $o = [pscustomobject]@{ type = 'assistant'; requestId = & $rx '"requestId":"([^"]*)"'; timestamp = & $rx '"timestamp":"([^"]*)"'
+                            message = [pscustomobject]@{ id = & $rx '"id":"(msg_[^"]*)"'; model = & $rx '"model":"([^"]*)"'; usage = $u } }
+                    }
+                    if (-not $o -or [string]$o.type -ne 'assistant' -or -not $o.message -or -not $o.message.usage) { continue }
+                    if ([string]$o.message.model -eq '<synthetic>') { continue }
+                    $ts = $o.timestamp
+                    # 5.1 leaves an ISO stamp a string, pwsh makes it a date
+                    $at = if ($ts -is [datetime]) { $ts.ToLocalTime() }
+                    else { $d = [datetime]::MinValue; if ([datetime]::TryParse([string]$ts, $inv, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$d)) { $d.ToLocalTime() } else { continue } }
+                    if ($at -lt $start -or $at -ge $Now.Date.AddDays(1)) { continue }
+                    $mid = [string]$o.message.id
+                    $rid = [string]$o.requestId
+                    if ($mid -or $rid) { if (-not $seen.Add("$mid|$rid")) { continue } }
+                    $key = if ($ByProject) { $dir.Name } else { $at.ToString('yyyy-MM-dd', $inv) }
+                    $row = $rows[$key]
+                    if (-not $row) {
+                        $row = [pscustomobject]@{ Key = $key; Input = [int64]0; Output = [int64]0; CacheWrite = [int64]0; CacheRead = [int64]0; Turns = 0 }
+                        $rows[$key] = $row
+                    }
+                    $u = $o.message.usage
+                    $row.Input += [int64]$u.input_tokens
+                    $row.Output += [int64]$u.output_tokens
+                    $row.CacheWrite += [int64]$u.cache_creation_input_tokens
+                    $row.CacheRead += [int64]$u.cache_read_input_tokens
+                    $row.Turns++
+                }
+            }
+            finally { $sr.Dispose(); $fs.Dispose() }
+        }
+        $leaves[$dir.Name] = $leaf
+    }
+    if ($ByProject) {
+        # kept by slug until now; two slugs of one folder name (D:\a\app and
+        # D:\b\app) show as one line
+        $by = @{}
+        foreach ($r in @($rows.Values)) {
+            $k = if ($leaves[$r.Key]) { $leaves[$r.Key] } else { $r.Key }
+            $m = $by[$k]
+            if (-not $m) { $r.Key = $k; $by[$k] = $r; continue }
+            $m.Input += $r.Input; $m.Output += $r.Output; $m.CacheWrite += $r.CacheWrite; $m.CacheRead += $r.CacheRead; $m.Turns += $r.Turns
+        }
+        $rows = $by
+    }
+    $all = @($rows.Values)
+    if ($ByProject) { return @($all | Sort-Object { $_.Input + $_.Output + $_.CacheWrite + $_.CacheRead } -Descending) }
+    return @($all | Sort-Object Key)
+}
+
+function Format-ChatUsageCount {
+    # 950, 12.3k, 123k, 4.1M: a count as it fits a column
+    param([int64]$N)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    if ($N -lt 1000) { return $N.ToString($inv) }
+    if ($N -lt 99950) { return ($N / 1000.0).ToString('0.0', $inv) + 'k' }
+    if ($N -lt 999500) { return ($N / 1000.0).ToString('0', $inv) + 'k' }
+    if ($N -lt 99950000) { return ($N / 1000000.0).ToString('0.0', $inv) + 'M' }
+    return ($N / 1000000.0).ToString('0', $inv) + 'M'
+}
+
+function chatusage {
+    <#
+    .SYNOPSIS
+    Tokens and turns per day or per project, read from the transcripts.
+    .DESCRIPTION
+    Adds up what Claude Code's transcripts record for each reply - input and
+    output tokens, the cache written and the cache read, and the turns (one
+    per reply) - for each of the last days, with a total line. The way
+    ccusage does, but from the transcripts this tool already reads. Subagent
+    work is counted: it is real spend. A reply Claude Code wrote twice counts
+    once. Days are your local days.
+    There is no dollar cost: prices change, and a figure that was right when
+    this was written is wrong a month on. Multiply by the price you pay.
+    Claude only for now: Codex rollouts carry token counts too, but this
+    does not read them yet.
+    .PARAMETER Days
+    How many days back, today included. 7 by default.
+    .PARAMETER ByProject
+    One line per project folder instead of per day - most useful with
+    -AllProjects.
+    .PARAMETER AllProjects
+    Every project rather than the one this directory belongs to.
+    .PARAMETER Provider
+    claude (the default) or codex; codex has no figures yet and says so.
+    .EXAMPLE
+    chatusage
+    .EXAMPLE
+    chatusage -Days 30 -ByProject -AllProjects
+    .LINK
+    chatdigest
+    #>
+    param(
+        [ValidateRange(1, 3650)][int]$Days = 7,
+        [switch]$ByProject,
+        [switch]$AllProjects,
+        [ValidateSet('claude', 'codex')][string[]]$Provider
+    )
+    Set-StrictMode -Off
+
+    Write-Host ''
+    if ($Provider -and $Provider -notcontains 'claude') {
+        Write-Host '  Codex rollouts are not read for token counts yet; only Claude is' -ForegroundColor Yellow
+        Write-Host ''
+        return
+    }
+    $rows = @(Get-ChatUsageHistory -Days $Days -ByProject:$ByProject -AllProjects:$AllProjects)
+    $what = if ($ByProject) { 'project' } else { 'date' }
+    Write-Host "  last $Days day$(if ($Days -ne 1) { 's' })  $($script:ChatqDot)  Claude  $($script:ChatqDot)  tokens, no cost" -ForegroundColor Cyan
+    if (-not $rows) {
+        Write-Host '  nothing recorded in that time' -ForegroundColor DarkGray
+        Write-Host ''
+        return
+    }
+    $w = if ($ByProject) { [Math]::Min(30, [Math]::Max(7, ($rows | ForEach-Object { $_.Key.Length } | Measure-Object -Maximum).Maximum)) } else { 10 }
+    $line = { param($k, $i, $o, $cw, $cr, $t) '  {0}  {1,8}  {2,8}  {3,10}  {4,10}  {5,6}' -f $k, $i, $o, $cw, $cr, $t }
+    Write-Host (& $line $what.PadRight($w) 'input' 'output' 'cache write' 'cache read' 'turns') -ForegroundColor DarkGray
+    $sum = [pscustomobject]@{ Input = [int64]0; Output = [int64]0; CacheWrite = [int64]0; CacheRead = [int64]0; Turns = 0 }
+    foreach ($r in $rows) {
+        Write-Host (& $line (Format-ChatCell $r.Key $w) (Format-ChatUsageCount $r.Input) (Format-ChatUsageCount $r.Output) `
+            (Format-ChatUsageCount $r.CacheWrite) (Format-ChatUsageCount $r.CacheRead) $r.Turns)
+        $sum.Input += $r.Input; $sum.Output += $r.Output; $sum.CacheWrite += $r.CacheWrite; $sum.CacheRead += $r.CacheRead; $sum.Turns += $r.Turns
+    }
+    Write-Host (& $line 'total'.PadRight($w) (Format-ChatUsageCount $sum.Input) (Format-ChatUsageCount $sum.Output) `
+        (Format-ChatUsageCount $sum.CacheWrite) (Format-ChatUsageCount $sum.CacheRead) $sum.Turns) -ForegroundColor Cyan
+    Write-Host ''
+}
+
+function Read-ChatCacheUsage {
+    # What a Claude transcript says about its prompt cache: the time and token
+    # counts of its last reply, when the request that brought that reply was
+    # sent (Sent; the reply's own time when the tail holds no record of it),
+    # and whether any reply in the tail wrote the
+    # 1 h cache - a chat that did keeps that TTL while later replies only
+    # read it, however many tool calls come after. Only the last 512 KB is
+    # read. $null when that holds no
+    # reply. The synthetic ones (limit and overload notices) and a subagent's
+    # are left out: neither touched this chat's cache.
+    param([string]$Path)
+    Set-StrictMode -Off
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    try {
+        $fs = Open-ChatRead $Path
+        try {
+            $n = [int][Math]::Min($fs.Length, 524288)
+            $whole = ($n -ge $fs.Length)
+            $text = Read-ChatTextAt $fs (-$n) $n ([System.IO.SeekOrigin]::End)
+        }
+        finally { $fs.Dispose() }
+    }
+    catch { return $null }   # can vanish mid-scan
+    $lines = @($text -split "`n")
+    # the first line of a tail starts mid-record
+    if (-not $whole) { $lines = if ($lines.Count -gt 1) { @($lines[1..($lines.Count - 1)]) } else { @() } }
+    $last = $null
+    $sent = $null
+    $metSent = $false
+    $wrote1h = $false
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+        $line = $lines[$i]
+        if ($last -and -not $metSent -and $line.Contains('"type":"user"') -and -not $line.Contains('"role":"assistant"') -and
+            -not $line.Contains('"isSidechain":true')) {
+            # the prompt or tool result just before the last reply sent its
+            # request, and the cache was read then, not when the reply was
+            # written - a long answer is minutes later. A retry after an error
+            # sent it later still, so this errs toward cold
+            $metSent = $true
+            $m = [regex]::Match($line, '"timestamp":"([^"]*)"')
+            $d = [datetime]::MinValue
+            if ($m.Success -and [datetime]::TryParse($m.Groups[1].Value, $inv, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$d)) { $sent = $d.ToLocalTime() }
+            if ($wrote1h) { break }
+            continue
+        }
+        if (-not $line.Contains('"usage"') -or -not $line.Contains('"type":"assistant"')) { continue }
+        if ($line.Contains('"isSidechain":true') -or $line.Contains('"model":"<synthetic>"')) { continue }
+        if ($last) {
+            # the rest of the tail only answers whether the 1 h cache was written;
+            # a text match, so a long run of replies is not parsed one by one
+            if ($line -match '"ephemeral_1h_input_tokens":\s*[1-9]') { $wrote1h = $true; if ($metSent) { break } }
+            continue
+        }
+        $o = try { $line | ConvertFrom-Json } catch { $null }
+        $at = $null
+        if ($o -and $o.message -and $o.message.usage) {
+            $u = $o.message.usage
+            $ts = $o.timestamp
+            # 5.1 leaves an ISO stamp a string, pwsh makes it a date
+            if ($ts -is [datetime]) { $at = $ts.ToLocalTime() }
+            else { $d = [datetime]::MinValue; if ([datetime]::TryParse([string]$ts, $inv, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$d)) { $at = $d.ToLocalTime() } }
+            $made = [int64]$u.cache_creation_input_tokens
+            $read = [int64]$u.cache_read_input_tokens
+            $h1 = if ($u.cache_creation) { [int64]$u.cache_creation.ephemeral_1h_input_tokens } else { [int64]0 }
+        }
+        elseif (-not $o) {
+            # 5.1's parser throws on a tool input with keys that differ only by
+            # case; the figures are read off the text, the last of each
+            $rx = { param($p) $m = [regex]::Matches($line, $p); if ($m.Count) { $m[$m.Count - 1].Groups[1].Value } else { '0' } }
+            $ts = & $rx '"timestamp":"([^"]*)"'
+            $d = [datetime]::MinValue
+            if ([datetime]::TryParse($ts, $inv, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$d)) { $at = $d.ToLocalTime() }
+            $made = [int64](& $rx '"cache_creation_input_tokens":(\d+)')
+            $read = [int64](& $rx '"cache_read_input_tokens":(\d+)')
+            $h1 = [int64](& $rx '"ephemeral_1h_input_tokens":(\d+)')
+        }
+        if (-not $at) { continue }
+        if ($h1 -gt 0) { $wrote1h = $true }
+        # the first reply met going backwards is the last one written
+        $last = [pscustomobject]@{ At = $at; Read = $read; Written = $made }
+    }
+    if (-not $last) { return $null }
+    $last | Add-Member -NotePropertyName Sent -NotePropertyValue $(if ($sent) { $sent } else { $last.At })
+    $last | Add-Member -NotePropertyName Wrote1h -NotePropertyValue $wrote1h -PassThru
+}
+
+function Get-ChatCacheState {
+    # Where each recent Claude chat stands with its prompt cache, soonest to
+    # expire first: working now (State busy), then warm, then cold. The cache
+    # runs out its TTL after the request that brought the last reply - 1 h
+    # when that reply or a recent one wrote the 1 h cache, 5 min otherwise -
+    # and every request that reads it starts the clock again, so a chat at
+    # work is never counted down. State
+    # is busy, warm or cold. CachedTokens is what the last reply read plus
+    # wrote, i.e. what a cold resume sends again (a chat cold for over an
+    # hour is not opened: $null). Chats of the last -Hours hours, this
+    # project's unless -AllProjects, scoped as chatfind is. The time is
+    # Get-ChatqNow. -Live: the sessions Get-ChatqLiveSessions gives, for the
+    # tests; left out, the registry's. For chatcache, and a GUI later.
+    param([switch]$AllProjects, [string]$Cwd = $PWD.Path, [int]$Hours = 24, $Live)
+    Set-StrictMode -Off
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $now = Get-ChatqNow
+    $rows = @(Select-ChatInProject @(Sync-ChatIndex -Provider 'claude') -AllProjects:$AllProjects -Cwd $Cwd)
+    if (-not $PSBoundParameters.ContainsKey('Live')) { $Live = try { @(Get-ChatqLiveSessions $script:ChatClaudeHome -RegistryOnly) } catch { @() } }
+    $busy = @{}
+    foreach ($e in @($Live)) { if ($e.SessionId -and [string]$e.Status -eq 'busy') { $busy[[string]$e.SessionId] = $true } }
+    $all = foreach ($r in $rows) {
+        if ($r.Hidden -or -not $r.When) { continue }
+        # When is the last record's time, which is never before the last reply's
+        $wd = [datetime]::MinValue
+        if (-not [datetime]::TryParse([string]$r.When, $inv, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$wd)) { continue }
+        $when = $wd.ToLocalTime()
+        $isBusy = $busy.ContainsKey([string]$r.Id)
+        if (-not $isBusy -and $when -lt $now.AddHours(-$Hours)) { continue }
+        $u = if ($isBusy -or $when -ge $now.AddHours(-1)) { Read-ChatCacheUsage $r.Path } else { $null }
+        $ttl = $null; $exp = $null; $left = [TimeSpan]::Zero; $tokens = $null; $at = $when
+        if ($u) {
+            $at = $u.At
+            $ttl = [TimeSpan]::FromMinutes($(if ($u.Wrote1h) { 60 } else { 5 }))
+            $exp = $u.Sent + $ttl
+            $left = if ($exp -gt $now) { $exp - $now } else { [TimeSpan]::Zero }
+            $tokens = $u.Read + $u.Written
+        }
+        # nothing cached at all is no cache to run out
+        $state = if ($isBusy) { 'busy' } elseif ($u -and $tokens -gt 0 -and $left -gt [TimeSpan]::Zero) { 'warm' } else { 'cold' }
+        [pscustomobject]@{
+            Provider = 'claude'; Id = [string]$r.Id; Title = [string]$r.Title; Group = [string]$r.Group; Path = [string]$r.Path
+            State = $state; LastAt = $at; CacheKind = $(if ($ttl) { if ($ttl.TotalMinutes -ge 60) { '1h' } else { '5m' } } else { $null })
+            Ttl = $ttl; ExpiresAt = $exp; Remaining = $left; CachedTokens = $tokens
+        }
+    }
+    $all = @($all)
+    # Title then Id break a tie, as Sort-Object alone is not stable on 5.1
+    return @(@($all | Where-Object { $_.State -eq 'busy' } | Sort-Object @{ Expression = 'LastAt'; Descending = $true }, 'Title', 'Id') +
+        @($all | Where-Object { $_.State -eq 'warm' } | Sort-Object Remaining, Title, Id) +
+        @($all | Where-Object { $_.State -eq 'cold' } | Sort-Object @{ Expression = 'LastAt'; Descending = $true }, 'Title', 'Id'))
+}
+
+function chatcache {
+    <#
+    .SYNOPSIS
+    Which chats' prompt cache is still warm, and for how long.
+    .DESCRIPTION
+    Claude keeps a chat's prompt cached for 5 minutes from the request that
+    brought its last reply, or 1 hour when that chat writes the longer
+    cache; each request that reads it starts the time again. Resume a chat while it is warm and the prompt
+    comes back cheap; once it is cold the whole prompt is paid for again.
+    Lists the chats of the last 24 hours whose cache is warm, soonest to
+    expire first: the time left, which cache it is, and how many tokens sit
+    in it - what a cold resume would send again - then how many are cold.
+    A chat at work right now is shown as that, with no countdown: it keeps
+    its cache warm itself. Read only. Claude only; Codex is not covered.
+    .PARAMETER AllProjects
+    Every project rather than the one this directory belongs to.
+    .PARAMETER Provider
+    claude (the default) or codex; codex is not covered and says so.
+    .EXAMPLE
+    chatcache
+    .EXAMPLE
+    chatcache -AllProjects
+    .LINK
+    chatusage
+    #>
+    param(
+        [switch]$AllProjects,
+        [ValidateSet('claude', 'codex')][string[]]$Provider
+    )
+    Set-StrictMode -Off
+
+    Write-Host ''
+    if ($Provider -and $Provider -notcontains 'claude') {
+        Write-Host '  Codex is not covered by the prompt cache check; only Claude is' -ForegroundColor Yellow
+        Write-Host ''
+        return
+    }
+    $chats = @(Get-ChatCacheState -AllProjects:$AllProjects)
+    $live = @($chats | Where-Object { $_.State -ne 'cold' })
+    $cold = @($chats | Where-Object { $_.State -eq 'cold' })
+    Write-Host "  prompt cache  $($script:ChatqDot)  Claude only, Codex is not covered  $($script:ChatqDot)  last 24 hours" -ForegroundColor Cyan
+    if (-not $chats) {
+        Write-Host '  no Claude chats in that time' -ForegroundColor DarkGray
+        Write-Host ''
+        return
+    }
+    $width = try { [Math]::Max(40, $Host.UI.RawUI.WindowSize.Width - 1) } catch { 100 }
+    $leaf = if ($AllProjects) { 16 } else { 0 }
+    if ($live) {
+        # 2 + status 26 + 2 + tokens 7 + 2 + leaf + title
+        $titleWidth = $width - 39 - $(if ($leaf) { $leaf + 2 } else { 0 })
+        Write-Host ('  {0,-26}  {1,7}  {2}' -f 'status', 'cached', 'chat') -ForegroundColor DarkGray
+        foreach ($c in $live) {
+            $secs = [int][Math]::Floor($c.Remaining.TotalSeconds)
+            $left = if ($secs -lt 60) { "$($secs)s" } else { "$([int][Math]::Floor($secs / 60))m" }
+            $kind = if ($c.CacheKind) { " ($($c.CacheKind) cache)" } else { '' }
+            $status = if ($c.State -eq 'busy') { "at work now$kind" } else { "warm $left left$kind" }
+            $tone = if ($c.State -eq 'busy') { 'Green' } elseif ($secs -lt 120) { 'Yellow' } else { 'Gray' }
+            $tok = if ($null -ne $c.CachedTokens) { Format-ChatUsageCount $c.CachedTokens } else { '?' }
+            $where = if ($leaf) { (Format-ChatCell (Get-ChatDigestLeaf $c) $leaf) + '  ' } else { '' }
+            Write-Host ('  {0,-26}  {1,7}  ' -f $status, $tok) -NoNewline -ForegroundColor $tone
+            Write-Host "$where$(Format-ChatCell $c.Title $titleWidth -NoPad)"
+        }
+    }
+    else {
+        Write-Host '  no chat has a warm cache' -ForegroundColor DarkGray
+    }
+    if ($cold) { Write-Host "  $($cold.Count) cold - a resume sends the whole prompt again" -ForegroundColor DarkGray }
+    Write-Host ''
+}
+
+function Get-ChatTurnRoot {
+    # The folder a Claude chat belongs to: the cwd in its first 64 KB whose
+    # slug is the folder the transcript is filed in (d:\ and D:\ both turn up,
+    # and a Bash cd moves the cwd), else the first one; '' when it names none.
+    # Past the first 64 KB only when a big first record hid it there
+    param([string]$Path)
+    try {
+        $fs = Open-ChatRead $Path
+        try {
+            $n = [int][Math]::Min($fs.Length, 65536)
+            $head = Read-ChatTextAt $fs 0 $n
+            $all = @(Get-ChatCwds $head)
+            $slug = Split-Path (Split-Path $Path -Parent) -Leaf
+            $pick = @($all | Where-Object { (Get-ChatSlug $_) -eq $slug })
+            if (-not $pick -and $fs.Length -gt $n) {
+                # a big first record (a pasted prompt) can push the cwd past
+                # the head: go on line by line, up to 2000 of them
+                $null = $fs.Seek(0, [System.IO.SeekOrigin]::Begin)
+                $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8)
+                $seenLines = 0
+                while (-not $pick -and $seenLines -lt 2000 -and $null -ne ($line = $sr.ReadLine())) {
+                    $seenLines++
+                    if (-not $line.Contains('"cwd"')) { continue }
+                    $found = @(Get-ChatCwds $line)
+                    if (-not $all) { $all = $found }
+                    $pick = @($found | Where-Object { (Get-ChatSlug $_) -eq $slug })
+                }
+            }
+        }
+        finally { $fs.Dispose() }
+        if (-not $pick) { $pick = $all }
+        return [string]($pick | Select-Object -First 1)
+    }
+    catch { return '' }
+}
+
+function Read-ChatTurnFile {
+    # What one Claude transcript says of the files its tools changed: every
+    # Edit, MultiEdit, Write and NotebookEdit call (File, N edits, At), which
+    # calls the tool then said failed or created a file, and - with -Main, the
+    # chat's own file; a subagent's first "prompt" is its task, not a turn -
+    # the prompts typed (At, Text, the whole of it). A call counts once, by
+    # its tool_use id: -Seen is the set of ids met so far, shared across the
+    # chat's files, since Claude Code writes a replayed message twice. Lines
+    # are tested as text and only the few that matter are parsed.
+    param([string]$Path, [switch]$Main, $Seen)
+    $prompts = [System.Collections.Generic.List[object]]::new()
+    $edits = [System.Collections.Generic.List[object]]::new()
+    $created = [System.Collections.Generic.HashSet[string]]::new()
+    $failed = [System.Collections.Generic.HashSet[string]]::new()
+    $out = [pscustomobject]@{ Prompts = $prompts; Edits = $edits; Created = $created; Failed = $failed }
+    $names = 'Edit', 'MultiEdit', 'Write', 'NotebookEdit'
+    $rxName = '"name":"(?:Edit|MultiEdit|Write|NotebookEdit)"'
+    # the same read off the text, for a record 5.1's parser throws on (a tool
+    # input with keys that differ only by case)
+    $rxLite = '"type":"tool_use","id":"([^"]+)","name":"(Edit|MultiEdit|Write|NotebookEdit)","input":\{.*?"(?:file_path|notebook_path)":"((?:[^"\\]|\\.)*)"'
+    try {
+        $fs = Open-ChatRead $Path
+        $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8)
+    }
+    catch { return $out }   # can vanish mid-scan
+    try {
+        while ($null -ne ($line = $sr.ReadLine())) {
+            if ($line.Contains('"tool_result"')) {
+                $bad = $line.Contains('"is_error":true')
+                if (-not $bad -and -not $line.Contains('File created successfully')) { continue }
+                $o = try { $line | ConvertFrom-Json } catch { $null }
+                if ($o -and $o.message -and $o.message.content -isnot [string]) {
+                    foreach ($b in @($o.message.content)) {
+                        if ([string]$b.type -ne 'tool_result' -or -not $b.tool_use_id) { continue }
+                        if ($b.is_error -eq $true) { [void]$failed.Add([string]$b.tool_use_id); continue }
+                        $t = if ($b.content -is [string]) { $b.content } else { (@($b.content) | ForEach-Object { $_.text }) -join '' }
+                        if (([string]$t).StartsWith('File created successfully')) { [void]$created.Add([string]$b.tool_use_id) }
+                    }
+                }
+                else {
+                    foreach ($m in [regex]::Matches($line, '"tool_use_id":"([^"]+)"')) {
+                        if ($bad) { [void]$failed.Add($m.Groups[1].Value) } else { [void]$created.Add($m.Groups[1].Value) }
+                    }
+                }
+                continue
+            }
+            if ($line.Contains('"type":"tool_use"') -and $line.Contains('"type":"assistant"') -and [regex]::IsMatch($line, $rxName) -and
+                -not $line.StartsWith('{"type":"api-request-shape"')) {
+                $o = try { $line | ConvertFrom-Json } catch { $null }
+                if ($o) {
+                    if ([string]$o.type -ne 'assistant' -or -not $o.message -or $o.message.content -is [string]) { continue }
+                    $at = ConvertTo-ChatqDate $o.timestamp
+                    if (-not $at) { continue }
+                    foreach ($b in @($o.message.content)) {
+                        if ([string]$b.type -ne 'tool_use' -or [string]$b.name -notin $names) { continue }
+                        $file = if ($b.input.file_path) { [string]$b.input.file_path } else { [string]$b.input.notebook_path }
+                        if (-not $file -or -not $b.id -or -not $Seen.Add([string]$b.id)) { continue }
+                        $n = 1
+                        if ([string]$b.name -eq 'MultiEdit') { $n = [Math]::Max(1, @($b.input.edits).Count) }
+                        $edits.Add([pscustomobject]@{ Id = [string]$b.id; At = $at; File = $file; N = $n; Tool = [string]$b.name })
+                    }
+                }
+                else {
+                    $tm = [regex]::Matches($line, '"timestamp":"([^"]*)"')
+                    $at = if ($tm.Count) { ConvertTo-ChatqDate $tm[$tm.Count - 1].Groups[1].Value }
+                    if (-not $at) { continue }
+                    $ms = @([regex]::Matches($line, $rxLite))
+                    for ($j = 0; $j -lt $ms.Count; $j++) {
+                        $m = $ms[$j]
+                        if (-not $Seen.Add($m.Groups[1].Value)) { continue }
+                        $n = 1
+                        if ($m.Groups[2].Value -eq 'MultiEdit') {
+                            # each of its edits has an old_string, up to the next call
+                            $stop = if ($j + 1 -lt $ms.Count) { $ms[$j + 1].Index } else { $line.Length }
+                            $n = [Math]::Max(1, [regex]::Matches($line.Substring($m.Index, $stop - $m.Index), '"old_string"\s*:').Count)
+                        }
+                        $edits.Add([pscustomobject]@{ Id = $m.Groups[1].Value; At = $at; File = (Convert-ChatJsonEscaped $m.Groups[3].Value); N = $n; Tool = $m.Groups[2].Value })
+                    }
+                }
+                continue
+            }
+            if ($Main -and $line.Contains('"type":"user"')) {
+                if ($line.Contains('"isMeta":true') -or $line.Contains('"isCompactSummary":true') -or $line.Contains('"isSidechain":true')) { continue }
+                $o = try { $line | ConvertFrom-Json } catch { $null }
+                if ($o) {
+                    if ([string]$o.type -ne 'user' -or -not $o.message) { continue }
+                    $c = $o.message.content
+                    $parts = if ($c -is [string]) { @($c) } else { @(@($c) | Where-Object { [string]$_.type -eq 'text' } | ForEach-Object { [string]$_.text }) }
+                    $at = ConvertTo-ChatqDate $o.timestamp
+                }
+                else {
+                    # a record the parser throws on (5.1 stops at 2 MB: a big
+                    # paste): the start of each text in it, read off the line
+                    $parts = @([regex]::Matches($line, '"(?:content|text)":"((?:[^"\\]|\\.){1,2000})') | ForEach-Object { Convert-ChatJsonEscaped $_.Groups[1].Value })
+                    $tm = [regex]::Matches($line, '"timestamp":"([^"]*)"')
+                    $at = if ($tm.Count) { ConvertTo-ChatqDate $tm[$tm.Count - 1].Groups[1].Value }
+                }
+                # a block of its own that is machinery (a reminder, a command's
+                # echo) is left out, the prompt beside it is not
+                $text = (@($parts | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not (Test-ChatNoise $_) }) -join "`n")
+                if ($text -and $at) { $prompts.Add([pscustomobject]@{ At = $at; Text = $text }) }
+            }
+        }
+    }
+    finally { $sr.Dispose(); $fs.Dispose() }
+    return $out
+}
+
+function Get-ChatTurnChanges {
+    <#
+    The files each user turn of a Claude chat changed, oldest first: one
+    object per turn that changed any - Turn (its number among all the chat's
+    turns), At, Prompt (the first line of what was typed), Edits (the calls
+    in all) and Files, each with Path (relative to the project folder, with
+    forward slashes; the whole path where it lies outside), FullPath, Edits
+    (calls on it), Created (a Write made it) and ByAgent (how many of those
+    calls a subagent made). A change is an Edit, MultiEdit (each of its edits
+    counts), Write or NotebookEdit the tool did not refuse. Subagent
+    transcripts (<chat>/subagents, workflows too) are read: a subagent's call
+    lands in the turn that was current at its own time stamp, which for a
+    background agent that outlives its turn is a later one. -Turns keeps the
+    last N of them; -Since counts only the calls made from then on, so a turn
+    prompted before it that went on past it is listed with just those calls;
+    0 and none keep all. -Root is
+    the project folder, read from the transcript when left out; -NoAgents
+    leaves the subagents out. Claude transcripts only: Codex rollouts name
+    their files in apply_patch calls, which nothing here reads yet.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [string]$Root,
+        [int]$Turns = 0,
+        [datetime]$Since = [datetime]::MinValue,
+        [switch]$NoAgents
+    )
+    Set-StrictMode -Off
+    if (-not $PSBoundParameters.ContainsKey('Root')) { $Root = Get-ChatTurnRoot $Path }
+    $rootN = if ($Root) { $Root.Replace('/', '\').TrimEnd('\') } else { '' }
+    $seen = [System.Collections.Generic.HashSet[string]]::new()
+    $main = Read-ChatTurnFile $Path -Main -Seen $seen
+    $edits = [System.Collections.Generic.List[object]]::new()
+    foreach ($e in $main.Edits) { $edits.Add([pscustomobject]@{ Id = $e.Id; At = $e.At; File = $e.File; N = $e.N; Agent = $false; Seq = $edits.Count }) }
+    $created = [System.Collections.Generic.HashSet[string]]::new($main.Created)
+    $failed = [System.Collections.Generic.HashSet[string]]::new($main.Failed)
+    if (-not $NoAgents) {
+        $dir = Join-Path (Split-Path $Path -Parent) ([System.IO.Path]::GetFileNameWithoutExtension($Path))
+        foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter 'agent-*.jsonl' -File -Recurse -EA SilentlyContinue)) {
+            $r = Read-ChatTurnFile $f.FullName -Seen $seen
+            foreach ($e in $r.Edits) { $edits.Add([pscustomobject]@{ Id = $e.Id; At = $e.At; File = $e.File; N = $e.N; Agent = $true; Seq = $edits.Count }) }
+            $created.UnionWith($r.Created)
+            $failed.UnionWith($r.Failed)
+        }
+    }
+
+    $turnList = @($main.Prompts | Sort-Object At)
+    $built = [System.Collections.Generic.List[object]]::new()
+    $byFile = @{}
+    for ($i = 0; $i -lt $turnList.Count; $i++) {
+        $first = @($turnList[$i].Text -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ })[0]
+        $t = [pscustomobject]@{ Turn = $i + 1; At = $turnList[$i].At; Prompt = ([string]$first -replace '\s+', ' '); Edits = 0; Files = [System.Collections.Generic.List[object]]::new() }
+        $built.Add($t)
+        $byFile[$i] = @{}
+    }
+    foreach ($e in @($edits | Sort-Object At, Seq)) {
+        if ($failed.Contains($e.Id) -or $e.At -lt $Since) { continue }
+        $k = $built.Count - 1
+        while ($k -ge 0 -and $built[$k].At -gt $e.At) { $k-- }
+        if ($k -lt 0) { continue }
+        $full = $e.File.Replace('/', '\')
+        $rel = if ($rootN -and $full.StartsWith($rootN + '\', [StringComparison]::OrdinalIgnoreCase)) { $full.Substring($rootN.Length + 1).Replace('\', '/') } else { $full.Replace('\', '/') }
+        $key = $full.ToLowerInvariant()
+        $fo = $byFile[$k][$key]
+        if (-not $fo) {
+            $fo = [pscustomobject]@{ Path = $rel; FullPath = $full; Edits = 0; Created = $false; ByAgent = 0 }
+            $byFile[$k][$key] = $fo
+            $built[$k].Files.Add($fo)
+        }
+        $fo.Edits += $e.N
+        if ($created.Contains($e.Id)) { $fo.Created = $true }
+        if ($e.Agent) { $fo.ByAgent += $e.N }
+        $built[$k].Edits += $e.N
+    }
+    $kept = @($built | Where-Object { $_.Files.Count })
+    if ($Turns -gt 0 -and $kept.Count -gt $Turns) { $kept = @($kept | Select-Object -Last $Turns) }
+    foreach ($t in $kept) { $t.Files = @($t.Files) }
+    return $kept
+}
+
+function chatchanges {
+    <#
+    .SYNOPSIS
+    The files each turn of a chat changed.
+    .DESCRIPTION
+    For a chat, lists its last turns that changed files, newest last: the
+    time and the first line of the prompt, then each file the turn edited,
+    with how many edits it took and whether a Write created it. Paths are
+    relative to the chat's project folder. Read-only; it reads the
+    transcript's Edit, MultiEdit, Write and NotebookEdit calls, so a file
+    changed by a command (a Bash sed, a formatter, git) is not on it.
+
+    The chat is picked as chatq picks one: an id, a title or part of one;
+    with none given, the newest Claude chat of this project. Tab fills in
+    the title.
+
+    Subagents' edits are counted, in the turn that was current when the
+    subagent made them - a background agent that outlives its turn lands in
+    a later one. Claude chats only: Codex chats are not read yet, and the
+    command says so.
+    .PARAMETER Target
+    A chat id (a prefix is fine) or title. Left out: this project's newest
+    Claude chat.
+    .PARAMETER Turns
+    How many turns, counting the ones that changed files: 5 by default. The
+    turns that only talked are not listed.
+    .PARAMETER Since
+    Only edits made from then on: 12h, 1d, 90m, or a time of day like 09:00.
+    A turn prompted earlier that was still editing then is listed, with just
+    those edits. With it and no -Turns, every turn since then is listed.
+    .PARAMETER AllProjects
+    Look for the title in every project, not only this one's first.
+    .EXAMPLE
+    chatchanges
+    .EXAMPLE
+    chatchanges "Parser rewrite" -Turns 10
+    .EXAMPLE
+    chatchanges -Since 09:00
+    .LINK
+    chatdigest
+    #>
+    param(
+        [Parameter(Position = 0, ValueFromRemainingArguments)][string[]]$Target,
+        [ValidateRange(1, 1000)][int]$Turns = 5,
+        [string]$Since,
+        [switch]$AllProjects
+    )
+    Set-StrictMode -Off
+
+    $from = [datetime]::MinValue
+    if ($Since) {
+        $from = ConvertTo-ChatDigestSince $Since
+        if (-not $from) { Write-Host "  -Since '$Since': use 1d, 12h, 90m or a time like 09:00" -ForegroundColor Yellow; return }
+    }
+    $typed = (@($Target) -join ' ').Trim()
+    if ($typed) {
+        $res = Resolve-ChatqTarget -Target $typed -AllProjects:$AllProjects
+        if ($res.Error) { Write-Host "  $($res.Error)" -ForegroundColor Yellow; return }
+        $row = $res.Row
+    }
+    else {
+        # a Claude chat only: it is the one this can read
+        $scope = Get-ChatProjectScope
+        $row = @(Sync-ChatIndex -Provider claude | Where-Object { -not $_.Hidden -and $_.Title -ne '(empty)' -and (Test-ChatInProject $_ $scope) } |
+                Sort-Object { ConvertTo-ChatqDate $_.When } -Descending) | Select-Object -First 1
+        if (-not $row) { Write-Host '  no Claude chat in this project - name one: chatchanges "title"' -ForegroundColor Yellow; return }
+    }
+    if ($row.Provider -ne 'claude') {
+        Write-Host "  '$($row.Title)' is a $($row.Provider) chat - Codex chats not yet; chatchanges reads Claude transcripts only" -ForegroundColor Yellow
+        return
+    }
+    # -Since alone asks for everything since then; -Turns, or neither, a count
+    $cap = if ($Since -and -not $PSBoundParameters.ContainsKey('Turns')) { 0 } else { $Turns }
+    $all = @(Get-ChatTurnChanges -Path $row.Path -Since $from)
+    $shown = @(if ($cap -gt 0 -and $all.Count -gt $cap) { $all | Select-Object -Last $cap } else { $all })
+    $width = try { [Math]::Max(40, $Host.UI.RawUI.WindowSize.Width - 1) } catch { 100 }
+    Write-Host ''
+    Write-Host "  $(Format-ChatCell $row.Title ($width - 30) -NoPad)  $($script:ChatqDot)  $($shown.Count) turn$(if ($shown.Count -ne 1) { 's' }) with file changes" -ForegroundColor Cyan
+    if (-not $shown.Count) {
+        Write-Host '  no file changes recorded in that time' -ForegroundColor DarkGray
+        Write-Host ''
+        return
+    }
+    foreach ($t in $shown) {
+        Write-Host ('  {0}  {1}' -f $t.At.ToString('MM-dd HH:mm'), (Format-ChatCell $t.Prompt ($width - 15) -NoPad))
+        $pw = [Math]::Min(($t.Files | ForEach-Object { $_.Path.Length } | Measure-Object -Maximum).Maximum, [Math]::Max(20, $width - 40))
+        foreach ($f in $t.Files) {
+            $what = @()
+            if ($f.Created) { $what += 'created' }
+            $more = if ($f.Created) { $f.Edits - 1 } else { $f.Edits }
+            if ($more -gt 0) { $what += "$more edit$(if ($more -ne 1) { 's' })" }
+            $line = $what -join ', '
+            if ($f.ByAgent) { $line += " ($($f.ByAgent) by subagent)" }
+            Write-Host "      $(Format-ChatCell $f.Path $pw)  $line" -ForegroundColor DarkGray
+        }
+    }
+    if ($all.Count -gt $shown.Count) {
+        Write-Host "  + $($all.Count - $shown.Count) earlier turn$(if ($all.Count - $shown.Count -ne 1) { 's' }) changed files - a larger -Turns shows them" -ForegroundColor DarkGray
+    }
     Write-Host ''
 }
 
@@ -602,6 +1330,11 @@ function Save-ChatArchive {
     if ($Hit.Provider -eq 'copilot') {
         Write-Host "  KEPT     $title" -ForegroundColor Yellow
         Write-Host '           VS Code archives Copilot chats itself - from the chat list there' -ForegroundColor DarkGray
+        return $false
+    }
+    if ($Hit.Provider -eq 'gemini') {
+        Write-Host "  KEPT     $title" -ForegroundColor Yellow
+        Write-Host '           Gemini CLI chats are not archived yet - chatrm deletes one' -ForegroundColor DarkGray
         return $false
     }
     if ($Hit.Provider -eq 'codex') { return (Save-ChatCodexArchive $Hit) }
@@ -973,7 +1706,12 @@ function Get-ChatProjectFiles {
     param([switch]$AllProjects, [string]$Cwd = $PWD.Path)
     $rows = Select-ChatInProject @(Get-ChatIndex) -AllProjects:$AllProjects -Cwd $Cwd
     if (-not $rows) { return @() }
-    $dirs = @($rows | ForEach-Object { Split-Path $_.Path -Parent } | Sort-Object -Unique)
+    $dirs = @($rows | ForEach-Object { Split-Path $_.Path -Parent })
+    # and the folder Claude Code writes this one's chats to now: a renamed
+    # project's transcripts are moved there, while the index names the old
+    # folder, gone, until Sync-ChatIndex runs again
+    if (-not $AllProjects) { $dirs += Join-Path (Join-Path $script:ChatClaudeHome 'projects') (Get-ChatSlug $Cwd) }
+    $dirs = @($dirs | Sort-Object -Unique)
     $out = [System.Collections.Generic.List[object]]::new()
     foreach ($d in $dirs) {
         if (-not (Test-Path -LiteralPath $d)) { continue }
@@ -1970,10 +2708,38 @@ function Test-ChatIdle {
     $byId = @{}
     foreach ($f in $files) { if ($f.Extension -eq '.jsonl') { $byId[$f.BaseName] = $f } }
     $sessions = if ($PSBoundParameters.ContainsKey('Live')) { @($Live) } else { @(Get-ChatqLiveSessions $ConfigDir) }
+    # A chat open here whose transcript is not among the files - the index
+    # still names a renamed project's old folder, say - is told ours by its
+    # cwd: the entry's, else the registry's (claude agents gives none). Ours
+    # and at work is active whatever its file; idle, its file is looked for
+    # where Claude Code put it, and none anywhere has started nothing. One
+    # at work whose cwd cannot be had leaves the answer at "cannot tell":
+    # never idle on a guess.
+    $claudeDir = Get-ChatqHomeDir 'claude' $ConfigDir
+    $slug = Get-ChatSlug $Cwd
+    $cwdOf = $null
+    $unsure = $false
     foreach ($s in $sessions) {
         if (-not $s) { continue }
         $f = $byId[[string]$s.SessionId]
-        if (-not $f) { continue }
+        if (-not $f) {
+            $sc = [string](Get-ChatField $s 'Cwd')
+            if (-not $sc -and -not $AllProjects) {
+                if ($null -eq $cwdOf) {
+                    $cwdOf = @{}
+                    foreach ($e in @(Read-ChatqSessionRegistry (Join-Path $claudeDir 'sessions'))) { $cwdOf[[string]$e.SessionId] = $e.Cwd }
+                }
+                $sc = [string]$cwdOf[[string]$s.SessionId]
+            }
+            if (-not $AllProjects) {
+                if (-not $sc) { if ($s.Status -in 'busy', 'waiting') { $unsure = $true }; continue }
+                if ((Get-ChatSlug $sc) -ne $slug) { continue }
+            }
+            if ($s.Status -in 'busy', 'waiting') { return $false }
+            $p = Find-ChatOverlayTranscript $claudeDir $sc ([string]$s.SessionId)
+            $f = if ($p) { Get-Item -LiteralPath $p -EA SilentlyContinue }
+            if (-not $f) { continue }
+        }
         if ($s.Status -in 'busy', 'waiting') { return $false }
         $since = Get-ChatqEntryStart $s
         # untouched since this process started: it has started nothing
@@ -1997,6 +2763,7 @@ function Test-ChatIdle {
         if ($f.LastWriteTime -lt $since) { continue }
         if ((Test-ChatTranscriptBusy $f.FullName) -eq $true) { return $false }
     }
+    if ($unsure) { return $null }
     return $true
 }
 
@@ -2010,7 +2777,7 @@ function Wait-ChatIdle {
     if ($null -eq $state) {
         # waiting forever on a question that cannot be answered is worse than
         # saying so, and claiming "safe" here would be a guess wearing a fact
-        Write-Host '  no index - cannot tell whether a chat is active' -ForegroundColor DarkGray
+        Write-Host '  cannot tell whether a chat is active - no index, or one at work whose folder is unknown' -ForegroundColor DarkGray
         return
     }
     if ($state) {
@@ -2018,8 +2785,13 @@ function Wait-ChatIdle {
         return
     }
     Write-Host "  waiting for project chat to go quiet for ${Seconds}s - Ctrl+C to stop" -ForegroundColor DarkGray
-    while ((Test-ChatIdle -Seconds $Seconds -AllProjects:$AllProjects) -eq $false) {
+    while (($state = Test-ChatIdle -Seconds $Seconds -AllProjects:$AllProjects) -eq $false) {
         Start-Sleep -Seconds 5
+    }
+    # $null part way through is "cannot tell" too, never "safe"
+    if ($null -eq $state) {
+        Write-Host '  cannot tell whether a chat is active - check it before reloading' -ForegroundColor DarkGray
+        return
     }
     Write-Host $safe -ForegroundColor Green
 }
@@ -2246,12 +3018,17 @@ function Write-ChatWatchRequest {
     Save-ChatRequest $script:ChatOpenPath $req
 }
 
+# Deferred: DEFERRED.md "The legacy run-state slot"
 function Write-ChatRunState {
     <#
-    data/run-state: the queued run going on now, for the extension in
-    extension/ - the window whose tab shows the chat hands it over to the
-    run's live view, and the status bar says a run is going. One slot, each
-    write replacing the last: the watcher runs one job at a time. Phases:
+    The queued run going on now, for the extension in extension/ - the
+    window whose tab shows the chat hands it over to the run's live view, and
+    the status bar says a run is going. Each write replaces the job's own
+    file, data/run-states/<jobId>.json, and then the slot data/run-state,
+    which older windows read and which holds the last write whichever job it
+    is (-NoSlot leaves it: a repair of a job the slot does not name). Each
+    write also removes the job files whose phase is ended and whose at is
+    over a day old. Phases:
       handover  a window's tab still shows the chat: the windows in hostPids
                 are asked to close it, and each answers in
                 run-ack/<its pid>.json with this write's id (handoverId)
@@ -2270,7 +3047,7 @@ function Write-ChatRunState {
     watcher killed mid-run, which never writes ended: the next one does
     (Repair-ChatqInterrupted). UTF-8, swapped in whole. Returns the id.
     #>
-    param($Job, [ValidateSet('handover', 'running', 'ended')][string]$Phase, [hashtable]$Run = @{})
+    param($Job, [ValidateSet('handover', 'running', 'ended')][string]$Phase, [hashtable]$Run = @{}, [switch]$NoSlot)
     $sendsContinue = $Job.kind -eq 'continue' -or [string](Get-ChatField $Job 'retryAs') -eq 'continue'
     $o = [ordered]@{
         id         = [guid]::NewGuid().ToString()
@@ -2301,16 +3078,73 @@ function Write-ChatRunState {
         at         = (Get-Date).ToString('o')
     }
     if ($Phase -eq 'handover') { $o.handoverId = $o.id }
-    try { Save-ChatqText $script:ChatRunStatePath ($o | ConvertTo-Json -Compress) } catch {}
+    $text = $o | ConvertTo-Json -Compress
+    try { Save-ChatqText (Join-Path $script:ChatRunStatesDir "$($o.jobId).json") $text } catch {}
+    if (-not $NoSlot) { try { Save-ChatqText $script:ChatRunStatePath $text } catch {} }
+    try { Remove-ChatRunStatesOld } catch {}
     if ($script:ChatRunStateSeam) { $null = & $script:ChatRunStateSeam ([pscustomobject]$o) }   # tests
     return $o.id
 }
 
+function Remove-ChatRunStatesOld {
+    # run-states/ after a write: the files whose phase is ended and whose at
+    # is over a day old go; one that does not read, or has no at, stays
+    $now = Get-Date
+    foreach ($f in @(Get-ChildItem -LiteralPath $script:ChatRunStatesDir -Filter '*.json' -File -EA SilentlyContinue)) {
+        $rs = Read-ChatRunState -Path $f.FullName
+        if ($rs -isnot [System.Management.Automation.PSCustomObject] -or [string](Get-ChatField $rs 'phase') -ne 'ended') { continue }
+        $at = ConvertTo-ChatqDate (Get-ChatField $rs 'at')
+        if ($at -and ($now - $at).TotalHours -gt $script:ChatRunStateKeepHours) { Remove-Item -LiteralPath $f.FullName -Force -EA SilentlyContinue }
+    }
+}
+
+# Deferred: DEFERRED.md "The legacy run-state slot"
 function Read-ChatRunState {
-    # data/run-state as the watcher last wrote it, or $null
-    param([string]$Path = $script:ChatRunStatePath)
-    if (-not (Test-Path -LiteralPath $Path)) { return $null }
-    try { return ([System.IO.File]::ReadAllText($Path).TrimStart([char]0xFEFF) | ConvertFrom-Json) } catch { return $null }
+    # A run-state the watcher wrote, or $null.
+    #   -Path   that one file as it is (the slot data/run-state by default)
+    #   -JobId  the job's file, run-states/<jobId>.json, else the slot if it
+    #           names that job
+    #   neither every job's: the files by name, then the slot, one for each
+    #           jobId - the slot's replaces its job's file only where its at
+    #           is later, so a run's end the slot has since lost to another
+    #           job's write is still there. Wrap the call in @(): none, one
+    #           or many come back as what the pipeline makes of them.
+    param([string]$Path = $script:ChatRunStatePath, [string]$JobId)
+    $one = {
+        param([string]$From)
+        if (-not (Test-Path -LiteralPath $From)) { return $null }
+        try { return ([System.IO.File]::ReadAllText($From).TrimStart([char]0xFEFF) | ConvertFrom-Json) } catch { return $null }
+    }
+    if ($PSBoundParameters.ContainsKey('Path')) { return (& $one $Path) }
+    # a list or a text is no run-state: left out, as Get-ChatField does
+    $obj = { param($v) if ($v -is [System.Management.Automation.PSCustomObject]) { $v } else { $null } }
+    if ($JobId) {
+        $rs = & $obj (& $one (Join-Path $script:ChatRunStatesDir "$JobId.json"))
+        if ($rs) { return $rs }
+        $rs = & $obj (& $one $script:ChatRunStatePath)
+        if ($rs -and [string](Get-ChatField $rs 'jobId') -eq $JobId) { return $rs }
+        return $null
+    }
+    $names = @(Get-ChildItem -LiteralPath $script:ChatRunStatesDir -Filter '*.json' -File -EA SilentlyContinue | ForEach-Object { $_.Name })
+    [Array]::Sort($names, [System.StringComparer]::OrdinalIgnoreCase)
+    $all = New-Object System.Collections.Generic.List[object]
+    foreach ($n in $names) {
+        $rs = & $obj (& $one (Join-Path $script:ChatRunStatesDir $n))
+        if ($rs) { $all.Add($rs) }
+    }
+    $slot = & $obj (& $one $script:ChatRunStatePath)
+    if ($slot) {
+        $key = [string](Get-ChatField $slot 'jobId')
+        $at = ConvertTo-ChatqDate (Get-ChatField $slot 'at')
+        $i = -1
+        for ($k = 0; $k -lt $all.Count; $k++) { if ([string](Get-ChatField $all[$k] 'jobId') -eq $key) { $i = $k; break } }
+        if ($i -lt 0) { $all.Add($slot) }
+        else {
+            $was = ConvertTo-ChatqDate (Get-ChatField $all[$i] 'at')
+            if ($at -and (-not $was -or $at -gt $was)) { $all[$i] = $slot }
+        }
+    }
+    return $all.ToArray()
 }
 
 function Read-ChatCloseAck {
@@ -2432,13 +3266,14 @@ function Get-ChatShowHold {
     # A run going into the chat meanwhile would have the window load it part
     # way through, with a new process remembering only that much; so the next
     # run into it waits that out (Invoke-ChatqJob). A handed-over run's end
-    # (data/run-state 'ended' with a handoverId) counts as one too: the window
-    # that closed the chat's tab puts it back then, however the run ended -
-    # a cancel or a requeue writes no 'ran' request to wait on. An end whose
-    # handover closed no tab - in use, not told apart - carries no
-    # handoverId, and holds nothing. Every request a file carries counts
-    # (Read-ChatRequests): one written after the chat's - a delete, another
-    # chat's run - leaves it under earlier.
+    # (a job's run-state 'ended' with a handoverId) counts as one too: the
+    # window that closed the chat's tab puts it back then, however the run
+    # ended - a cancel or a requeue writes no 'ran' request to wait on. Every
+    # job's counts, not only the last write's: another job's run may have
+    # replaced the slot since. An end whose handover closed no tab - in use,
+    # not told apart - carries no handoverId, and holds nothing. Every
+    # request a file carries counts (Read-ChatRequests): one written after
+    # the chat's - a delete, another chat's run - leaves it under earlier.
     param([string]$SessionId, [datetime]$Now = (Get-Date))
     if (-not $SessionId -or $script:ChatShowHoldSeconds -le 0) { return $null }
     $until = $null
@@ -2448,8 +3283,9 @@ function Get-ChatShowHold {
             if ([string](Get-ChatField $r 'kind') -in 'ran', 'open') { $held.Add($r) }
         }
     }
-    $rs = Read-ChatRunState
-    if ($rs -and [string](Get-ChatField $rs 'phase') -eq 'ended' -and (Get-ChatField $rs 'handoverId')) { $held.Add($rs) }
+    foreach ($rs in @(Read-ChatRunState)) {
+        if ([string](Get-ChatField $rs 'phase') -eq 'ended' -and (Get-ChatField $rs 'handoverId')) { $held.Add($rs) }
+    }
     foreach ($r in $held) {
         if ([string](Get-ChatField $r 'sessionId') -ne $SessionId) { continue }
         $at = ConvertTo-ChatqDate (Get-ChatField $r 'at')
@@ -2843,7 +3679,7 @@ function chatrm {
     .PARAMETER Target
     One or more ids (prefixes are fine), or a chat title.
     .PARAMETER Provider
-    Limit to claude, copilot or codex. Defaults to all of them.
+    Limit to claude, copilot, codex or gemini. Defaults to all of them.
     .PARAMETER Force
     Skip the confirmation prompts in title mode.
     .PARAMETER AllProjects
@@ -2900,7 +3736,8 @@ function chatarchive {
     .DESCRIPTION
     A Claude chat and its leftovers move to data/archive/, with a manifest of
     where each came from; a Codex thread goes through codex archive. Copilot
-    chats have an archive of their own in VS Code. A chat at work is kept: a
+    chats have an archive of their own in VS Code, and Gemini CLI chats are not
+    archived yet: chatrm deletes one. A chat at work is kept: a
     Claude chat working or open in a terminal, a Codex thread written in the
     last minute or with a turn that has not ended. An idle Claude chat open
     in a VS Code window is archived and its tab asked to close, as chatrm
@@ -2912,8 +3749,8 @@ function chatarchive {
     .PARAMETER Target
     One or more ids (prefixes are fine), or a chat title.
     .PARAMETER Provider
-    Limit to claude, copilot or codex. Defaults to all of them; a Copilot
-    chat is named and kept.
+    Limit to claude, copilot, codex or gemini. Defaults to all of them; a
+    Copilot or Gemini CLI chat is named and kept.
     .PARAMETER Force
     Skip the confirmation prompts in title mode.
     .PARAMETER AllProjects
@@ -2933,7 +3770,8 @@ function chatarchive {
     (cleanupPeriodDays in its settings.json, 30 unless set) deletes them. The
     target is optional with it, and narrows the chats by title as usual. The
     chats are listed, oldest first, and one question covers them all; -Force
-    skips it. Claude chats only: Codex and Copilot keep their own.
+    skips it. Claude chats only: Codex and Copilot keep their own, and Gemini
+    CLI chats are not archived.
     .PARAMETER WhatIf
     With -OlderThan, list the chats and change nothing.
     .EXAMPLE
@@ -2985,7 +3823,7 @@ function Invoke-ChatTake {
     Set-StrictMode -Off
     $cmd = if ($Archive) { 'chatarchive' } else { 'chatrm' }
     if ($OlderThan -and $Provider -and @($Provider | Where-Object { $_ -ne 'claude' }).Count) {
-        Write-Host "  -OlderThan archives Claude chats only: Codex and Copilot keep their own" -ForegroundColor Yellow
+        Write-Host "  -OlderThan archives Claude chats only: Codex and Copilot keep their own, Gemini CLI chats are not archived" -ForegroundColor Yellow
         return
     }
     # -WhatIf lists only the -OlderThan sweep; on a title it would be a
@@ -3062,10 +3900,14 @@ function Invoke-ChatTake {
                 $p = $script:ChatProviders[$name]
                 if (-not $p) { continue }
                 foreach ($file in @(& $p.Discover)) {
-                    # substring, not prefix: Codex buries the uuid after a timestamp
-                    if ($file.BaseName -notlike "*$id*") { continue }
+                    # substring, not prefix: Codex buries the uuid after a timestamp.
+                    # Gemini CLI's file name holds only the id's first 8 characters,
+                    # so the rest of a full id is checked against the row's Id
+                    $key = if ($name -eq 'gemini') { $id.Substring(0, [Math]::Min(8, $id.Length)) } else { $id }
+                    if ($file.BaseName -notlike "*$key*") { continue }
                     $rec = & $p.Describe $file
                     if (-not $rec) { continue }
+                    if ($name -eq 'gemini' -and $rec.Id -notlike "$id*") { continue }
                     $hit = [pscustomobject]@{ Provider = $name; File = $file; Record = $rec }
                     $found = $true
                     if (Test-ChatJobsHold $hit -DropJobs:$DropJobs) { continue }

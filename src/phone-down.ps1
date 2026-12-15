@@ -6,7 +6,7 @@
 # no place for a whole answer, a list of chats or the queue: Join's push is a
 # GET its servers log, and 1,900 characters at most. So the PC also posts to a
 # second ntfy.sh topic of its own - the down topic - sealed the way the phone
-# seals its replies, and the page fetches from it (docs/phone-board-spec.md):
+# seals its replies, and the page fetches from it:
 #   a whole answer   with a done, needs input or failed alert (kind reply)
 #   a list, a board  what the phone asked for from a bookmark (kind list, board)
 #   an ack           the PC's answer to anything else the phone asked (kind ack)
@@ -38,6 +38,10 @@ $script:ChatqDownAttachMax = 1900000
 $script:ChatqDownErrAt = $null
 # why the last Send-ChatqReplyText sent nothing, in words for the phone
 $script:ChatqReplyTextWhy = $null
+# a VS Code Remote Tunnel's name as reply.tunnel takes it: what goes into a
+# URL's path as it is (Complete-ChatqDownHeader). docs/reply.html's
+# tunnelUrl checks the same. \z, not $: .NET's $ lets a last newline by.
+$script:ChatqTunnelNameRx = '^[A-Za-z0-9][A-Za-z0-9_-]{0,59}\z'
 
 function Get-ChatqDownSettings {
     <#
@@ -46,7 +50,9 @@ function Get-ChatqDownSettings {
     alerts, on), FullMax (30000 characters, 2000 to 200000), Compose (the
     phone may list chats, queue to any and start new ones, on), NewMode (a
     chat the phone starts runs in this, then capped - default), Listen
-    (alerts, or always) and DownPerDay (150 whole answers a day). -Master
+    (alerts, or always), DownPerDay (150 whole answers a day) and Tunnel
+    (this PC's VS Code Remote Tunnel name for the board's Open in VS Code
+    link, '' for none or a name that is not one). -Master
     is the phone's key, for the down topic. Get-ChatqReplyConfig hands these
     on as its own fields.
     #>
@@ -65,6 +71,7 @@ function Get-ChatqDownSettings {
         Listen = $(if ((& $has 'listen') -and [string]$Reply.listen -eq 'always') { 'always' } else { 'alerts' })
         DownPerDay = $day
         DownTopic = (Get-ChatqDownTopic $Master)
+        Tunnel = $(if ((& $has 'tunnel') -and ([string]$Reply.tunnel) -cmatch $script:ChatqTunnelNameRx) { [string]$Reply.tunnel } else { '' })
     }
 }
 

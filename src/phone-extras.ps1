@@ -2,7 +2,7 @@
 # in its turn, never on its own - see the list there.
 
 #region phone extras: shared ---------------------------------------------------
-# Four smaller phone features on top of 0.8.0's (docs/phone-extras-spec.md):
+# Four smaller phone features on top of 0.8.0's:
 # usage heads-ups, with a Send now for a reset coming; quiet hours, whose
 # held alerts go as one summary; a line Join reads aloud; and a reply typed
 # outside the browser, which is the page's (docs/reply.html) and the
@@ -317,11 +317,14 @@ function Send-ChatqUsageSoon {
     minutes the watcher guesses when a probe gives no reset time is a guess,
     not a reset. Its link offers Send now (w=1). Returns the soonest time a
     soon alert is still to go, so the loop wakes for it, or $null. Never
-    throws.
+    throws. -Slots: the N the watcher runs with (state.json's when not
+    given): a lane's jobs go 'one at a time' at 1, else Format-ChatqGoWords of
+    them and their chats (usage::usage_soon in Rust).
     #>
-    param($W, [object[]]$Queued, [datetime]$Now = (Get-Date))
+    param($W, [object[]]$Queued, [datetime]$Now = (Get-Date), [int]$Slots)
     $next = $null
     try {
+        if ($Slots -lt 1) { $Slots = Get-ChatqSlots }
         $uc = Get-ChatqUsageAlertConfig (Get-ChatqConfig)
         if (-not $uc.Reset -or $uc.SoonMinutes -le 0) { return $null }
         foreach ($lane in @($W.blocked.Keys)) {
@@ -351,8 +354,11 @@ function Send-ChatqUsageSoon {
             $script:ChatqUsageSent[$key] = $true
             if (-not $go) { continue }
             $d = $script:ChatqDot
-            # one at a time: the watcher runs one job, then the next
-            $go = if ($jobs.Count -gt 1) { 'they go then, one at a time' } else { 'it goes then' }
+            # one at a time at N = 1: the watcher runs one job, then the next;
+            # side by side, one per chat, with N (a job with no session is a chat of its own)
+            $chatKeys = @($jobs | ForEach-Object { Get-ChatqChatKey $_ })
+            $chats = @($chatKeys | Where-Object { $_ } | Select-Object -Unique).Count + @($chatKeys | Where-Object { -not $_ }).Count
+            $go = if ($jobs.Count -gt 1) { "they go then, $(Format-ChatqGoWords $Slots $jobs.Count $chats)" } else { 'it goes then' }
             $text = "$(Format-ChatqLane $lane) resets $(Format-ChatqClockTime $b.Until $Now) $d $($jobs.Count) queued $d $go"
             $null = Send-ChatqAlert 'usage' $text 0 -UsageKind soon
             Write-ChatqWatchLog "$lane resets at $($b.Until.ToString('HH:mm')) with $($jobs.Count) queued - soon alert sent"

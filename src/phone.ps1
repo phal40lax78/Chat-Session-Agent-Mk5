@@ -362,6 +362,8 @@ function Get-ChatqReplyConfig {
     # live, so switching it off mid-pairing goes back to the code at once.
     $trustJoin = [bool]((& $has 'trustJoin') -and $rp.trustJoin -eq $true)
     $pairTrusted = [bool]($pairId -and $trustJoin -and $rp.pairing.PSObject.Properties['joinOnly'] -and $rp.pairing.joinOnly -eq $true)
+    # a pairing shown as a QR code (chatnotify -Pair -Qr), not sent as a push
+    $pairQr = [bool]($pairId -and $rp.pairing.PSObject.Properties['qr'] -and $rp.pairing.qr -eq $true)
     # the PC -> phone channel's settings (src/phone-down.ps1)
     $ds = Get-ChatqDownSettings $rp $master
     [pscustomobject]@{
@@ -370,8 +372,9 @@ function Get-ChatqReplyConfig {
         Phone = $(if (& $has 'phone') { [string]$rp.phone } else { $null })
         PairedAt = $(if (& $has 'pairedAt') { ConvertTo-ChatqDate $rp.pairedAt } else { $null })
         PairId = $pairId; PairUntil = $pairUntil; MaxMode = $maxMode
-        TrustJoin = $trustJoin; PairTrusted = $pairTrusted
+        TrustJoin = $trustJoin; PairTrusted = $pairTrusted; PairQr = $pairQr
         Full = $ds.Full; FullMax = $ds.FullMax; Compose = $ds.Compose; NewMode = $ds.NewMode; Listen = $ds.Listen; DownPerDay = $ds.DownPerDay; DownTopic = $ds.DownTopic
+        Tunnel = $ds.Tunnel
     }
 }
 
@@ -428,8 +431,15 @@ function Set-ChatqNotifyConfig {
       CommandLinks  $true/$false or 'on'/'off': the command gets the reply
                     link as $env:CHATQ_LINK and goes where the phones go
                     (Test-ChatqCommandLinks)
+      Buttons       $true/$false or 'on'/'off': ntfy's notification carries
+                    answer buttons that open the reply page with that answer
+                    ready (config phoneButtons; on removes the key -
+                    Test-ChatqPhoneButtons)
       Toast         $true/$false or 'on'/'off'
       QuietMinutes  0 or more
+      Reping        15-720 minutes, or 'off': a needs input nobody answered is
+                    said again, twice at most (config repingMinutes;
+                    Invoke-ChatqReping)
       WhilePresent  $true/$false or 'on'/'off': the phone is sent to at the PC
                     too (config phoneWhilePresent; off removes the key)
       TrustJoin     $true/$false or 'on'/'off': a pairing alert that went through
@@ -457,9 +467,10 @@ function Set-ChatqNotifyConfig {
                     removes chatq's hook, after the rest is saved (src/ask.ps1)
       AskWait       5-720 minutes the hook holds a question; AskManual: print
                     the hook for your settings rather than install the plugin
-      FullText, FullMax, Compose, NewMode, Listen
+      FullText, FullMax, Compose, NewMode, Listen, Tunnel
                     the PC -> phone channel: the whole answer, the board and
-                    new chats from the phone (Get-ChatqDownChanges)
+                    new chats from the phone, the board's link to this PC's
+                    VS Code tunnel (Get-ChatqDownChanges)
     Returns @{ Error; Messages; Changed; Config; NeedsPairing }: Messages
     are @{ Text; Color } lines to show, in order. An error changes nothing.
     NeedsPairing: replies are on and no phone is paired - the caller says
@@ -553,6 +564,14 @@ function Set-ChatqNotifyConfig {
             $quiet = $ch['QuietMinutes'] -as [int]
             if ($null -eq $quiet -or $quiet -lt 0) { & $say "quiet minutes: a whole number, 0 or more" 'Yellow'; return (& $out 'bad quiet minutes') }
         }
+        # -Reping: 15 to 720 minutes, or off (Invoke-ChatqReping)
+        $reping = $null
+        if ($ch.ContainsKey('Reping') -and $null -ne $ch['Reping'] -and '' -ne $ch['Reping']) {
+            $v = ([string]$ch['Reping']).Trim()
+            if ($v -eq 'off') { $reping = 0 }
+            elseif ($v -match '^\d{1,3}$' -and [int]$v -ge 15 -and [int]$v -le 720) { $reping = [int]$v }
+            else { & $say "-Reping takes 15 to 720 minutes, or off, not '$v'" 'Yellow'; return (& $out 'bad reping value') }
+        }
         $liveOn = $null
         if ($ch.ContainsKey('LiveAlerts') -and $null -ne $ch['LiveAlerts'] -and '' -ne $ch['LiveAlerts']) {
             $v = $ch['LiveAlerts']
@@ -577,6 +596,12 @@ function Set-ChatqNotifyConfig {
             $linksOn = ConvertFrom-ChatqOnOff $v
             if ($null -eq $linksOn) { & $say "-CommandLinks takes on or off, not '$v'" 'Yellow'; return (& $out 'bad command links value') }
         }
+        $buttonsOn = $null
+        if ($ch.ContainsKey('Buttons') -and $null -ne $ch['Buttons'] -and '' -ne $ch['Buttons']) {
+            $v = $ch['Buttons']
+            $buttonsOn = ConvertFrom-ChatqOnOff $v
+            if ($null -eq $buttonsOn) { & $say "-Buttons takes on or off, not '$v'" 'Yellow'; return (& $out 'bad buttons value') }
+        }
         # usage heads-ups, quiet hours and voice: checked here with the rest
         $extras = Read-ChatqNotifyExtras $ch $msgs $cfg
         if ($extras.Error) { return (& $out $extras.Error) }
@@ -588,7 +613,7 @@ function Set-ChatqNotifyConfig {
         $askCh = Read-ChatqAskChanges $ch
         if ($askCh.Error) { & $say $askCh.Error 'Yellow'; return (& $out $askCh.Error) }
         # the PC -> phone channel's keys - FullText, FullMax, Compose, NewMode,
-        # Listen - checked here with the rest (src/phone-board.ps1)
+        # Listen, Tunnel - checked here with the rest (src/phone-board.ps1)
         $downCh = Get-ChatqDownChanges $ch $say
         if ($downCh.Error) { return (& $out $downCh.Error) }
 
@@ -691,6 +716,15 @@ function Set-ChatqNotifyConfig {
             $what = if ($quiet) { "the phone stays quiet while you used the PC in the last $quiet min" } else { 'the phone is always sent to' }
             & $say $what 'Green'
         }
+        if ($null -ne $reping) {
+            # off removes the key: absent is off for Get-ChatqRepingMinutes
+            if ($reping) { Set-ChatqProp $cfg 'repingMinutes' $reping }
+            elseif ($cfg.PSObject.Properties['repingMinutes']) { $cfg.PSObject.Properties.Remove('repingMinutes') }
+            $changed = $true
+            $what = if ($reping) { "a needs input nobody answers is said again after $reping min, and once more $reping min later" } else { 'a needs input is said once' }
+            & $say $what 'Green'
+            if ($reping -and -not (Test-ChatqPhoneEvent $cfg 'needs input')) { & $say "the phone does not get 'needs input' alerts (-Events), so only the toast and your command repeat" 'Yellow' }
+        }
         if ($null -ne $presentOn) {
             # off removes the key: absent is off for Test-ChatqPhoneWhilePresent
             # and the overlay host alike
@@ -699,6 +733,19 @@ function Set-ChatqNotifyConfig {
             $changed = $true
             $what = if ($presentOn) { 'the phone is sent to at the PC too, as soon as it happens' } else { 'the phone is sent to once you are away' }
             & $say $what 'Green'
+        }
+        if ($null -ne $buttonsOn) {
+            # off writes false, on removes the key: absent is on, as for toast
+            if ($buttonsOn) { if ($cfg.PSObject.Properties['phoneButtons']) { $cfg.PSObject.Properties.Remove('phoneButtons') } }
+            else { Set-ChatqProp $cfg 'phoneButtons' $false }
+            $changed = $true
+            if ($buttonsOn) {
+                & $say 'buttons on the ntfy notification on - a button opens the reply page with its answer ready; you tap it there' 'Green'
+                if (-not ($cfg.PSObject.Properties['ntfy'] -and $cfg.ntfy -and ([string]$cfg.ntfy.server -eq '' -or ([string]$cfg.ntfy.server) -match '^https://'))) {
+                    & $say 'no ntfy over https set up - Join shows no buttons' 'Yellow'
+                }
+            }
+            else { & $say 'buttons on the ntfy notification off - a tap opens the reply page, as before' 'Green' }
         }
         if ($null -ne $trustOn) {
             # off removes the key: absent is off, as for phoneWhilePresent
@@ -857,10 +904,17 @@ function Start-ChatqReplyPairing {
     out. Trusted: reply.trustJoin is on and the link went through Join
     alone, so the first answer pairs with no code (reply.pairing.joinOnly,
     Confirm-ChatqTrustedPairing).
+
+    -Qr: no push - the link is made into a QR code for the phone's camera
+    (New-ChatqQrCode), returned as Qr beside Link, and Shown is true where
+    Sent would be. It is never Join-only, whatever reply.trustJoin says: a
+    screen is seen by more than the phone, so the code always decides
+    (reply.pairing.qr marks it, for the status line). The watcher is
+    started here, as an alert would have.
     #>
-    param([switch]$Quick)
+    param([switch]$Quick, [switch]$Qr)
     Set-StrictMode -Off
-    $fail = { param($e) [pscustomobject]@{ Error = $e; Sent = $false; Until = $null; Trusted = $false } }
+    $fail = { param($e) [pscustomobject]@{ Error = $e; Sent = $false; Shown = $false; Until = $null; Trusted = $false } }
     $cfg = Get-ChatqConfig
     # Refused before anything changes: a push that cannot carry the link -
     # ntfy over plain http drops it - arrives as a notification that opens
@@ -868,7 +922,7 @@ function Start-ChatqReplyPairing {
     if (-not (Test-ChatqLinkChannel $cfg)) {
         return (& $fail 'no phone channel can carry the pairing link - set up Join, ntfy on an https server, or a command given the link (chatnotify -CommandLinks on)')
     }
-    $joinPlan = [bool]((Get-ChatqReplyConfig $cfg).TrustJoin -and ((@(Get-ChatqPairChannels $cfg)) -join ',') -ceq 'join')
+    $joinPlan = [bool](-not $Qr -and (Get-ChatqReplyConfig $cfg).TrustJoin -and ((@(Get-ChatqPairChannels $cfg)) -join ',') -ceq 'join')
     try {
         $rsa = New-ChatqRsa 2048
         try { $kp = $rsa.ExportParameters($true) } finally { $rsa.Dispose() }
@@ -922,7 +976,9 @@ function Start-ChatqReplyPairing {
             $rp = if ($cfg.PSObject.Properties['reply'] -and $cfg.reply) { $cfg.reply } else { [pscustomobject]@{} }
             foreach ($k in 'key', 'phone', 'pairedAt') { if ($rp.PSObject.Properties[$k]) { $rp.PSObject.Properties.Remove($k) } }
             Set-ChatqProp $rp 'topic' ([pscustomobject](Protect-ChatqSecret ('chatq-' + (New-ChatqRandomName 24))))
-            Set-ChatqProp $rp 'pairing' ([pscustomobject]@{ id = $pairId; key = [pscustomobject](Protect-ChatqSecret $priv); expires = $until.ToUniversalTime().ToString('o') })
+            $pobj = [pscustomobject]@{ id = $pairId; key = [pscustomobject](Protect-ChatqSecret $priv); expires = $until.ToUniversalTime().ToString('o') }
+            if ($Qr) { Set-ChatqProp $pobj 'qr' $true }
+            Set-ChatqProp $rp 'pairing' $pobj
             Set-ChatqProp $rp 'on' $true
             Set-ChatqProp $cfg 'reply' $rp
             Save-ChatqConfig $cfg
@@ -933,7 +989,22 @@ function Start-ChatqReplyPairing {
     $rc = Get-ChatqReplyConfig (Get-ChatqConfig)
     $link = Get-ChatqPairLink $rc $pairId $kp.Modulus $kp.Exponent -JoinOnly:$joinPlan
     Write-ChatqReplyLog "pairing started (until $($until.ToString('HH:mm')))"
-    $sent = Send-ChatqAlert 'pair' 'tap to let this phone answer chatq alerts - within 15 min' 2 -Loud -PairLink $link -Quick:$Quick
+    $sent = $false
+    $qrErr = $null
+    if ($Qr) {
+        $qrCode = $null
+        try { $qrCode = New-ChatqQrCode $link }
+        catch { $qrErr = "could not make the QR code: $($_.Exception.Message)" }
+        if ($qrCode) {
+            Write-ChatqReplyLog "pairing link shown as a QR code (version $($qrCode.Version))"
+            # no alert is sent, so nothing else starts the watcher that reads the answer
+            # (a failed start must not lose the code: the old key is gone already,
+            # and chatqd or a later watcher still picks the pairing up)
+            try { if ($env:CHATQ_WATCHER -ne '1' -and -not (Test-ChatqWatcherAlive)) { [void](Start-ChatqWatcherProcess) } } catch {}
+            return [pscustomobject]@{ Error = $null; Sent = $false; Shown = $true; Until = $until; Trusted = $false; Link = $link; Qr = $qrCode }
+        }
+    }
+    else { $sent = Send-ChatqAlert 'pair' 'tap to let this phone answer chatq alerts - within 15 min' 2 -Loud -PairLink $link -Quick:$Quick }
     if ($sent) {
         # what pairs at once is what the push was tried on, not the guess
         # behind j=1. The mark is written under the lock, only for this
@@ -966,9 +1037,9 @@ function Start-ChatqReplyPairing {
             $null = Confirm-ChatqTrustedPairing
             $script:ChatqAlertReport = $rep
         }
-        return [pscustomobject]@{ Error = $null; Sent = $true; Until = $until; Trusted = $trusted }
+        return [pscustomobject]@{ Error = $null; Sent = $true; Shown = $false; Until = $until; Trusted = $trusted }
     }
-    $err = if ($script:ChatqLastAlertError) { [string]$script:ChatqLastAlertError } else { 'the pairing alert was not sent' }
+    $err = if ($qrErr) { $qrErr } elseif ($script:ChatqLastAlertError) { [string]$script:ChatqLastAlertError } else { 'the pairing alert was not sent' }
     # No push, no pairing: nothing is left waiting for a tap on an alert
     # that never came. The old key stays gone - pairing was asked for
     # because it should stop working, and that holds whatever the network did.
@@ -984,8 +1055,8 @@ function Start-ChatqReplyPairing {
         finally { Unlock-ChatqConfig }
     }
     catch {}
-    Write-ChatqReplyLog "pairing alert not sent - $err"
-    return [pscustomobject]@{ Error = $err; Sent = $false; Until = $null; Trusted = $false }
+    Write-ChatqReplyLog $(if ($Qr) { "pairing QR code not made - $err" } else { "pairing alert not sent - $err" })
+    return [pscustomobject]@{ Error = $err; Sent = $false; Shown = $false; Until = $null; Trusted = $false }
 }
 
 function Test-ChatqLinkChannel {
@@ -1260,6 +1331,390 @@ function Confirm-ChatqTrustedPairing {
     catch {
         try { Write-ChatqReplyLog "trusted pairing failed - $($_.Exception.Message)" } catch {}
         return $null
+    }
+}
+
+#endregion
+
+#region phone: the pairing link as a QR code --------------------------------------
+# chatnotify -Pair -Qr: the pairing link of Get-ChatqPairLink, drawn in the
+# console for the phone's camera instead of sent as a push. A QR encoder of
+# our own, since nothing may be downloaded and no Rust crate for it is in the
+# tree: byte mode, error correction L (a screen takes no print damage), the
+# versions 1 to 20 (858 bytes), a quiet zone of 4. Held to a known encoder's
+# symbols bit for bit by tests/fixtures/qr-vector.json (make-qr-vector.py).
+
+# per version 1..20, index 0 unused: error correction codewords per block,
+# blocks, all codewords - the data ones are what is left (ISO 18004, level L)
+$script:ChatqQrEcc = @(0, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28)
+$script:ChatqQrBlocks = @(0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8)
+$script:ChatqQrRaw = @(0, 26, 44, 70, 100, 134, 172, 196, 242, 292, 346, 404, 466, 532, 581, 655, 733, 815, 901, 991, 1085)
+# the centres of the alignment patterns, as the standard's table has them
+$script:ChatqQrAlign = @('', '', '6 18', '6 22', '6 26', '6 30', '6 34', '6 22 38', '6 24 42', '6 26 46', '6 28 50', '6 30 54', '6 32 58', '6 34 62',
+    '6 26 46 66', '6 26 48 70', '6 26 50 74', '6 30 54 78', '6 30 56 82', '6 30 58 86', '6 34 62 90')
+$script:ChatqQrMaxVersion = 20
+$script:ChatqQrMaxBytes = 858
+# GF(256) with the polynomial 0x11D, for the Reed-Solomon codes
+$script:ChatqQrExp = New-Object 'int[]' 512
+$script:ChatqQrLog = New-Object 'int[]' 256
+$qrX = 1
+for ($qrI = 0; $qrI -lt 255; $qrI++) {
+    $script:ChatqQrExp[$qrI] = $qrX
+    $script:ChatqQrLog[$qrX] = $qrI
+    $qrX = $qrX -shl 1
+    if ($qrX -band 0x100) { $qrX = $qrX -bxor 0x11D }
+}
+for ($qrI = 255; $qrI -lt 512; $qrI++) { $script:ChatqQrExp[$qrI] = $script:ChatqQrExp[$qrI - 255] }
+Remove-Variable qrX, qrI
+
+# the console seam of Test-ChatqQrConsole (tests): a scriptblock that gives
+# @{ Redirected; Width; Height; Wide }, in place of the real console
+$script:ChatqQrConsoleSeam = $null
+
+function Get-ChatqQrVersion {
+    # The smallest version, 1 to 20, that holds this many bytes at error
+    # correction L; 0 when none does.
+    param([int]$Length)
+    for ($v = 1; $v -le $script:ChatqQrMaxVersion; $v++) {
+        $data = $script:ChatqQrRaw[$v] - $script:ChatqQrEcc[$v] * $script:ChatqQrBlocks[$v]
+        $count = if ($v -le 9) { 8 } else { 16 }
+        if ($Length -le [math]::Floor(($data * 8 - 4 - $count) / 8)) { return $v }
+    }
+    return 0
+}
+
+function Get-ChatqQrPenalty {
+    # The ISO 18004 mask penalty of a symbol (-Modules: row by row, 1 dark),
+    # format bits drawn: N1 3 per run of 5 or more, plus 1 for each module
+    # past 5; N2 3 per 2x2 block of one colour; N3 40 per 10111010000 or
+    # 00001011101 in a row or a column - inside the symbol, nothing assumed
+    # beyond its edge; N4 10 per 5 points of dark's share off 50%.
+    param([byte[]]$Modules, [int]$Size)
+    Set-StrictMode -Off
+    $n = $Size
+    $np = $n + 1
+    $rowc = New-Object 'char[]' ($n * $np)
+    $colc = New-Object 'char[]' ($n * $np)
+    $dark = 0
+    $p = 0
+    for ($y = 0; $y -lt $n; $y++) {
+        $rowc[$y * $np + $n] = '|'
+        $colc[$y * $np + $n] = '|'
+        $yn = $y * $n
+        for ($x = 0; $x -lt $n; $x++) {
+            $v = $Modules[$yn + $x]
+            $dark += $v
+            $ch = [char](48 + $v)
+            $rowc[$y * $np + $x] = $ch
+            $colc[$x * $np + $y] = $ch
+            if ($x -lt $n - 1 -and $y -lt $n - 1 -and $Modules[$yn + $x + 1] -eq $v -and $Modules[$yn + $n + $x] -eq $v -and $Modules[$yn + $n + $x + 1] -eq $v) { $p += 3 }
+        }
+    }
+    $s = [string]::new($rowc) + [string]::new($colc)
+    foreach ($m in [regex]::Matches($s, '0{5,}|1{5,}')) { $p += $m.Length - 2 }
+    $p += 40 * [regex]::Matches($s, '(?=10111010000|00001011101)').Count
+    $total = $n * $n
+    $p += 10 * [int][math]::Floor([math]::Abs($dark * 20 - $total * 10) / $total)
+    return $p
+}
+
+function New-ChatqQrCode {
+    <#
+    The text as a QR code: UTF-8 bytes, byte mode, error correction L, the
+    smallest version that holds it. Returns @{ Version; Mask; Size; Modules }
+    - Modules row by row, a byte per module, 1 dark. -Mask 0..7 forces a
+    mask (the test vectors); otherwise the one with the lowest penalty
+    (Get-ChatqQrPenalty), the lowest number on a tie. Throws when the text
+    is more than 858 bytes.
+    #>
+    param([string]$Text, [int]$Mask = -1)
+    Set-StrictMode -Off
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
+    $ver = Get-ChatqQrVersion $bytes.Length
+    if (-not $ver) { throw "too long for a QR code: $($bytes.Length) bytes, $($script:ChatqQrMaxBytes) at most" }
+    $exp = $script:ChatqQrExp
+    $log = $script:ChatqQrLog
+    $size = $ver * 4 + 17
+    $eccLen = $script:ChatqQrEcc[$ver]
+    $numBlocks = $script:ChatqQrBlocks[$ver]
+    $raw = $script:ChatqQrRaw[$ver]
+    $dataCw = $raw - $eccLen * $numBlocks
+
+    # the data: mode 0100, the count, the bytes, up to four zeros, padding
+    $data = New-Object 'byte[]' $dataCw
+    $capBits = $dataCw * 8
+    $pos = 0
+    $put = {
+        param([int]$Val, [int]$Bits)
+        for ($i = $Bits - 1; $i -ge 0; $i--) {
+            if (($Val -shr $i) -band 1) { $data[$pos -shr 3] = [byte]($data[$pos -shr 3] -bor (0x80 -shr ($pos -band 7))) }
+            $pos++
+        }
+    }
+    . $put 4 4
+    . $put $bytes.Length $(if ($ver -le 9) { 8 } else { 16 })
+    foreach ($b in $bytes) { . $put $b 8 }
+    $pos += [math]::Min(4, $capBits - $pos)
+    $pos = ($pos + 7) -band (-8)
+    for ($pad = 0xEC; $pos -lt $capBits; $pos += 8) {
+        $data[$pos -shr 3] = [byte]$pad
+        $pad = $pad -bxor (0xEC -bxor 0x11)
+    }
+
+    # Reed-Solomon over each block, the blocks interleaved
+    $divisor = New-Object 'int[]' $eccLen
+    $divisor[$eccLen - 1] = 1
+    $root = 1
+    for ($i = 0; $i -lt $eccLen; $i++) {
+        for ($j = 0; $j -lt $eccLen; $j++) {
+            $d = $divisor[$j]
+            $divisor[$j] = if ($d) { $exp[$log[$d] + $log[$root]] } else { 0 }
+            if ($j + 1 -lt $eccLen) { $divisor[$j] = $divisor[$j] -bxor $divisor[$j + 1] }
+        }
+        $root = $exp[$log[$root] + 1]
+    }
+    $numShort = $numBlocks - $raw % $numBlocks
+    $shortLen = [int][math]::Floor($raw / $numBlocks)
+    $blocks = New-Object 'object[]' $numBlocks
+    $k = 0
+    for ($i = 0; $i -lt $numBlocks; $i++) {
+        $datLen = $shortLen - $eccLen + $(if ($i -lt $numShort) { 0 } else { 1 })
+        $rem = New-Object 'int[]' $eccLen
+        for ($j = 0; $j -lt $datLen; $j++) {
+            $factor = $data[$k + $j] -bxor $rem[0]
+            for ($t = 0; $t -lt $eccLen - 1; $t++) { $rem[$t] = $rem[$t + 1] }
+            $rem[$eccLen - 1] = 0
+            if ($factor) {
+                $lf = $log[$factor]
+                for ($t = 0; $t -lt $eccLen; $t++) {
+                    $dv = $divisor[$t]
+                    if ($dv) { $rem[$t] = $rem[$t] -bxor $exp[$log[$dv] + $lf] }
+                }
+            }
+        }
+        $blocks[$i] = @{ Data = $k; Len = $datLen; Ecc = $rem }
+        $k += $datLen
+    }
+    $all = New-Object 'byte[]' $raw
+    $o = 0
+    for ($i = 0; $i -lt $shortLen - $eccLen + 1; $i++) {
+        for ($j = 0; $j -lt $numBlocks; $j++) {
+            $blk = $blocks[$j]
+            if ($i -lt $blk.Len) { $all[$o++] = $data[$blk.Data + $i] }
+        }
+    }
+    for ($i = 0; $i -lt $eccLen; $i++) {
+        for ($j = 0; $j -lt $numBlocks; $j++) { $all[$o++] = [byte]$blocks[$j].Ecc[$i] }
+    }
+
+    # the function patterns, then the codewords in their zigzag
+    $mod = New-Object 'byte[]' ($size * $size)
+    $fn = New-Object 'byte[]' ($size * $size)
+    $setF = {
+        param([int]$X, [int]$Y, [int]$V)
+        $mod[$Y * $size + $X] = [byte]$V
+        $fn[$Y * $size + $X] = 1
+    }
+    for ($i = 0; $i -lt $size; $i++) {
+        & $setF 6 $i (1 - ($i % 2))
+        & $setF $i 6 (1 - ($i % 2))
+    }
+    foreach ($c in @(@(3, 3), @(($size - 4), 3), @(3, ($size - 4)))) {
+        for ($dy = -4; $dy -le 4; $dy++) {
+            for ($dx = -4; $dx -le 4; $dx++) {
+                $dist = [math]::Max([math]::Abs($dx), [math]::Abs($dy))
+                $xx = $c[0] + $dx; $yy = $c[1] + $dy
+                if ($xx -ge 0 -and $xx -lt $size -and $yy -ge 0 -and $yy -lt $size) { & $setF $xx $yy $(if ($dist -ne 2 -and $dist -ne 4) { 1 } else { 0 }) }
+            }
+        }
+    }
+    $al = @($script:ChatqQrAlign[$ver] -split ' ' | Where-Object { $_ } | ForEach-Object { [int]$_ })
+    for ($a = 0; $a -lt $al.Count; $a++) {
+        for ($b = 0; $b -lt $al.Count; $b++) {
+            if (($a -eq 0 -and $b -eq 0) -or ($a -eq 0 -and $b -eq $al.Count - 1) -or ($a -eq $al.Count - 1 -and $b -eq 0)) { continue }
+            for ($dy = -2; $dy -le 2; $dy++) {
+                for ($dx = -2; $dx -le 2; $dx++) {
+                    & $setF ($al[$a] + $dx) ($al[$b] + $dy) $(if ([math]::Max([math]::Abs($dx), [math]::Abs($dy)) -ne 1) { 1 } else { 0 })
+                }
+            }
+        }
+    }
+    # the format bits' places (drawn per mask below) and the version info
+    for ($i = 0; $i -lt 9; $i++) { $fn[$i * $size + 8] = 1; $fn[8 * $size + $i] = 1 }
+    for ($i = 0; $i -lt 8; $i++) { $fn[8 * $size + $size - 1 - $i] = 1; $fn[($size - 1 - $i) * $size + 8] = 1 }
+    if ($ver -ge 7) {
+        $vr = $ver
+        for ($i = 0; $i -lt 12; $i++) { $vr = ($vr -shl 1) -bxor (($vr -shr 11) * 0x1F25) }
+        $vbits = ($ver -shl 12) -bor $vr
+        for ($i = 0; $i -lt 18; $i++) {
+            $bit = ($vbits -shr $i) -band 1
+            & $setF ($size - 11 + $i % 3) ([int][math]::Floor($i / 3)) $bit
+            & $setF ([int][math]::Floor($i / 3)) ($size - 11 + $i % 3) $bit
+        }
+    }
+    $i = 0
+    for ($right = $size - 1; $right -ge 1; $right -= 2) {
+        if ($right -eq 6) { $right = 5 }
+        $upward = (($right + 1) -band 2) -eq 0
+        for ($vert = 0; $vert -lt $size; $vert++) {
+            for ($j = 0; $j -lt 2; $j++) {
+                $x = $right - $j
+                $y = if ($upward) { $size - 1 - $vert } else { $vert }
+                if (-not $fn[$y * $size + $x] -and $i -lt $raw * 8) {
+                    $mod[$y * $size + $x] = [byte](($all[$i -shr 3] -shr (7 - ($i -band 7))) -band 1)
+                    $i++
+                }
+            }
+        }
+    }
+
+    # one mask applied, its format bits drawn: a new symbol
+    $draw = {
+        param([int]$M)
+        $out = $mod.Clone()
+        for ($y = 0; $y -lt $size; $y++) {
+            $yn = $y * $size
+            for ($x = 0; $x -lt $size; $x++) {
+                if ($fn[$yn + $x]) { continue }
+                $inv = switch ($M) {
+                    0 { ($x + $y) % 2 -eq 0 }
+                    1 { $y % 2 -eq 0 }
+                    2 { $x % 3 -eq 0 }
+                    3 { ($x + $y) % 3 -eq 0 }
+                    4 { ([math]::Floor($x / 3) + [math]::Floor($y / 2)) % 2 -eq 0 }
+                    5 { ($x * $y) % 2 + ($x * $y) % 3 -eq 0 }
+                    6 { (($x * $y) % 2 + ($x * $y) % 3) % 2 -eq 0 }
+                    default { (($x + $y) % 2 + ($x * $y) % 3) % 2 -eq 0 }
+                }
+                if ($inv) { $out[$yn + $x] = [byte]($out[$yn + $x] -bxor 1) }
+            }
+        }
+        # level L is 01, then the mask; BCH(15,5), 0x537; masked with 0x5412
+        $fd = (1 -shl 3) -bor $M
+        $fr = $fd
+        for ($t = 0; $t -lt 10; $t++) { $fr = ($fr -shl 1) -bxor (($fr -shr 9) * 0x537) }
+        $fb = (($fd -shl 10) -bor $fr) -bxor 0x5412
+        $bitAt = { param($n) ($fb -shr $n) -band 1 }
+        for ($t = 0; $t -le 5; $t++) { $out[$t * $size + 8] = [byte](& $bitAt $t) }
+        $out[7 * $size + 8] = [byte](& $bitAt 6)
+        $out[8 * $size + 8] = [byte](& $bitAt 7)
+        $out[8 * $size + 7] = [byte](& $bitAt 8)
+        for ($t = 9; $t -lt 15; $t++) { $out[8 * $size + 14 - $t] = [byte](& $bitAt $t) }
+        for ($t = 0; $t -lt 8; $t++) { $out[8 * $size + $size - 1 - $t] = [byte](& $bitAt $t) }
+        for ($t = 8; $t -lt 15; $t++) { $out[($size - 15 + $t) * $size + 8] = [byte](& $bitAt $t) }
+        $out[($size - 8) * $size + 8] = 1
+        , $out
+    }
+    if ($Mask -ge 0 -and $Mask -le 7) { $best = $Mask; $symbol = & $draw $Mask }
+    else {
+        $best = 0; $bestPen = [int]::MaxValue; $symbol = $null
+        foreach ($m in 0..7) {
+            $cand = & $draw $m
+            $pen = Get-ChatqQrPenalty $cand $size
+            if ($pen -lt $bestPen) { $bestPen = $pen; $best = $m; $symbol = $cand }
+        }
+    }
+    return @{ Version = $ver; Mask = $best; Size = $size; Modules = [byte[]]$symbol }
+}
+
+function Format-ChatqQrLines {
+    # The symbol as console lines, two module rows to a line: a space where
+    # both are light, the upper half block where only the top is dark, the
+    # lower where only the bottom is, the full block where both are. -Quiet
+    # light modules border it. Nothing but ASCII in this file: the glyphs are
+    # written by their code points.
+    param($Code, [int]$Quiet = 4)
+    $size = $Code.Size
+    $total = $size + 2 * $Quiet
+    $glyph = @(' ', [string][char]0x2580, [string][char]0x2584, [string][char]0x2588)
+    $dark = {
+        param($Y, $X)
+        $r = $Y - $Quiet; $c = $X - $Quiet
+        if ($r -lt 0 -or $r -ge $size -or $c -lt 0 -or $c -ge $size) { return 0 }
+        return [int]$Code.Modules[$r * $size + $c]
+    }
+    $lines = New-Object 'string[]' ([int][math]::Ceiling($total / 2))
+    for ($l = 0; $l -lt $lines.Count; $l++) {
+        $sb = [System.Text.StringBuilder]::new($total)
+        for ($x = 0; $x -lt $total; $x++) {
+            $top = & $dark (2 * $l) $x
+            $bottom = if (2 * $l + 1 -lt $total) { & $dark (2 * $l + 1) $x } else { 0 }
+            [void]$sb.Append($glyph[$top + 2 * $bottom])
+        }
+        $lines[$l] = $sb.ToString()
+    }
+    return , $lines
+}
+
+function Get-ChatqPairQrPlan {
+    # What a pairing QR code would take, before anything changes: the real
+    # link's exact length (stand-ins of the same length for the topic, the
+    # pairing id and the key, with the real server, page and host name), the
+    # version it needs - 0 when none does - and the console columns and rows
+    # it fills with its two-space indent.
+    param($Cfg)
+    $rc = Get-ChatqReplyConfig $Cfg
+    $stand = [pscustomobject]@{ Server = $rc.Server; Topic = 'chatq-' + ('a' * 24); Page = $rc.Page }
+    $link = Get-ChatqPairLink $stand ('a' * 10) (New-Object 'byte[]' 256) ([byte[]](1, 0, 1))
+    $len = [System.Text.Encoding]::UTF8.GetByteCount($link)
+    $ver = Get-ChatqQrVersion $len
+    $size = if ($ver) { $ver * 4 + 17 } else { 0 }
+    return @{ Length = $len; Version = $ver; Cols = $(if ($ver) { 2 + $size + 8 } else { 0 }); Rows = $(if ($ver) { [int][math]::Ceiling(($size + 8) / 2) } else { 0 }) }
+}
+
+function Test-ChatqQrConsole {
+    <#
+    Can this console show the code so a camera reads it? @{ Ok; Why; Short }.
+    A console window it is - ConsoleHost or the VS Code host, output not
+    redirected - at least Cols + 1 wide (a wrapped line cannot be mended
+    after the fact), and one that draws the half block one column wide:
+    a Korean, Chinese or Japanese console font draws it two, and the code
+    would be stretched. That is asked of the console itself: the glyph
+    written, the cursor read, the line erased. Short: fewer than Rows + 4
+    lines in the window - the code is drawn anyway, with a line to zoom out.
+    $script:ChatqQrConsoleSeam (tests) answers for the console.
+    #>
+    param([int]$Cols, [int]$Rows)
+    Set-StrictMode -Off
+    $no = { param($why) @{ Ok = $false; Why = $why; Short = $false } }
+    $redirected = $false; $width = 0; $height = 0; $wide = $false
+    if ($null -ne $script:ChatqQrConsoleSeam) {
+        $s = & $script:ChatqQrConsoleSeam
+        $redirected = [bool]$s.Redirected; $width = [int]$s.Width; $height = [int]$s.Height; $wide = [bool]$s.Wide
+    }
+    else {
+        if ($Host.Name -ne 'ConsoleHost' -and $Host.Name -ne 'Visual Studio Code Host') { $redirected = $true }
+        else {
+            try {
+                $redirected = [Console]::IsOutputRedirected
+                if (-not $redirected) {
+                    $width = [Console]::WindowWidth; $height = [Console]::WindowHeight
+                    if ($width -ge $Cols + 1) {
+                        if ([Console]::CursorLeft -ne 0) { Write-Host '' }
+                        $left = [Console]::CursorLeft
+                        Write-Host ([string][char]0x2580) -NoNewline
+                        $wide = (([Console]::CursorLeft - $left) -ne 1)
+                        Write-Host "`r  `r" -NoNewline
+                    }
+                }
+            }
+            catch { $redirected = $true }
+        }
+    }
+    if ($redirected) { return (& $no '-Qr draws the code in a console window, and this output is not one - run it in a terminal, or chatnotify -Pair for the pairing alert') }
+    if ($wide) { return (& $no 'this console draws block characters two columns wide (a Korean, Chinese or Japanese console font), so the code would not scan - run it in Windows Terminal, or chatnotify -Pair for the pairing alert') }
+    if ($width -lt $Cols + 1) { return (& $no "the code needs $($Cols + 1) columns and the window has $width - widen it or zoom out (Ctrl+minus), then run it again") }
+    return @{ Ok = $true; Why = $null; Short = [bool]($height -lt $Rows + 4); Height = $height }
+}
+
+function Write-ChatqQrCode {
+    # The lines, indented by two plain spaces, black on white whatever the
+    # theme: the colours are explicit so a dark theme does not turn the code
+    # into its negative, and the white fills the quiet zone too.
+    param([string[]]$Lines)
+    foreach ($l in $Lines) {
+        Write-Host '  ' -NoNewline
+        Write-Host $l -ForegroundColor Black -BackgroundColor White
     }
 }
 
@@ -1640,7 +2095,8 @@ function Get-ChatqPhoneStatusText {
         $n = @(Get-ChatqPairCandidates $Cfg).Count
         $more = if ($n) { " - $n answer$(if ($n -ne 1) { 's' }) to confirm by code" } else { '' }
         if ($rc.PairTrusted) { $more = ' - the first answer pairs (Join alone carried it)' }
-        return "waiting for the phone - tap the pairing alert (until $(& $fmt $rc.PairUntil))$more"
+        $do = if ($rc.PairQr) { 'scan the QR code' } else { 'tap the pairing alert' }
+        return "waiting for the phone - $do (until $(& $fmt $rc.PairUntil))$more"
     }
     if (-not $rc.Paired) { return 'not paired' }
     $parts = @('paired')
@@ -1877,9 +2333,10 @@ function Receive-ChatqReply {
     twice. Last the checks that refuse: sealed within its act's age
     (ChatqReplyActAge, and reply.hours at most) by the phone's clock, the
     alert known and unexpired, fewer than 20 uses. A refusal is
-    said to the phone only when the MAC checked out, at most once per alert
-    every 10 minutes, and with no new link: a replayed old message cannot
-    make pushes, alerts or a longer window out of nothing. -Checked is
+    said to the phone only when the MAC checked out, and with no new link;
+    one a replay could earn (too old, unreadable) at most once per alert
+    every 10 minutes: a replayed old message cannot make pushes, alerts or
+    a longer window out of nothing. -Checked is
     Test-ChatqReplyMessage's answer, when the poll has it already.
     #>
     param($Rc, [string]$Id, [string]$Message, [switch]$Quick, $Checked)
@@ -1942,8 +2399,12 @@ function Receive-ChatqReply {
                 else { $st.lastReplyAt = Get-ChatqStamp }
             }
             # one refusal per alert every 10 minutes, decided here where the
-            # last one is on record
-            if ($say) {
+            # last one is on record - but only for too old and unreadable,
+            # the ones a replay can earn. Expired and used up need a fresh
+            # time under the MAC and a nonce not in 'seen', which keeps a
+            # nonce longer than any act's age, so each is a message the
+            # phone just sent, told once: a second real reply is not lost
+            if ($say -and $fail -notin 'expired', 'used up') {
                 $last = ConvertTo-ChatqDate $st.refused[$aid]
                 if ($last -and ((Get-Date) - $last).TotalMinutes -lt 10) { $say = $null }
                 else { $st.refused[$aid] = Get-ChatqStamp }
@@ -2670,7 +3131,8 @@ function Test-ChatqSideTranscript {
 function Get-ChatqWatchedSessions {
     # The chats the watcher is running a job in right now, by session id: its
     # running jobs - the overlay's list of them when $Ctx has one - and the
-    # job state.json names as current
+    # jobs state.json names: its `runs`, or `current` where the file has no
+    # runs (a watcher before the set)
     param($Ctx)
     $out = @{}
     $jobs = if ($Ctx -is [System.Collections.IDictionary] -and $Ctx.Contains('Jobs')) {
@@ -2679,8 +3141,12 @@ function Get-ChatqWatchedSessions {
     else { @(Get-ChatqJobs) }
     foreach ($j in $jobs) { if ($j -and [string]$j.state -eq 'running' -and $j.sessionId) { $out[[string]$j.sessionId] = $true } }
     try {
-        $cur = [string](Get-ChatField (Get-ChatqState) 'current')
-        if ($cur) {
+        $st = Get-ChatqState
+        $ids = @(Get-ChatField $st 'runs')
+        if (-not $ids) { $ids = @(Get-ChatField $st 'current') }
+        foreach ($cur in $ids) {
+            $cur = [string]$cur
+            if (-not $cur) { continue }
             $cj = @($jobs | Where-Object { $_ -and $_.id -eq $cur })[0]
             if (-not $cj) { $cj = Find-ChatqJob $cur -Exact }
             if ($cj -and $cj.sessionId) { $out[[string]$cj.sessionId] = $true }

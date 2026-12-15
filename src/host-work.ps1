@@ -400,6 +400,7 @@ function Save-ChatHostWorkNote {
     catch {}
 }
 
+# Deferred: DEFERRED.md "Continue the chats a reload stopped"
 function Update-ChatHostWorkNotes {
     <#
     The Windows overlay's own notes of what each VS Code window's chats are
@@ -427,17 +428,19 @@ function Update-ChatHostWorkNotes {
     the cut-off look reads. In $Ctx.HostWork: each chat process's host
     (Hosts), the chats seen working (Seen), and the notes written (Notes) -
     the overlay's own from before it started among them, while their host
-    runs. Never throws.
+    runs, and their chats held as seen for the 30 s grace: a fresh overlay's
+    first passes may not have found a chat's background work yet, and its
+    note must outlive them. Never throws.
     #>
     param($Ctx, [object[]]$Live, [object[]]$Alive, [hashtable]$Background, [object[]]$Jobs, [datetime]$Now = (Get-Date))
     try {
         if (-not $Ctx.HostWork) {
             $Ctx.HostWork = @{ Hosts = @{}; Seen = @{}; Notes = @{} }
             # The overlay's own notes from before it started - an update, a
-            # restart - whose host still runs: taken for written here, so one
-            # whose chats stopped meanwhile goes as any other. Left alone, it
-            # would stay until its host went, and offer chats that stopped
-            # long before.
+            # restart - whose host still runs: taken for written here, its
+            # chats held as seen for the 30 s grace, so one whose chats
+            # stopped meanwhile goes after it. Left alone, it would stay
+            # until its host went, and offer chats that stopped long before.
             foreach ($f in @(try { @(Get-ChildItem -LiteralPath $script:ChatHostWorkDir -Filter *.json -File -EA Stop) } catch { })) {
                 if ($f.BaseName -notmatch '^\d{1,9}$') { continue }
                 $n = Read-ChatqJson $f.FullName
@@ -445,6 +448,23 @@ function Update-ChatHostWorkNotes {
                 $ns = Get-ChatField $n 'hostStart'
                 if (Test-ChatHostAlive ([int]$f.BaseName) $ns) {
                     $Ctx.HostWork.Notes[[int]$f.BaseName] = @{ Start = $ns; Sig = ''; At = [datetime]::MinValue; Stamp = $f.LastWriteTimeUtc.Ticks }
+                    # Its chats are held as seen working this pass, so the 30 s
+                    # grace keeps the note: a fresh overlay after an Install/Try
+                    # restart knows background work only as its cold scan reaches
+                    # each transcript, and the host may go within seconds - a note
+                    # deleted as 'nothing at work' would leave that work no cut-off.
+                    # A look of this overlay's own that sees a chat overwrites it.
+                    $hostPid = [int]$f.BaseName
+                    $hostStart = ConvertTo-ChatqDate $ns
+                    foreach ($c in @(Get-ChatField $n 'chats')) {
+                        if (-not $c) { continue }
+                        $csid = [string](Get-ChatField $c 'sessionId')
+                        $cfile = [string](Get-ChatField $c 'file')
+                        $cwhy = [string](Get-ChatField $c 'why')
+                        if (-not $csid -or -not $cfile -or $cwhy -notin 'turn', 'prompt', 'background') { continue }
+                        $Ctx.HostWork.Seen["$hostPid|$csid"] = @{ Host = @{ Pid = $hostPid; Start = $hostStart }; Sid = $csid; Why = $cwhy; At = $Now
+                            Since = (ConvertTo-ChatqDate (Get-ChatField $c 'since')); Cwd = [string](Get-ChatField $c 'cwd'); File = $cfile }
+                    }
                 }
             }
         }
@@ -608,9 +628,12 @@ function Get-ChatHostEndCause {
     runs short - or in it, -To under 15 s after a renderer's line before
     it: its 10 s, and 5 s for another host's exit written late. Two
     windows gone together may swap causes - most likely both out of
-    memory, as on 2026-10-14. Read-only; never throws.
+    memory, as on 2026-10-14. -ExitAt: a [ref] that takes the time of the
+    host's own exit line (local wall time, as the log writes it), $null where
+    none is in the log yet - what Test-ChatRestartOwnInterrupt measures an
+    interrupt against; set whatever the answer is. Read-only; never throws.
     #>
-    param([int]$HostPid, [datetime]$From, [datetime]$To = (Get-Date))
+    param([int]$HostPid, [datetime]$From, [datetime]$To = (Get-Date), [ref]$ExitAt)
     try {
         if ($HostPid -le 0) { return '' }
         $roots = if ($script:ChatHostLogRootsSeam) { @(& $script:ChatHostLogRootsSeam) }   # tests
@@ -645,6 +668,7 @@ function Get-ChatHostEndCause {
                 }
             }
         }
+        if ($ExitAt) { $ExitAt.Value = $exit }
         if ($crashed -or ($exit -and $code -ne '0')) { return 'crash' }
         # the host is gone and its exit not logged yet: the line comes a
         # moment on, seconds late from a VS Code short of memory
@@ -705,6 +729,26 @@ function Test-ChatRestartMid {
 }
 
 # Deferred: DEFERRED.md "Continue the chats a reload stopped"
+function Test-ChatRestartOwnInterrupt {
+    # Whether a chat's last message is the restart's own interrupt: the
+    # "[Request interrupted by user for tool use]" record Claude Code writes
+    # when the extension host is killed under a question or a tool
+    # permission it was waiting on, not you stopping it. It lies within 5 s
+    # before the host's exit line in VS Code's main.log, or up to 1 s after
+    # (-ExitAt, Get-ChatHostEndCause's [ref], local wall time as the
+    # record's At is). No exit line known: not one. Only the "for tool use"
+    # form counts: Esc on a plain streaming reply writes "[Request
+    # interrupted by user]", which is you stopping it, even beside a reload.
+    # Only the restart look takes it so - Test-ChatStoppedByHand stays the
+    # plain test. Pure.
+    param($Last, $ExitAt)
+    if (-not $ExitAt -or -not $Last.At -or -not (Test-ChatStoppedByHand $Last)) { return $false }
+    if (([string]$Last.Text).TrimStart() -notmatch '^\[Request interrupted by user for tool use') { return $false }
+    $d = ($Last.At - [datetime]$ExitAt).TotalSeconds
+    return ($d -ge -5 -and $d -le 1)
+}
+
+# Deferred: DEFERRED.md "Continue the chats a reload stopped"
 function Get-ChatRestartCutOffs {
     <#
     The chats a window's restart cut off, as cut-off rows the reset ask
@@ -725,14 +769,18 @@ function Get-ChatRestartCutOffs {
         that holds the chat again, if earlier: past that the chat moved on;
       - it was not the limit or a 529, which the cut-off look has;
       - it was not you who stopped it last (Test-ChatStoppedByHand) - not
-        even with a workflow it started still out;
+        even with a workflow it started still out - unless that stop is
+        the restart's own interrupt (Test-ChatRestartOwnInterrupt): the
+        record Claude Code writes when the host is killed under a question
+        or a tool permission, within 5 s before the host's exit line in
+        VS Code's log or 1 s after; the chat is then cut off mid-turn;
       - and something was lost: its last message owes an answer
         (Test-ChatRestartMid) - or a workflow or background agent it
         started, since its processes did, never reported back
-        (Select-ChatBackgroundOpen), read only for a chat the checks above
-        left in, and not for one whose last message is a finished answer
-        and whose note names no background work: its turn ended before
-        the window went.
+        (Select-ChatBackgroundOpen), read for every chat the checks above
+        left in, a finished answer last included, whatever the note's why:
+        Claude Code keeps a chat's process busy while a workflow it
+        launched runs past its turn's end.
     A last message that cannot be read decides nothing: the chat is kept
     for a later look.
     A row names its cut-off by the last message's uuid (LimitUuid), so it
@@ -862,21 +910,33 @@ function Get-ChatRestartCutOffs {
                 # workflow, which Claude Code 2.1.291 lets go on past a Stop -
                 # you stopped too, as far as anything here can tell. Work a
                 # later turn started would have left a record after it.
-                if (Test-ChatStoppedByHand $last) { continue }
-                $mid = Test-ChatRestartMid $last
-                # A finished answer last, and no background work in the note:
-                # its turn ended before the window went - a close or a quit
-                # just after one - and nothing was lost, but for a workflow
-                # that turn started seconds before, which the note has yet
-                # to say (DEFERRED.md, Continue the chats a reload
-                # stopped). Past that, the whole transcript, by the reader
-                # the overlay's background look uses: it parses only the
-                # lines that can start or end something, in a third of the
+                # ... unless it was the restart's own interrupt: killed under a
+                # question or a tool permission, Claude Code writes the same
+                # record a Stop does, a moment before the host's exit line in
+                # VS Code's log. Such a chat was waiting on you: cut off mid-turn.
+                $own = $false
+                if (Test-ChatStoppedByHand $last) {
+                    if (-not $look.ContainsKey('ExitRead')) {
+                        $x = $null
+                        [void](Get-ChatHostEndCause $hp $at.AddSeconds(-5) $Now ([ref]$x))
+                        $look.Exit = $x
+                        $look.ExitRead = $true
+                    }
+                    if (-not (Test-ChatRestartOwnInterrupt $last $look.Exit)) { continue }
+                    $own = $true
+                }
+                $mid = $own -or (Test-ChatRestartMid $last)
+                # The whole transcript, for the background work the chat's
+                # processes started and never reported (a finished answer
+                # last included, whatever the note's why: Claude Code keeps
+                # a chat's process busy while a workflow it launched runs,
+                # so the note says turn, not background - DEFERRED.md,
+                # Continue the chats a reload stopped, for the cost). By the
+                # reader the overlay's background look uses: it parses only
+                # the lines that can start or end something, in a third of the
                 # time of a read line by line - this runs on the thread the
                 # Windows panel draws on.
-                $ended = [string]$last.Type -eq 'assistant' -and [string]$last.StopReason -in 'end_turn', 'stop_sequence' -and
-                    [string](Get-ChatField $c 'why') -ne 'background'
-                if ($null -eq $look.Tasks -and -not $ended) {
+                if ($null -eq $look.Tasks) {
                     $since = ConvertTo-ChatqDate (Get-ChatField $c 'since')
                     if (-not $since) { $since = [datetime]::MinValue }
                     $scan = @{}

@@ -2,7 +2,7 @@
 
 The product ships a neutral mascot. A pack in `data/skins/<id>/` replaces the
 face, the lines and the voice; the overlay (native/overlay, Rust + Slint)
-picks it up on start or on Skin > Refresh. A character pack is kept out
+picks it up on start or on Maintenance > Skin > Refresh. A character pack is kept out
 of the public repo (private git or a zip). Same shape as the Brain: a
 folder in `data/`, installed by unzip, uninstalled by delete.
 
@@ -378,10 +378,10 @@ what the user just did and must not vanish.
 
 ## 3. Discovery and selection
 
-- At start and on Skin > Refresh the overlay reads
+- At start and on Maintenance > Skin > Refresh the overlay reads
   `data/skins/*/skin.json`; `data` is the folder `chatq-overlay.exe <data folder>`
   is given (the same one the Brain uses as `data/brain/`).
-- Right-click menu (tray and panel): `Skin > Default, My Pack, ..., Show lines in Panel view and folded, Character size >, HUD size >, Refresh, Import pack..., Export pack >`.
+- Right-click menu (tray and panel): `Maintenance > Skin > Default, My Pack, ..., Show lines in Panel view and folded, Character size >, HUD size >, Refresh, Import pack..., Export pack >`.
   The list is `name` per valid manifest, sorted, `Default` first. A tick on
   the one on show.
 - The choice is `skin: "<id>"` in `data/overlay-state.json`, next to lock,
@@ -458,7 +458,7 @@ a writer copies to start a new one.
 
 - The pack is its own git repo (private) or a zip of the folder.
 - Install: unzip or clone into `data/skins/`, so that
-  `data/skins/<id>/skin.json` exists; then Skin > Refresh, or restart.
+  `data/skins/<id>/skin.json` exists; then Maintenance > Skin > Refresh, or restart.
   Or, on Windows, import the .zip (below).
 - Uninstall: delete `data/skins/<id>/`. If it was the one on show the
   overlay logs the fallback line and shows the default.
@@ -473,7 +473,7 @@ a writer copies to start a new one.
 
 ### A pack as a .zip
 
-Windows only. In the overlay: **Skin > Import pack...** and **Skin > Export
+Windows only. In the overlay: **Maintenance > Skin > Import pack...** and **Maintenance > Skin > Export
 pack >**. In VS Code: the commands **Skin pack: import a .zip...** and
 **Skin pack: export as a .zip...**. Both run `chatq-overlay.exe` in a child
 process, so a bad zip never reaches the long-running panel.
@@ -531,7 +531,7 @@ Rename or move it, then import again.
 **An import wears the pack.** From the overlay's menu, the panel rescans and
 wears it at once. From VS Code the command line writes `skin <id>` to the
 overlay, when one is running and is this same version; if not, the message
-says to choose Skin > Refresh (from the overlay's tray icon), or the pack is
+says to choose Maintenance > Skin > Refresh (from the overlay's tray icon), or the pack is
 in the Skin menu at the next start.
 
 **Exporting.** **Export pack >** lists each pack that loads; the .zip holds
@@ -655,8 +655,9 @@ Four pieces, each pure where it can be and tested with vectors in
    kept those out after an unlabelled line); a slot that does not fill
    leaves the line out; a line over `maxChars - 5` filled gives way to
    one under, else `trim2`; the fit and `trim2` count `{chat}` cut at 24,
-   but a line that fits is said with the title whole, a turn past
-   `maxChars` wrapped onto more boxes (pick.said). Its mood is the event's `mood`, else
+   but a line that fits is said with the title whole (pick.said), a turn
+   past `maxChars` cut onto more boxes in the speech box (Speech.boxed)
+   and shown whole on the side card. Its mood is the event's `mood`, else
    `sections.events` (`talkMood[topic]`, else `sections.talk`, for small
    talk), then moodFor, held for the event's `hold` (`<n>s`, else the
    reading time) through State.say.
@@ -674,7 +675,7 @@ Four pieces, each pure where it can be and tested with vectors in
    hud.rs; 0.11.10 put it under the tile
    panel's mascot, which 0.11.11 took out): the `voice` as its `Name:`,
    in section 1's Character view `colours`; in Panel view or folded, the
-   tile panel says it at its foot: a marker, or with Skin → Show
+   tile panel says it in the strip above it: a line, or with Maintenance → Skin → Show
    lines in Panel view and folded on, a card beside the panel with the
    turn in words only, no voice name - in Panel view too the picked
    skin's, though it wears the built-in. The line is split at its line
