@@ -876,6 +876,11 @@ function ConvertTo-ChatqPhoneBoard {
               the page heads the project with no rows. Every open and cut
               row says g, its folder's key (\ as /, no trailing slash, lower
               case), '' with no cwd.
+      dirs    each such key's folder as it is on this PC ({ g: path }, / for
+              \, no trailing slash, its own case), for the page's Open in
+              VS Code on a project and a chat (tunnelFolderUrl in
+              docs/reply.html): g is lower case, and a path in another case
+              is another workspace to VS Code.
       queue   jobs queued, running, needing input, and failed in the last
               12 hours, with "sends" as chatqlist has it - or what the
               watcher holds one back for (Format-ChatOverlayDeferral)
@@ -954,6 +959,13 @@ function ConvertTo-ChatqPhoneBoard {
         param([string]$p)
         Get-ChatFolderKey $p
     }
+    # the folder itself by that key (dirs), the first one seen for it
+    $dirs = [ordered]@{}
+    $dirOf = {
+        param([string]$g, [string]$p)
+        $d = $p.Trim().TrimEnd('\', '/') -replace '\\', '/'
+        if ($g -and $d -and -not $dirs.Contains($g)) { $dirs[$g] = $d }
+    }
     $more = 0
     $open = [System.Collections.Generic.List[object]]::new()
     $cut = [System.Collections.Generic.List[object]]::new()
@@ -983,6 +995,7 @@ function ConvertTo-ChatqPhoneBoard {
             # tooltip and -Print say it
             if ($au -and [string](Get-ChatField $au 'long')) { $crow['al'] = [string](Get-ChatField $au 'long') }
             & $modeOf $r $crow
+            & $dirOf $crow['g'] $cwd
             $cut.Add($crow)
             continue
         }
@@ -1002,6 +1015,7 @@ function ConvertTo-ChatqPhoneBoard {
         # the question it waits on, every option with its description
         if ($ask) { $row['ask'] = $ask }
         & $modeOf $r $row
+        & $dirOf $row['g'] $cwd
         $open.Add($row)
     }
     $queue = [System.Collections.Generic.List[object]]::new()
@@ -1074,10 +1088,11 @@ function ConvertTo-ChatqPhoneBoard {
         $rowG[$wg] = $true
         $wn = Split-Path $wc -Leaf
         $wins.Add([ordered]@{ n = $(if ($wn) { $wn } else { $wc }); g = $wg })
+        & $dirOf $wg $wc
     }
     $body = [ordered]@{
         v = 3; kind = 'board'; ref = ''; ts = 0; host = ''; cap = ''; newMode = ''; listen = ''; until = $null; compose = $true; from = $From; left = 0
-        usage = @($usage); open = @($open.ToArray()); cut = @($cut.ToArray()); windows = @($wins.ToArray()); queue = @($queue.ToArray()); recent = @($recent.ToArray()); folders = @($fold.ToArray()); more = $more
+        usage = @($usage); open = @($open.ToArray()); cut = @($cut.ToArray()); windows = @($wins.ToArray()); dirs = $dirs; queue = @($queue.ToArray()); recent = @($recent.ToArray()); folders = @($fold.ToArray()); more = $more
     }
     return [pscustomobject]@{ Body = $body; Items = $items.ToArray() }
 }

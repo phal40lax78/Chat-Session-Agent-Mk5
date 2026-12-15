@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.5.2 — The phone board opens a chat's folder in VS Code
+
+- **Open in VS Code, on a project and a chat.** With `chatnotify -Tunnel
+  <name>` set, each project's header on the phone's board has **VS
+  Code**, and a chat's view has **Open in VS Code**: both open that
+  folder of this PC, `https://vscode.dev/tunnel/<name>/c:/...`, in a new
+  tab, where the Claude Code panel lists that folder's chats. The foot's
+  link still opens the PC with no folder.
+- **How the folder gets there.** The board now carries `dirs`, each
+  project's folder in its own case
+  ([ConvertTo-ChatqPhoneBoard](src/phone-board.ps1)); the page puts it
+  after the tunnel's address, each part escaped (`tunnelFolderUrl` in
+  [docs/reply.html](docs/reply.html)). It travels sealed, with the board
+  only, as the tunnel's name does. An older chat's link is made from the
+  parent and name its row already had.
+- **Where there is no link.** With no tunnel named; a chat with no
+  folder; a Recent or queue row whose chat the board does not show; a
+  folder on a share (`\\pc\x`).
+- **Checked on a real tunnel and phone on 2026-12-15** for the address's
+  form: `/c:/...` and `/C:/...` open the folder, `/c/...` does not, and
+  the Claude Code panel draws there (TESTING.md, "The board's tunnel
+  link"). The links themselves are proved on Tier 0 only so far.
+- **The phone's page has to be 1.5.2's.** An older page shows the board
+  as before, with no folder links and no error.
+
 ## 1.5.1 — The hooks run native, and the phone board opens this PC in VS Code
 
 - **The question hook and the permit bridge run native.** Wherever a

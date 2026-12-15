@@ -272,6 +272,9 @@ a.linkish[hidden] { display: none; }
 /* a project's header (the open chats are grouped by project), the project
    line's colour, as in Character view */
 .shead[data-proj] { color: var(--q-proj); }
+/* a project's Open in VS Code, after the rule: the header's own letters,
+   and room for a thumb without making the header taller */
+.shead a.linkish { order: 1; padding: 8px 6px; margin: -8px 0; }
 .row {
     display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 10px 14px 10px 10px; text-align: left;
     border: 0; border-left: 3px solid var(--c, var(--idle)); border-radius: 0; background: var(--row); color: var(--fg); font: inherit;
@@ -661,7 +664,7 @@ a.linkish[hidden] { display: none; }
     <p id="cKicker" class="kicker" hidden></p>
     <div id="cHead" class="row qhead"><span class="rm"><span id="cProj" class="rj" hidden></span><span class="qline"><span id="cBadge" class="qb" hidden></span><h1 id="cTitle" class="title"></h1></span></span></div>
     <p id="cMeta" class="meta"></p>
-    <div class="cline"><span id="cMode" class="mchip"></span><span id="cState"></span></div>
+    <div class="cline"><span id="cMode" class="mchip"></span><span id="cState"></span><a id="cTunnel" class="linkish" target="_blank" rel="noopener noreferrer" hidden>Open in VS Code</a></div>
     <div class="talk">
         <p id="cWho" class="who you" hidden>YOU</p>
         <p id="cPrompt" class="cprompt msg sent" hidden></p>
@@ -1951,13 +1954,36 @@ var ChatqBoard = (function () {
     // page holds no address of its own, so it comes whole and is checked
     // here: vscode.dev over TLS, /tunnel/ and one name
     // ($script:ChatqTunnelNameRx), nothing more. '' with none, or one that
-    // is anything else. The PC alone, no folder: which form of a Windows
-    // path vscode.dev takes was never checked on a real tunnel.
+    // is anything else. The PC alone, no folder.
     function tunnelUrl(b) {
         var s = b && typeof b.tunnel === 'string' ? b.tunnel : '', u;
         try { u = new URL(s); } catch (e) { return ''; }
         if (u.protocol !== 'https:' || u.hostname !== 'vscode.dev' || u.port || u.username || u.password || u.search || u.hash) return '';
         return /^\/tunnel\/[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/.test(u.pathname) ? u.href : '';
+    }
+    // The same link to one folder of the PC: the tunnel's address, then the
+    // folder's path. A Windows path goes as /c:/Users/x - a real tunnel
+    // took that and /C:/, not /c/ (TESTING.md "The board's tunnel link") -
+    // and a path from / as it is; each part escaped, so nothing in a
+    // folder's name ends the path or starts a query. '' with no tunnel, no
+    // folder, a path with no root (a share's \\pc\x too), or one with an
+    // empty part, . or .. in it.
+    function tunnelFolderUrl(b, dir) {
+        var base = tunnelUrl(b), s = typeof dir === 'string' ? dir.replace(/\\/g, '/').replace(/\/+$/, '') : '';
+        var m = /^([A-Za-z]:)?\/(.+)$/.exec(s);
+        if (!base || !m) return '';
+        var parts = m[2].split('/');
+        if (parts.some(function (x) { return !x || x === '.' || x === '..'; })) return '';
+        return base + '/' + (m[1] ? m[1] + '/' : '') + parts.map(encodeURIComponent).join('/');
+    }
+    // A row's folder on the PC: its project's, as the board says it by the
+    // row's key (b.dirs, the path in its own case - g is lower case, and a
+    // path in another case is another workspace to VS Code); an older
+    // chat's from its own parent and name. '' when the PC said neither.
+    function rowDir(b, r) {
+        var d = b && b.dirs, g = r && r.g;
+        if (g && d && typeof d === 'object' && Object.prototype.hasOwnProperty.call(d, g) && typeof d[g] === 'string') return d[g];
+        return r && typeof r.w === 'string' && r.w && typeof r.f === 'string' && r.f ? r.w.replace(/[\\\/]+$/, '') + '/' + r.f : '';
     }
     // The usage lines: one per window, the provider named on its first,
     // the reset when it is limited, "as of" when the figure is an hour old
@@ -2148,7 +2174,7 @@ var ChatqBoard = (function () {
         sameBytes: sameBytes, inflateRaw: inflateRaw, canInflate: canInflate, openDown: openDown, pollUrl: pollUrl, parseFeed: parseFeed,
         attachmentCheck: attachmentCheck, inlineSpans: inlineSpans, mdBlocks: mdBlocks, answerModel: answerModel, bubbleModel: bubbleModel, answerText: answerText,
         hhmm: hhmm, ageText: ageText, sections: sections, projects: projects, olderRows: olderRows, rowSign: rowSign, rowView: rowView, whereText: whereText, norm: norm, filterRows: filterRows,
-        chatOfJob: chatOfJob, chatActions: chatActions, stateLine: stateLine, modeText: modeText, listenText: listenText, tunnelUrl: tunnelUrl,
+        chatOfJob: chatOfJob, chatActions: chatActions, stateLine: stateLine, modeText: modeText, listenText: listenText, tunnelUrl: tunnelUrl, tunnelFolderUrl: tunnelFolderUrl, rowDir: rowDir,
         usageLines: usageLines, notices: notices, cardText: cardText, answerHead: answerHead, cutText: cutText, askView: askView,
         whyText: whyText, answerState: answerState, answerDraft: answerDraft, pickOption: pickOption, pickOther: pickOther, typeOther: typeOther,
         answerWire: answerWire, answerForm: answerForm, cleanOther: cleanOther
@@ -3412,6 +3438,15 @@ var ChatqBoard = (function () {
             any = true;
             var ph = el('p', 'shead', g.name);
             ph.setAttribute('data-proj', g.key);
+            // the project's folder in VS Code, through the PC's tunnel
+            var pu = B.tunnelFolderUrl(bd.b, B.rowDir(bd.b, { g: g.key }));
+            if (pu) {
+                var pa = el('a', 'linkish', 'VS Code');
+                pa.href = pu;
+                pa.target = '_blank';
+                pa.rel = 'noopener noreferrer';
+                ph.appendChild(pa);
+            }
             list.appendChild(ph);
             g.rows.forEach(function (c) { list.appendChild(rowEl(c.sec, c.type, c.row, true)); });
         });
@@ -3513,6 +3548,8 @@ var ChatqBoard = (function () {
         $('cKicker').hidden = true;
         $('cBadge').hidden = true;
         $('cProj').hidden = true;
+        $('cTunnel').hidden = true;
+        $('cTunnel').removeAttribute('href');
         $('cHead').removeAttribute('data-sec');
         $('cPrompt').hidden = true;
         $('cWho').hidden = true;
@@ -3558,6 +3595,10 @@ var ChatqBoard = (function () {
         $('cMeta').textContent = meta.join(' \u00b7 ');
         $('cMode').textContent = B.modeText(b, false, chat, type === 'queue' ? row : null);
         $('cState').textContent = B.stateLine(type, row);
+        // the chat's folder in VS Code, where the PC named a tunnel and
+        // the board says the folder
+        var tu = B.tunnelFolderUrl(b, B.rowDir(b, chat));
+        if (tu) { $('cTunnel').href = tu; $('cTunnel').hidden = false; }
         if (type === 'open' && row.prompt) { $('cPrompt').textContent = row.prompt; $('cPrompt').hidden = false; $('cWho').hidden = false; }
         // the question it waits on, every option with its description
         if (type === 'open' && row.state === 'waiting') drawAsk('cAsk', row.ask);

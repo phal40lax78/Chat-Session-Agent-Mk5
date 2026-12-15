@@ -1905,28 +1905,31 @@ The setup window has it too: **VS Code tunnel on this PC**, under
 Replies; emptied, it is off.
 
 The board's foot then has **Open in VS Code**, which opens
-`https://vscode.dev/tunnel/my-pc` in a new tab. An alert wakes the
-phone, the board does the quick thing, and the link is one tap to the
-rest.
+`https://vscode.dev/tunnel/my-pc` in a new tab. Each project's header
+has **VS Code** too, and a chat's view **Open in VS Code**: those open
+that chat's folder (`.../my-pc/c:/Users/you/proj`), where the Claude
+Code panel lists the folder's chats. An alert wakes the phone, the board
+does the quick thing, and the link is one tap to the rest.
 
 - **chatq does not start the tunnel**, sign in to it or keep the PC
   awake for it. Start it yourself: `code tunnel`, or `code tunnel service
   install` to have it there after a restart. The link is only as good as
   the tunnel: with none running, vscode.dev says so.
-- **The link opens the PC, not the chat.** vscode.dev's documented
+- **The link opens a folder, not the chat.** vscode.dev's documented
   address takes a machine and a folder, nothing that names a file, a
-  command or a chat, and the folder half was not tried with a Windows
-  path yet (FUTURE_WORK.md, "The board's tunnel link: a chat's own
-  folder").
-- **The name travels sealed.** It goes on the board alone, through the
-  down topic, never in a push's text or link, which Join and ntfy can
-  read. The tap itself is an ordinary visit to vscode.dev, sent with no
+  command or a chat. A chat with no folder, a Recent or queue row whose
+  chat the board does not show, and a folder on a share (`\\pc\x`) get
+  no link of their own; the foot's still opens the PC.
+- **The name and the folders travel sealed.** They go on the board
+  alone, through the down topic, never in a push's text or link, which
+  Join and ntfy can read. The tap itself is an ordinary visit to vscode.dev, sent with no
   referrer; what you do there is under your GitHub or Microsoft sign-in,
   not the phone's pairing, so the phone's key gains nothing.
-- **In the tunnel's window the Claude Code and Codex panels may not
-  draw** on a phone's browser (reported in their issue trackers through
-  2026; not tried here). The terminal is the way that does not depend on
-  them: `claude --resume` there.
+- **In the tunnel's window the Claude Code panel drew** on a phone
+  (Android, Brave) when tried on 2026-12-15; reports in the panels'
+  issue trackers through 2026 say it, or Codex's, may not on others. The
+  terminal is the way that does not depend on them: `claude --resume`
+  there.
 - **chatq's extension is not in that window.** It runs on the PC's own
   VS Code only (`extensionKind` `ui`, no web build); the board is chatq's
   phone side.
