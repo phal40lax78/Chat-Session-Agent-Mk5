@@ -20,7 +20,7 @@ Then type chat for the cheat sheet. Everything else is in README.md.
 # handing back what you already had. extension/package.json carries the same
 # version: the extension installs this copy by it, and extension/build.js
 # refuses to pack the two apart.
-$script:ChatVersion = '1.5.2'
+$script:ChatVersion = '1.6.6'
 
 # The tool's folder and this file, read here once and never inside a function:
 # data/ sits in that folder, and the profile line, the watcher and the overlay
@@ -39,7 +39,7 @@ if (-not $PSScriptRoot) {
     Write-Host '  be loaded from its file:  . "C:\path\to\Chat-Session-Agent-Mk5.ps1"' -ForegroundColor DarkGray
     return
 }
-$chatParts = 'core', 'shell', 'icon', 'providers', 'chatrm', 'discoverability', 'queue', 'codex-appserver', 'live-chats', 'alerts', 'phone', 'phone-extras', 'permit', 'ask', 'phone-down', 'phone-board', 'watcher', 'commands', 'phone-setup', 'overlay-data', 'overlay-windows', 'console', 'overlay-mac', 'overlay', 'overlay-host', 'auto-continue', 'host-work'
+$chatParts = 'core', 'shell', 'providers', 'chatrm', 'discoverability', 'queue', 'codex-appserver', 'live-chats', 'alerts', 'phone', 'phone-extras', 'permit', 'ask', 'phone-down', 'phone-board', 'watcher', 'commands', 'phone-setup', 'overlay-data', 'overlay-mac', 'overlay', 'overlay-host', 'auto-continue', 'host-work'
 # .NET's own file test, not Test-Path: the cmdlet loads a module of its
 # own, a few MB a profile's load (below) would not otherwise spend
 $chatMissing = @($chatParts | Where-Object { -not [System.IO.File]::Exists([System.IO.Path]::Combine($PSScriptRoot, 'src', "$_.ps1")) })
@@ -80,23 +80,20 @@ if ($MyInvocation.InvocationName -eq '.' -and -not $env:CHATQ_WATCHER -and -not 
     }
     Remove-Variable chatLazy -EA SilentlyContinue
 }
-# A shell never draws the panel or the console, and nothing it runs calls
-# into their three parts: they load only where CHATQ_ALLPARTS is set - the
-# launch of the overlay, or of the phone setup's window, sets it and drops it
-# once loaded, and the tests set it for the whole run. Not where
-# CHATQ_OVERLAY is: that says only no key bindings and no watches, for the
+# A shell never draws the Mac's panel, and nothing it runs calls into its
+# part: it loads only where CHATQ_ALLPARTS is set - the Mac host's launch sets
+# it and drops it once loaded, and the tests set it for the whole run. Not
+# where CHATQ_OVERLAY is: that says only no key bindings and no watches, for the
 # processes the overlay starts, the question hook, the permission bridge,
 # the phone's sender and the extension's runs, none of which draws either.
-# Each is lighter for it, a shell and the watcher too: 8 MB less .NET heap,
+# Each is lighter for it, a shell and the watcher too (measured when the
+# panel's and the console's parts were there as well: 8 MB less .NET heap,
 # 10 to 44 MB less memory by how much the PC has free, and 0.1 to 0.2 s less
-# to load. All 27 are looked for above, so a broken copy still shows.
+# to load). All 24 are looked for above, so a broken copy still shows.
 # The Rust host's start (Watch-ChatOverlayRustStart) runs without
-# CHATQ_ALLPARTS: it draws nothing of its own. Its console is a process of
-# its own, which loads every part (Start-ChatConsoleHost, console.rs). No
-# role for it: by the self-test's reach (below) Start-ChatConsoleHost
-# reaches 26 of the 27 parts, and a load without the one left,
-# overlay-mac, was 14 ms and 0.4 MB lighter under 5.1 -STA (median of 7,
-# 2026-11-28): less than the run-to-run spread.
+# CHATQ_ALLPARTS: it draws nothing of its own. Its console is the exe's own
+# --console mode, not a PowerShell process, since the WPF console went (C5,
+# docs/console-slint-spec.md 9).
 # A process that runs one thing loads only the parts that thing reaches:
 # the permission bridge, alive as long as a queued run, and the question
 # hook, one for each question held. CHATQ_ROLE names it, ahead of
@@ -118,8 +115,8 @@ if ($MyInvocation.InvocationName -eq '.' -and -not $env:CHATQ_WATCHER -and -not 
 # floor is most of its figure.
 # The Rust host's acting steps (ostep-act, SPEC 3.10) reach the headless
 # host's panel verbs (Invoke-ChatOverlayPanelVerb), whose auto-chip alone
-# brings in most of the rest: all but the icon, the phone's setup, the
-# overlay's launch and the three parts of its windows.
+# brings in most of the rest: all but the phone's setup, the
+# overlay's launch and the Mac's part.
 $chatRoles = @{
     permit      = 'core', 'shell', 'queue', 'live-chats', 'alerts', 'phone', 'phone-extras', 'permit', 'phone-down', 'overlay-data'
     ask         = 'core', 'shell', 'providers', 'chatrm', 'discoverability', 'queue', 'live-chats', 'alerts', 'phone', 'phone-extras', 'permit', 'ask', 'phone-down', 'phone-board', 'watcher', 'commands', 'overlay-data'
@@ -130,23 +127,16 @@ $chatRole = [string]$env:CHATQ_ROLE
 Remove-Item -LiteralPath 'env:CHATQ_ROLE' -EA SilentlyContinue
 if (-not $chatRoles.ContainsKey($chatRole)) { $chatRole = '' }
 if ($chatRole) { $chatParts = @($chatParts | Where-Object { $_ -in $chatRoles[$chatRole] }) }
-elseif (-not $env:CHATQ_ALLPARTS) { $chatParts = @($chatParts | Where-Object { $_ -notin 'overlay-windows', 'console', 'overlay-mac' }) }
+elseif (-not $env:CHATQ_ALLPARTS) { $chatParts = @($chatParts | Where-Object { $_ -ne 'overlay-mac' }) }
 foreach ($chatPart in $chatParts) { . (Join-Path (Join-Path $PSScriptRoot 'src') "$chatPart.ps1") }
 Remove-Variable chatParts, chatMissing, chatPart, chatRoles -EA SilentlyContinue
 # A copy from before that - an overlay restarting itself onto this one, a
 # terminal opened before it - starts the overlay with CHATQ_OVERLAY alone
-# and calls its host by name, which a load like that leaves out: started
-# again from here, the way this copy starts it. A second load in that
-# terminal's 10 s wait, which on a PC short of memory may say the overlay did
-# not start just before it does. Why it could not is thrown, for that
-# launch's catch to log: said, it would go to this hidden window. The phone
-# setup's window does the same, in Show-ChatqPhoneSetup.
+# and calls its host by name: Start-ChatOverlayHost (src/overlay.ps1) starts
+# the Rust host, and the Mac's name, which this load leaves out, is it too.
+# A second load in that terminal's 10 s wait, which on a PC short of memory
+# may say the overlay did not start just before it does.
 if ($env:CHATQ_OVERLAY -and -not $env:CHATQ_ALLPARTS) {
-    function Start-ChatOverlayHost {
-        param([string]$Open = '')
-        $said = @(Start-ChatOverlayProcess -Open $Open 6>&1)
-        if ($said[-1] -ne $true) { throw (@($said | Where-Object { $_ -is [Management.Automation.InformationRecord] } | ForEach-Object { "$_".Trim() }) -join ' ') }
-    }
     function Start-ChatOverlayMacHost { Start-ChatOverlayHost }
 }
 

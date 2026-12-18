@@ -6,13 +6,13 @@
 # compaction and the memory restart, and its news for you - the ask, low
 # memory, a delete's or a reload's outcome. The Rust host is the only host
 # on Windows (Start-ChatOverlayProcess) and runs the steps below in a
-# process of its own; the console (Start-ChatConsoleHost) is the one
-# window left that draws with the WPF kit (src/overlay-windows.ps1).
+# process of its own; the console (Start-ChatConsoleHost (removed at C5)) is the one
+# window left that drew with the WPF kit (src/overlay-windows.ps1, removed at C5).
 # Nothing here touches a WPF or WinForms type unless a tray is there to
 # show a balloon in, so this part loads where the panel's do not.
 
 # The native panel's own word back: what it has seen, and whether something
-# there is under way (Read-ChatOverlayUi)
+# there is under way (Read-ChatOverlayUi (removed at C5))
 $script:ChatOverlayUiPath = Join-Path $script:ChatqData 'overlay-ui.json'
 # a row's hover card, as the panel asked for it (card <key>):
 # { key; at; model } - Get-ChatOverlayCardModel's, its masking unchanged
@@ -108,9 +108,9 @@ function Show-ChatOverlayBalloon {
     timer's passes run on meanwhile, and the ask, the tray's word or
     auto-continue's would put theirs over "Closed until you next sign in"
     before it is read. The console's window
-    (Open-ChatOverlayHeadlessConsole) has no tray: its balloons are events
-    of its own process's (Start-ChatConsoleHost), sent on to the Rust host
-    in console-ui.json for the panel (Save-ChatConsoleUi).
+    (Open-ChatOverlayHeadlessConsole (removed at C5)) has no tray: its balloons are events
+    of its own process's (Start-ChatConsoleHost (removed at C5)), sent on to the Rust host
+    in console-ui.json for the panel (Save-ChatConsoleUi (removed at C5)).
     #>
     param($H, [string]$Text, [string]$Title = 'Mk.5', [int]$Ms = 6000, [string]$Icon = 'None', [string]$Kind = '', [string[]]$Keys = @())
     if (-not $H -or -not $Text) { return }
@@ -257,7 +257,7 @@ function Get-ChatOverlayOpenSay {
     Keep - how many seconds it stays once said, 0 while the open runs.
     -State busy (-Seconds so far), done (-Code, its child's exit), behind
     (opened, but its window could not be brought to the front -
-    Invoke-ChatOverlayRaise), late (no answer in 60 s) or nostart (its
+    Invoke-ChatOverlayRaise (removed at C5)), late (no answer in 60 s) or nostart (its
     child did not start). Pure.
     #>
     param([string]$Title, [string]$State, [int]$Code = 0, [int]$Seconds = 0)
@@ -306,7 +306,7 @@ function Remove-ChatOverlayRow {
     A row's chat deleted for good, as chatrm does (Remove-ChatSessionById,
     which asks the registry again as it acts): what both hosts' delete
     does once its "sure?" is answered - the WPF chip's
-    (Invoke-ChatOverlayDeleteChip) and the native panel's verb
+    (Invoke-ChatOverlayDeleteChip (removed at C5)) and the native panel's verb
     (Invoke-ChatOverlayPanelVerb). -Archive moves it to data/archive
     instead (the same call, as chatarchive does), its open tab asked to
     close. Gone, it takes its unread dot with it, and the recent list is
@@ -334,7 +334,7 @@ function Remove-ChatOverlayRow {
 function Add-ChatOverlayEvent {
     <#
     One piece of news for a panel in a process of its own: in the
-    snapshot's events until 10 minutes on (Update-ChatOverlayEvents). Ids
+    snapshot's events until 10 minutes on (Update-ChatOverlayEvents (removed at C5)). Ids
     run on from the host's start, so two hosts' never meet. -Data's keys go
     in sorted, so the snapshot of one event reads the same each time.
     #>
@@ -346,30 +346,10 @@ function Add-ChatOverlayEvent {
     $H.Events.Add([pscustomobject]$e)
 }
 
-function Update-ChatOverlayEvents {
-    # each pass: the news the panel has seen, or 10 minutes old, dropped
-    param($H, $Ui, [datetime]$Now = (Get-Date))
-    $seen = @{}
-    foreach ($s in @(Get-ChatField $Ui 'seen')) { if ($s) { $seen[[string]$s] = $true } }
-    $cut = ConvertTo-ChatOverlayMs $Now.AddMinutes(-10)
-    for ($i = $H.Events.Count - 1; $i -ge 0; $i--) {
-        $e = $H.Events[$i]
-        if ($seen[[string]$e.id] -or [int64]$e.at -lt $cut) { $H.Events.RemoveAt($i) }
-    }
-}
-
-function Read-ChatOverlayUi {
-    # The native panel's word back, data/overlay-ui.json (native/overlay/src/ui.rs):
-    # { at; underWay; seen; done; rect }. Of it the console reads rect: where
-    # the panel is, x y width height in screen pixels, which the console
-    # opens over (Open-ChatOverlayHeadlessConsole). $null while there is none.
-    return (Read-ChatqJson $script:ChatOverlayUiPath)
-}
-
 function Receive-ChatOverlayCheckLine {
     # The checker's stdin, its host's pipe (Start-ChatOverlayCheckHost): a
     # line if one has come, '' while none has, $null once it has ended - its
-    # host gone, or telling it to go. Read as Receive-ChatConsoleLine reads
+    # host gone, or telling it to go. Read as Receive-ChatConsoleLine (removed at C5) reads
     # the console's: one ReadLineAsync, looked at, never waited on.
     param($S)
     if ($script:ChatOverlayCheckInSeam) { return (& $script:ChatOverlayCheckInSeam) }   # tests
@@ -479,7 +459,7 @@ function Find-ChatOverlayRow {
 
 function Add-ChatOverlaySaid {
     # the said marker, with no window to draw it in: an event of kind said
-    # for the native panel to draw, as Set-ChatOverlayOpenSay draws it on the WPF one -
+    # for the native panel to draw, as Set-ChatOverlayOpenSay (removed at C5) draws it on the WPF one -
     # said, its Kind; text and tone; ms, how long it stays (its Keep); and
     # about, the key of the row it is about, whose card says it too
     param($H, $Say, [string]$About = '')
@@ -499,7 +479,7 @@ function Invoke-ChatOverlayPanelVerb {
                               the panel's open child ended so, and its
                               window was looked for (front, behind, none,
                               looking): the unread dot goes on 0, 25, 40 and
-                              41 (as Update-ChatOverlayOpen), the tray's words
+                              41 (as Update-ChatOverlayOpen (removed at C5)), the tray's words
                               (Get-ChatOverlayOpenBalloon) a balloon, and
                               Get-ChatOverlayOpenSay's the said marker
       opened <key> behind|late|nostart
@@ -543,7 +523,7 @@ function Invoke-ChatOverlayPanelVerb {
                 }
                 $code = [int]$w[2]
                 # the panel's look for its window (open.rs, as
-                # Start-ChatOverlayRaise): in front, an end that says its window
+                # Start-ChatOverlayRaise (removed at C5)): in front, an end that says its window
                 # was not brought forward says what it does in front instead
                 $look = if ($w.Count -gt 3) { $w[3] } else { 'none' }
                 $sid = if ($row) { [string](Get-ChatField $row 'sessionId') } elseif ($key -like 's:*') { $key.Substring(2) } else { '' }
@@ -558,7 +538,7 @@ function Invoke-ChatOverlayPanelVerb {
             }
             'config' {
                 # a setting of the panel's box, kept as the WPF box keeps it
-                # (Save-ChatOverlaySetting): config.json's overlay section
+                # (Save-ChatOverlaySetting (removed at C5)): config.json's overlay section
                 $name = $w[1]
                 $value = switch -CaseSensitive ($name) {
                     'opacity' { [Math]::Round([Math]::Min(1.0, [Math]::Max(0.3, [double]::Parse($w[2], [cultureinfo]::InvariantCulture))), 2) }
@@ -646,6 +626,41 @@ function Set-ChatOverlayCrashVerb {
     }
     catch { Write-ChatOverlayLog "settings: $($_.Exception.Message)" }
     return $set
+}
+
+function Set-ChatOverlaySaverPlugin {
+    <#
+    The op saver-plugin (Invoke-ChatOverlayActStep): the plugin chatq-ask put
+    as data/setup/choices.json's tokenSaver says, by the same install and
+    uninstall the checkpoint's -Checkpoint off uses (Invoke-ChatqCheckpointCommand):
+    Get-ChatqPluginWant, then Uninstall-ChatqAskHook when nothing is wanted,
+    else Install-ChatqAskHook -Want. On success data/ask/hook.json keeps the
+    version, as Sync-ChatqAskHook does, so the next watcher start runs no
+    claude. @{ ok; plugin; say }, plugin installed, updated (chatq-ask was
+    there for the questions or the checkpoint), removed, blocked (a policy
+    that allows managed hooks only) or failed.
+    Q12 of docs/maintenance-spec.md 11.3, the saver switch's way to chatq-ask's
+    writer (8.4): PowerShell beyond the writer's entry (8.3) that Q2 accepted,
+    ported with it at M8 (docs/rust-port-spec.md, Sync-ChatqAskHook's row).
+    #>
+    $want = Get-ChatqPluginWant
+    if (-not $want.Any) {
+        $r = Uninstall-ChatqAskHook
+        if (-not $r.Ok) { return [ordered]@{ ok = $false; plugin = 'failed'; say = [string]$r.Say } }
+        return [ordered]@{ ok = $true; plugin = 'removed'; say = 'the token saver hook is removed with the Claude Code plugin chatq-ask' }
+    }
+    # what holds the plugin without the saver: updated, not installed
+    $others = Get-ChatqPluginWant -Saver $false
+    $r = Install-ChatqAskHook -Want $want
+    if (-not $r.Ok) {
+        return [ordered]@{ ok = $false; plugin = $(if (Get-ChatField $r 'Blocked') { 'blocked' } else { 'failed' }); say = [string]$r.Say }
+    }
+    New-ChatqDir $script:ChatqAskDir
+    Save-ChatqJson (Join-Path $script:ChatqAskDir 'hook.json') ([pscustomobject]@{ version = (Get-ChatqAskPluginVersion $want); at = (Get-ChatqStamp) })
+    if ($others.Any) {
+        return [ordered]@{ ok = $true; plugin = 'updated'; say = 'the Claude Code plugin chatq-ask is updated - new chats have the token saver as chosen; reload a VS Code window for the chats open in it' }
+    }
+    return [ordered]@{ ok = $true; plugin = 'installed'; say = 'the token saver hook is installed as the Claude Code plugin chatq-ask - new chats have it; reload a VS Code window for the chats open in it' }
 }
 
 function Invoke-ChatOverlayActStep {
@@ -737,7 +752,7 @@ function Invoke-ChatOverlayActStep {
                 watches its own. Done: always. request {watcher}
       console-index
                 the Slint console's index sync (K51; the WPF console's is
-                Start-ChatConsoleIndexSync): Sync-ChatIndex for claude and
+                Start-ChatConsoleIndexSync (removed at C5)): Sync-ChatIndex for claude and
                 codex, as the console's own hidden Windows PowerShell ran
                 it. The console asks it for when the index file is 10 minutes
                 old, and never more than once in 10 minutes. Done: always.
@@ -753,6 +768,12 @@ function Invoke-ChatOverlayActStep {
                 watcher asked for when it stands, and the switch's notice
                 (Show-ChatOverlayAutoNotice). Done: always. request
                 {standing}
+      saver-plugin
+                the token saver switch's part (native/overlay/src/maint/hook/saver.rs,
+                docs/maintenance-spec.md 8.4): Set-ChatOverlaySaverPlugin puts
+                the plugin chatq-ask as data/setup/choices.json's tokenSaver says,
+                no args. Done: the plugin is as chosen. request {plugin, say}:
+                installed, updated, removed, blocked or failed, and the words
     Returns {done, say, request}; request is $null but for live-alert's
     and the own acts'.
     #>
@@ -902,6 +923,11 @@ function Invoke-ChatOverlayActStep {
         $done = [bool]$r.Done
         $request = $r.Request
     }
+    elseif ($Op -ceq 'saver-plugin') {
+        $r = Set-ChatOverlaySaverPlugin
+        $done = [bool]$r.ok
+        $request = [ordered]@{ plugin = [string]$r.plugin; say = [string]$r.say }
+    }
     elseif ($Op -ceq 'startup') {
         $standing = $false
         try { $standing = [bool](Start-ChatqReplyStanding); if ($standing) { $null = Request-ChatqWatcher } } catch {}
@@ -928,7 +954,7 @@ function New-ChatOverlayConsoleAnswer {
 function Invoke-ChatOverlayConsoleSend {
     <#
     The Slint console's Send where its own process may not write the job
-    (native/overlay/src/console/send.rs): Invoke-ChatConsoleSend's
+    (native/overlay/src/console/send.rs): Invoke-ChatConsoleSend (removed at C5)'s
     New-ChatqJob and the words of its status line, with the screen left out -
     the staged files go in (-MoveSources), the box and the staged dirs are
     the console's to empty. args.kind chat or new; for a chat args.id,
@@ -952,7 +978,7 @@ function Invoke-ChatOverlayConsoleSend {
     else {
         $row = Get-ChatqRowById ([string]$A.id) ([string]$A.provider) ([string]$A.path) ([string]$A.cwd)
         if (-not $row) {
-            # Get-ChatConsoleMissingSay: a new chat not made yet, or one the
+            # Get-ChatConsoleMissingSay (removed at C5): a new chat not made yet, or one the
             # index has not seen
             $first = @(Get-ChatqJobs | Where-Object { $_.kind -eq 'new' -and $_.sessionId -eq [string]$A.id -and $_.state -in 'queued', 'running' })[0]
             $text = if ($first) { "this chat is made when #$($first.seq) runs - write to it after that" }
@@ -975,7 +1001,7 @@ function Invoke-ChatOverlayConsoleSend {
 function Invoke-ChatOverlayConsoleJob {
     <#
     A job button of the Slint console's details pane
-    (native/overlay/src/console/send.rs), Invoke-ChatConsoleJobAction's own
+    (native/overlay/src/console/send.rs), Invoke-ChatConsoleJobAction (removed at C5)'s own
     words: args.id the job's id (Find-ChatqJob -Exact), args.act now, first,
     cancel, requeue, mode, model or save; args.value the chip's mode or
     model, '' for the chat's own; args.text the edited prompt. Done: the act
@@ -1362,21 +1388,6 @@ function Invoke-ChatOverlayActLook {
         jobs       = $null -eq $ctx.JobsSig
         next       = $(if ($next) { ConvertTo-ChatOverlayMs $next } else { $null })
         error      = $err
-    }
-}
-
-function New-ChatOverlayHeadlessState {
-    # what the console's process keeps (Start-ChatConsoleHost): the names the
-    # moved news functions read off a WPF host's (New-ChatOverlayHostState),
-    # and its own
-    $now = Get-Date
-    @{
-        Ctx = $null; Tray = $null; Menu = @{}; Closing = $false
-        BalloonKind = $null; BalloonKeys = @(); AskRequest = $null; AskMenuKeys = @()
-        Events = [System.Collections.Generic.List[object]]::new(); EventBase = (ConvertTo-ChatOverlayMs $now); EventN = 0; Snap = $null
-        # the console's own process keeps this state too, Standalone: its
-        # window (Console), its waits' timer (ConWake)
-        Standalone = $false; Console = $null; ConWake = $null
     }
 }
 

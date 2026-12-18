@@ -994,7 +994,7 @@ function Get-ChatqAskHookPsLine {
     # launcher, absolute, forward slashes, double quotes. It is what the
     # question hook's command is with no chatqd (below), what stands behind
     # the native wrapper, what -Manual prints and what the checkpoint hook
-    # starts (docs/m8-spec.md 4.3)
+    # starts (native/SPEC.md 5.5.3)
     $ps = Join-Path $(if ($env:SystemRoot) { $env:SystemRoot } else { 'C:\Windows' }) 'System32\WindowsPowerShell\v1.0\powershell.exe'
     if (-not $script:ChatqIsWindows) { $ps = (Get-Process -Id $PID).Path }
     $launcher = Join-Path (Join-Path $script:ChatRoot 'src') 'ask-hook.ps1'
@@ -1010,7 +1010,7 @@ function Get-ChatqAskHookCommand {
     by a later update while an old chat still holds this command); no stdin
     is read before either. Otherwise the PowerShell line alone. Paths in
     single quotes, forward slashes, no dollar brace (the plugin's placeholder
-    substitution has nothing to take). docs/m8-spec.md 4.3.
+    substitution has nothing to take). native/SPEC.md 5.5.3.
     #>
     $ps = Get-ChatqAskHookPsLine
     $eng = Get-ChatqHookEngine
@@ -1042,21 +1042,58 @@ g='@D@/checkpoint'; [ -f "$g/gate" ] || exit 0; IFS= read -r -N 4096 h; [[ $h =~
     return $t.Trim().Replace('@D@', $d).Replace('@HOOK@', (Get-ChatqAskHookPsLine))
 }
 
+# Deferred: DEFERRED.md "Signing chatq-overlay.exe"
+function Get-ChatqSaverHookCommand {
+    <#
+    The command of the token saver's PreToolUse hook (docs/maintenance-spec.md
+    8.3, ported with chatq-ask at M8): this root's stable copy of
+    chatq-overlay.exe, which no release moves (bin/current, spec 4.6), asked
+    `hook wait` for this root. Claude Code on Windows runs it in Git Bash:
+    forward slashes, double quotes. No dollar brace in it: the plugin's
+    placeholder substitution has nothing to take.
+    #>
+    $root = ([string]$script:ChatRoot).Replace('\', '/').TrimEnd('/')
+    return '"' + $root + '/bin/current/x86_64-pc-windows-msvc/chatq-overlay.exe" hook wait --root "' + $root + '"'
+}
+
 function Get-ChatqPluginWant {
     <#
-    What the plugin chatq-ask is to hold: @{ Ask; Checkpoint; Any } - Ask the
-    PermissionRequest hook (answers from the phone on and not -Manual),
-    Checkpoint the PostToolUse hook (-Checkpoint set, on Windows). -Cfg:
-    config.json already read. -Ask and -Checkpoint put a value in the
-    setting's place, for a change not saved yet.
+    What the plugin chatq-ask is to hold: @{ Ask; Checkpoint; Saver; Any } -
+    Ask the PermissionRequest hook (answers from the phone on and not
+    -Manual), Checkpoint the PostToolUse hook (-Checkpoint set, on Windows),
+    Saver the PreToolUse hook of the token saver (on Windows, while
+    data/setup/choices.json has format 1 and tokenSaver warn or deny; a file
+    missing, unreadable or of a newer format is off, as the hook reads it).
+    -Cfg: config.json already read. -Ask, -Checkpoint and -Saver put a value
+    in the setting's place, for a change not saved yet.
+    The saver's entry is the one PowerShell addition of
+    docs/maintenance-spec.md 8.3, ported with chatq-ask at M8 (docs/rust-port-spec.md,
+    Sync-ChatqAskHook's row).
     #>
-    param($Cfg, $Ask = $null, $Checkpoint = $null)
+    param($Cfg, $Ask = $null, $Checkpoint = $null, $Saver = $null)
     if ($null -eq $Cfg) { $Cfg = Get-ChatqConfig }
     $ac = Get-ChatqAskConfig $Cfg
     $a = if ($null -ne $Ask) { [bool]$Ask } else { [bool]($ac.On -and -not $ac.Manual) }
     $c = if ($null -ne $Checkpoint) { [bool]$Checkpoint } else { [bool](Get-ChatqCheckpoint $Cfg) }
     $c = [bool]($script:ChatqIsWindows -and $c)
-    return @{ Ask = $a; Checkpoint = $c; Any = ($a -or $c) }
+    $s = if ($null -ne $Saver) { [bool]$Saver } else {
+        $ch = Read-ChatqJson (Join-Path (Join-Path $script:ChatqData 'setup') 'choices.json')
+        $fmt = if ($ch) { Get-ChatField $ch 'format' } else { $null }
+        [bool]($ch -and ($null -eq $fmt -or ($fmt -as [int]) -le 1) -and ((Get-ChatField $ch 'tokenSaver') -cin 'warn', 'deny'))
+    }
+    $s = [bool]($script:ChatqIsWindows -and $s)
+    return @{ Ask = $a; Checkpoint = $c; Saver = $s; Any = ($a -or $c -or $s) }
+}
+
+function Get-ChatqPluginHoldsText {
+    # what the plugin holds besides the question hook, for a line to the user:
+    # "the checkpoint hook", "the token saver hook", "the checkpoint and token
+    # saver hooks"; -Verb adds is or are
+    param($Want, [switch]$Verb)
+    $both = [bool]($Want.Checkpoint -and $Want.Saver)
+    $t = if ($both) { 'the checkpoint and token saver hooks' } elseif ($Want.Saver) { 'the token saver hook' } else { 'the checkpoint hook' }
+    if ($Verb) { return "$t $(if ($both) { 'are' } else { 'is' })" }
+    return $t
 }
 
 function Get-ChatqAskHooksBlock {
@@ -1064,7 +1101,8 @@ function Get-ChatqAskHooksBlock {
     # PermissionRequest hook for AskUserQuestion, its timeout the longest wait
     # plus a minute - the hook's own deadline always comes first - and, when
     # the checkpoint is wanted, a PostToolUse hook for every tool, no status
-    # message (it would flicker on every call). -Want: Get-ChatqPluginWant's.
+    # message (it would flicker on every call) and, when the token saver is
+    # wanted, a PreToolUse hook for Bash and Monitor. -Want: Get-ChatqPluginWant's.
     # -Manual: the question hook's command is the PowerShell line whatever
     # the hooks' decision says, since the block is for the user's own
     # settings, which Get-ChatqAskHookState -Manual looks in for ask-hook.ps1.
@@ -1078,6 +1116,12 @@ function Get-ChatqAskHooksBlock {
     if ($Want.Checkpoint) {
         $h = [ordered]@{ type = 'command'; command = (Get-ChatqCheckpointHookCommand); timeout = 60 }
         $b['PostToolUse'] = @([ordered]@{ matcher = '*'; hooks = @($h) })
+    }
+    # the token saver's wait hook (docs/maintenance-spec.md 8.3), no status
+    # message either: it would show on every Bash call
+    if ($Want.Saver) {
+        $h = [ordered]@{ type = 'command'; command = (Get-ChatqSaverHookCommand); timeout = 10 }
+        $b['PreToolUse'] = @([ordered]@{ matcher = 'Bash|Monitor'; hooks = @($h) })
     }
     return $b
 }
@@ -1107,7 +1151,9 @@ function Write-ChatqAskPlugin {
     New-ChatqDir (Join-Path $root '.claude-plugin')
     New-ChatqDir (Join-Path $plug '.claude-plugin')
     New-ChatqDir (Join-Path $plug 'hooks')
-    $desc = if ($Want.Ask) { "chatq: answer Claude's questions from your phone" } else { 'chatq: a handoff note before the usage limit' }
+    $desc = if ($Want.Ask) { "chatq: answer Claude's questions from your phone" }
+    elseif ($Want.Saver -and -not $Want.Checkpoint) { 'chatq: every wait a background wait' }
+    else { 'chatq: a handoff note before the usage limit' }
     Save-ChatqJson (Join-Path (Join-Path $root '.claude-plugin') 'marketplace.json') ([ordered]@{
             name = $script:ChatqAskMarketName; owner = [ordered]@{ name = 'chatq' }
             plugins = @([ordered]@{ name = $script:ChatqAskPluginName; source = './chatq-ask'; description = $desc })
@@ -1194,7 +1240,7 @@ function Install-ChatqAskHook {
         if (-not $Want.Any) { return [pscustomobject]@{ Ok = $true; Say = 'add this to your Claude settings (~/.claude/settings.json), merged into any hooks already there:'; Block = $block } }
     }
     $state = Get-ChatqAskHookState -Want $Want
-    if ($state.Blocked) { return [pscustomobject]@{ Ok = $false; Say = $(if ($Want.Ask) { 'your Claude Code policy allows only managed hooks - the phone can show questions, not answer them' } else { 'your Claude Code policy allows only managed hooks - a hook of chatq''s would not run' }); Block = $null } }
+    if ($state.Blocked) { return [pscustomobject]@{ Ok = $false; Blocked = $true; Say = $(if ($Want.Ask) { 'your Claude Code policy allows only managed hooks - the phone can show questions, not answer them' } else { 'your Claude Code policy allows only managed hooks - a hook of chatq''s would not run' }); Block = $null } }
     $fail = { param($what, $r) [pscustomobject]@{ Ok = $false; Say = "$what failed: $(if ($r.Out) { ($r.Out -split "`n")[0] } else { "exit $($r.Code)" })"; Block = $null } }
     $ml = Invoke-ChatqAskCli @('plugin', 'marketplace', 'list', '--json')
     $markets = if ($ml.Code -eq 0) { $mlp = try { $ml.Out | ConvertFrom-Json } catch { $null }; @($mlp) } else { @() }
@@ -1221,7 +1267,8 @@ function Install-ChatqAskHook {
         if ($in.Code -ne 0) { return (& $fail 'claude plugin install' $in) }
     }
     $says = if ($Want.Ask) { 'the question hook is installed as the Claude Code plugin chatq-ask - new chats can be answered from the phone; reload a VS Code window for the chats open in it' }
-    elseif ($Manual) { 'add this to your Claude settings (~/.claude/settings.json), merged into any hooks already there - the checkpoint hook is in the Claude Code plugin chatq-ask:' }
+    elseif ($Manual) { "add this to your Claude settings (~/.claude/settings.json), merged into any hooks already there - $(Get-ChatqPluginHoldsText $Want -Verb) in the Claude Code plugin chatq-ask:" }
+    elseif ($Want.Saver -and -not $Want.Checkpoint) { 'the token saver hook is installed as the Claude Code plugin chatq-ask - new chats have it; reload a VS Code window for the chats open in it' }
     else { 'the checkpoint hook is installed as the Claude Code plugin chatq-ask - reload a VS Code window for the chats open in it' }
     return [pscustomobject]@{ Ok = $true; Say = $says; Block = $block }
 }
@@ -1254,7 +1301,7 @@ function Sync-ChatqAskHook {
     try {
         $want = Get-ChatqPluginWant
         if (-not $want.Any) { return $null }
-        $what = if ($want.Ask) { 'question hook' } else { 'checkpoint hook' }
+        $what = if ($want.Ask) { 'question hook' } elseif ($want.Saver -and -not $want.Checkpoint) { 'token saver hook' } else { 'checkpoint hook' }
         # the hook reads the gate before anything else: with none, it does nothing
         if ($want.Checkpoint -and -not (Test-Path -LiteralPath (Join-Path $script:ChatqCheckpointDir 'gate'))) { Write-ChatqCheckpointGate 0 '-' }
         $mark = Join-Path $script:ChatqAskDir 'hook.json'
@@ -1335,17 +1382,19 @@ function Set-ChatqAskChanges {
         $msgs.Add([pscustomobject]@{ Text = "questions from the phone on - a chat you run yourself that asks a question can be answered from the board or its alert; the PC's dialog stays open too"; Color = 'Green' })
         $msgs.Add([pscustomobject]@{ Text = $ins.Say; Color = 'DarkGray' })
         if ($ins.Block) { $msgs.Add([pscustomobject]@{ Text = $ins.Block; Color = 'Cyan' }) }
-        if (-not (Get-ChatqReplyConfig).Links) { $msgs.Add([pscustomobject]@{ Text = 'no phone is paired - the questions only show at the PC (chatnotify -Pair)'; Color = 'Yellow' }) }
+        if (-not (Get-ChatqReplyConfig).Links) { $msgs.Add([pscustomobject]@{ Text = 'no phone is paired - the questions only show at the PC (chatnotify -Pair)'; Color = 'Yellow'; Code = 'ask-no-pair' }) }
     }
     elseif ($Changes.On -eq $false) {
         $was = Get-ChatqAskConfig
         & $put 'on' $false
         if ($was.Manual) { $msgs.Add([pscustomobject]@{ Text = 'questions from the phone off - take the PermissionRequest hook naming ask-hook.ps1 out of your Claude settings'; Color = 'DarkGray' }) }
-        elseif ((Get-ChatqPluginWant).Checkpoint) {
-            # the plugin stays for the checkpoint's hook, without the question's
-            $up = Install-ChatqAskHook -Want (Get-ChatqPluginWant)
-            if ($up.Ok) { $msgs.Add([pscustomobject]@{ Text = 'questions from the phone off - the plugin chatq-ask stays for the checkpoint hook'; Color = 'DarkGray' }) }
-            else { $msgs.Add([pscustomobject]@{ Text = "questions from the phone off, but the plugin still holds the question hook - $($up.Say); chatnotify -Ask off again"; Color = 'Yellow' }) }
+        elseif ((Get-ChatqPluginWant).Any) {
+            # the plugin stays for the checkpoint's or the token saver's hook,
+            # without the question's
+            $left = Get-ChatqPluginWant
+            $up = Install-ChatqAskHook -Want $left
+            if ($up.Ok) { $msgs.Add([pscustomobject]@{ Text = "questions from the phone off - the plugin chatq-ask stays for $(Get-ChatqPluginHoldsText $left)"; Color = 'DarkGray' }) }
+            else { $msgs.Add([pscustomobject]@{ Text = "questions from the phone off, but the plugin still holds the question hook - $($up.Say); chatnotify -Ask off again"; Color = 'Yellow'; Code = 'ask-hook-kept' }) }
         }
         else {
             $un = Uninstall-ChatqAskHook
@@ -1353,7 +1402,7 @@ function Set-ChatqAskChanges {
             # off all the same - an installed hook with ask.on off says nothing -
             # but the plugin stays until an -Ask off gets through, and
             # chatuninstall -All will not delete the folder under it
-            else { $msgs.Add([pscustomobject]@{ Text = "questions from the phone off, but the plugin is still installed - $($un.Say); chatnotify -Ask off again"; Color = 'Yellow' }) }
+            else { $msgs.Add([pscustomobject]@{ Text = "questions from the phone off, but the plugin is still installed - $($un.Say); chatnotify -Ask off again"; Color = 'Yellow'; Code = 'ask-plugin-kept' }) }
         }
     }
     return $msgs.ToArray()
@@ -1367,7 +1416,7 @@ function Get-ChatqAskStatusText {
     $ac = Get-ChatqAskConfig $Cfg
     if (-not $ac.On) {
         # an -Ask off whose uninstall failed: the hook stays silent, but it is there
-        if (-not $ac.Manual -and -not (Get-ChatqCheckpoint $Cfg) -and (Test-Path -LiteralPath (Get-ChatqAskPluginDir))) { return 'off, but the plugin chatq-ask may still be installed - chatnotify -Ask off again' }
+        if (-not $ac.Manual -and -not (Get-ChatqCheckpoint $Cfg) -and -not (Get-ChatqPluginWant $Cfg).Saver -and (Test-Path -LiteralPath (Get-ChatqAskPluginDir))) { return 'off, but the plugin chatq-ask may still be installed - chatnotify -Ask off again' }
         return 'off - the phone shows them, you answer at the PC'
     }
     if (-not (Get-ChatqReplyConfig $Cfg).Links) { return 'on, but no phone is paired - you answer at the PC' }

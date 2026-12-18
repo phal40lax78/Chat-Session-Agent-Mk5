@@ -872,7 +872,15 @@ function Test-ChatWindowExact {
     tests.
     #>
     param([string]$Cwd, [string[]]$Titles, [string[]]$Profiles = @())
-    $leaf = Split-Path ([string]$Cwd).TrimEnd('\', '/') -Leaf
+    $trimmed = ([string]$Cwd).TrimEnd('\', '/')
+    # A bare drive ("C:") or a drive-relative path ("D:proj") names a folder
+    # only through that drive's current directory, which Split-Path reads
+    # from the machine: it gave "proj" where the drive exists (a CI runner
+    # with a D: drive) and the whole "D:proj" where it does not, and for
+    # "C:" the current folder's name. No window title can be matched to such
+    # a path, so it is no folder (what the Rust window_exact answers too).
+    if ($trimmed -match '^[A-Za-z]:([^\\/]|$)') { return $false }
+    $leaf = Split-Path $trimmed -Leaf
     if (-not $leaf) { return $false }
     foreach ($t in @($Titles)) {
         if (Test-ChatWindowTitleOn $t $leaf $Profiles) { return $true }
@@ -900,7 +908,7 @@ function Test-ChatWindowTitleOn {
 function Select-ChatCodeWindow {
     <#
     The one VS Code window to bring to the front for a chat, from -Windows
-    (Get-ChatCodeWindowList: Handle, Title). By its folder: the window whose
+    (Handle, Title). By its folder: the window whose
     title ends on the folder's name, the rule Test-ChatWindowExact goes by.
     By -Name, for a window with other folders beside it (25, 26): the name
     the extension wrote in the chat's tab file (windowName), which a
@@ -951,7 +959,7 @@ function Get-ChatCodeProfileNames {
 
 # the titles of VS Code's windows, read and nothing else: nothing here moves,
 # raises or activates a window. The one place that brings a window to the
-# front is the overlay's ChatOverlayFront (overlay-windows.ps1), and only
+# front is the overlay's Grant-ChatOverlayFront (native/overlay/src/open.rs; the WPF ChatOverlayFront was removed at C5, 1.6.0), and only
 # after the user's own click on open.
 $script:ChatCodeWindowsCode = @'
 using System;
@@ -995,64 +1003,11 @@ function Get-ChatCodeWindowTitles {
     catch { return @() }
 }
 
-# VS Code's windows with their handles, for the overlay to pick the one an
-# open asked for (Select-ChatCodeWindow). Read and nothing else, like
-# ChatCodeWindows beside it, which stays as it is for the titles alone.
-$script:ChatCodeWindowListCode = @'
-using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-using System.Text;
-
-public static class ChatCodeWindowList {
-    public class Entry { public long Handle; public string Title; }
-    delegate bool EnumProc(IntPtr h, IntPtr l);
-    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
-    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-    public static Entry[] List(int[] pids) {
-        List<Entry> found = new List<Entry>();
-        List<uint> want = new List<uint>();
-        foreach (int p in pids) { want.Add((uint)p); }
-        EnumWindows(delegate (IntPtr h, IntPtr l) {
-            uint pid;
-            GetWindowThreadProcessId(h, out pid);
-            if (want.Contains(pid) && IsWindowVisible(h)) {
-                StringBuilder sb = new StringBuilder(512);
-                if (GetWindowText(h, sb, 512) > 0) {
-                    Entry e = new Entry();
-                    e.Handle = h.ToInt64();
-                    e.Title = sb.ToString();
-                    found.Add(e);
-                }
-            }
-            return true;
-        }, IntPtr.Zero);
-        return found.ToArray();
-    }
-}
-'@
-
 function Get-ChatCodePids {
     # the pids of VS Code's processes, Insiders' too; Windows. Every one of
     # its top-level windows belongs to the main one among them.
     if (-not $script:ChatqIsWindows) { return @() }
     return @(Get-Process -Name 'Code', 'Code - Insiders' -EA SilentlyContinue | ForEach-Object { [int]$_.Id })
-}
-
-function Get-ChatCodeWindowList {
-    # VS Code's visible top-level windows: @{ Handle; Title }, read only.
-    # Titles go no further than Select-ChatCodeWindow - never into a log.
-    if ($script:ChatCodeWindowListSeam) { return @(& $script:ChatCodeWindowListSeam) }   # tests
-    if (-not $script:ChatqIsWindows) { return @() }
-    try {
-        $ids = @(Get-ChatCodePids)
-        if (-not $ids) { return @() }
-        if (-not ('ChatCodeWindowList' -as [type])) { Invoke-ChatCompile { Add-Type -TypeDefinition $script:ChatCodeWindowListCode } }
-        return @([ChatCodeWindowList]::List([int[]]$ids) | ForEach-Object { [pscustomobject]@{ Handle = [int64]$_.Handle; Title = [string]$_.Title } })
-    }
-    catch { return @() }
 }
 
 function Get-ChatRunningCodeExes {
@@ -1132,7 +1087,7 @@ function Open-ChatCodeWindow {
     lets only flash on the taskbar, this being several processes away from
     any click. From the overlay's open, the overlay lets VS Code do it at the
     click, and brings the window to the front itself once this has run
-    (Invoke-ChatOverlayRaise). The vscode:// link would do it without code
+    (Invoke-ChatOverlayRaise (removed at C5)). The vscode:// link would do it without code
     on PATH, but asks first when opened from outside.
     Returns @{ Ok; Code (ok, no-code, code-failed); Why; Slow }.
     #>

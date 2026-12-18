@@ -18,6 +18,8 @@ data/skins/<id>/
   skin.json          manifest (below)
   moods/<mood>.png   sprite atlas, one per mood the pack has
   moods/<mood>.json  frames, fps, frame size, cols, play mode
+  moods/swap.png     optional swap atlas: the clip a face switch plays (below)
+  moods/swap.json    its frames, fps, frame size, cols
   stills/tray.png    optional tray still, a square PNG; wins over `tray` in skin.json, below
   moods/<mood>.webm  optional, the HTML prototype only; the overlay ignores it
   lines.json         the bank: the prototype's lines object as JSON
@@ -77,7 +79,7 @@ logs one line for all of them, `skin <id>: unknown moods skipped: <ids>`.
   box's line ends; left at its default (`[w / 2, h]`), the mouth is
   taken at 32 % across and 66 % down the frame. Square frames fill the
   box's height. The built-in skin is fit the same way: its 160x128
-  badge fills the box, and its `anchor` (`[80, 124]`, the chin) is
+  badge fills the box, and its `anchor` (`[80, 79]`, the mouth) is
   where the line ends.
 - `colours` in Character view: `text` (the lit marks, default
   `#5EF6FF`, and the spoken words, which are a warm white `#E2DCCF`
@@ -130,12 +132,15 @@ FRAME pixels (one frame, not the sheet; the sheet is exactly `cols * w` by
 A mood switch starts the new atlas at frame 0 (and a `pingpong` going
 forward); a redraw within a mood keeps its frame. On the stage a switch
 that changes the face pops it in (since 0.12.3): the picture is gone for
-a step, then scaled about its foot for five more, about 200 ms; a pack
-draws nothing for it. One atlas is decoded at
+a step, then scaled about its foot for five more, about 200 ms, unless
+the pack ships a swap atlas, which plays instead (`moods/swap.json`,
+below). One mood atlas is decoded at
 a time (the mood on show), so the budget is per atlas: at most 4096x4096
 px, 8 MiB (8,388,608 bytes) on disk, and 64 MiB (67,108,864 bytes)
 decoded (sheet width x height x 4, so the sides' cap is the budget; 24
-MiB before 1.0.0, 8 MiB before 0.11.35), at most 120 frames.
+MiB before 1.0.0, 8 MiB before 0.11.35), at most 120 frames. A swap
+atlas has the same budget of its own and is a second sheet held beside
+the face's.
 
 Frame cap: the stage draws a 160x128 mascot 480x384 (1.0.0), so a frame
 of 480x384 (`scale` 3) is 1:1 at 100 %; such a frame is 737,280 bytes
@@ -147,6 +152,46 @@ frames spaced evenly over the clip, so its wrap is its own (until
 its first, a cut that jumped every 2 s). A clip that does not loop uses
 its forward half with `pingpong`; if that is over 25 frames, drop to 12
 fps.
+
+### moods/swap.json
+
+```json
+{ "frames": 16, "fps": 30, "w": 480, "h": 384, "cols": 4 }
+```
+
+A pack may ship one swap atlas, `moods/swap.png` and `moods/swap.json`,
+beside its mood atlases: the clip the stage plays when the face changes,
+for a pack whose character does not tween between poses but plays one
+stock warp at every switch. It is no mood: it is not listed in
+`skin.json`'s `moods`, has no `fallback`, and the mood switch never picks
+it (`swap` among the `moods` is an unknown mood id, skipped as section 1
+says). The file has the fields and the rules of a mood's, above - `w / scale`
+must be `mascot.w`, the sheet its grid, the same budget - except `play`, which
+is accepted and ignored, whatever it says (`once` included, which a mood
+would refuse): a swap always plays once, forward.
+
+When a face switch on the stage would pop the picture in (Character view,
+not over the boot-in, Windows' animations on) and the pack has a swap atlas,
+the stage draws the swap's frame `floor(ms * fps / 1000)` in place of the
+face's picture, `ms` since the switch, from frame 0 until `frames` is
+reached, so it lasts `frames / fps`; then the new face starts at its own
+frame 0. A swap frame stands where a face frame of the same pack
+stands - the same place and scale, cut to the swap sheet's own art box -
+and the overlay scales nothing of it. The character's hit, the speech box
+and the card keep the face's own place (the window shows the frame whole,
+even where it reaches past the face's art), and the point the box's line
+ends at (`mascot.anchor`) stays where it is: the overlay draws nothing at
+it, so a frame with no character in it (a stock warp starts and ends on
+one) shows none. An event's glitch, if one begins meanwhile, splits the
+swap's frame as it would the face's. A pack without a swap atlas, and the
+built-in skin, keep the pop above. With Windows' animations off there is no
+swap at all and the new face shows at once.
+
+A swap atlas that breaks a rule, or whose PNG does not decode, is no swap and
+one note in the log (`skin <id>: moods/swap.png: missing; no swap`): the
+pack still loads, and the pop above plays. Either file alone is a swap
+atlas that is missing its half, so a note; both missing is no swap and no
+note.
 
 ### lines.json
 
@@ -175,7 +220,13 @@ Slots are `{name}` and are the engine's: `{project} {chat} {minutes} {hours}
 {roast} {close} {readout} {habit} {grade} {comment} {times} {pct} {rest} {n}
 {attempt} {tool} {file} {prompt}`, the Brain status lines' `{where} {ms}`,
 plus the habit readouts' `{words} {cuts}
-{secs} {day} {lines} {chars} {first}`. `{roast}` and `{close}` are the habit
+{secs} {day} {lines} {chars} {first}`, the token report's `{tokens} {turns}
+{last} {change} {cost} {saved} {hour} {share} {model}` (the dialog's `tokens`
+report, below, which also fills `{project}`) and the weekly talk's
+`{tokens_week} {tokens_today} {cost_week} {cost_today}`, and the token events'
+(`tokfirst`, `tokheavy`, `tokday`, below) `{tokens_week} {cost_week} {last}
+{change} {trend}`, `{tokens_today} {cost_today} {times}` and `{tokens_day}
+{turns_day} {cost_day}`. `{roast}` and `{close}` are the habit
 talk's: the roast line said, then its sign-off, which the engine draws from
 `conversations.habit.closes`. A slot the engine cannot fill leaves
 the line out of the draw (it never prints a brace). A pack adds no slots.
@@ -188,7 +239,7 @@ starts a node, which is a monologue - its turns are said one after another
 with no further questions - and a node may chain on to another. The key is
 `dialog`, not `talk`: `talk[]` is the idle chatter. A pack with no
 `dialog`, or one that fails the checks below, gets the built-in skin's
-(three plain rows: usage, chats, machine).
+(four plain rows: usage, chats, machine, tokens).
 
 ```json
 "dialog": {
@@ -252,7 +303,7 @@ with no further questions - and a node may chain on to another. The key is
   node's first turn (or the echo box) begins.
 - `mood` is one of the seven moods. A node's own wins over the hub's, which
   is the fallback; the face holds it while the node is up.
-- `report` is `usage`, `gigs` or `deck`, and then `lines` is required, with
+- `report` is `usage`, `gigs`, `deck` or `tokens`, and then `lines` is required, with
   `none` among its kinds: the engine builds the node's report from the
   snapshot as the node is entered, one box a line after the node's `say`.
   Each kind is a list of templates and the first that fills is used; a
@@ -266,7 +317,11 @@ with no further questions - and a node may chain on to another. The key is
   muted and no talk or scene up (a step missed then is not made up). Its
   turns, and those of the nodes it chains or asks to, fill the `usage`
   slots from that window (`provider` `window` `percent` `left`
-  `reset_time`); a turn with a slot it has no value for is not said. The
+  `reset_time`), and from the token report's sums, when the host has written
+  them, `tokens_week` `tokens_today` (a count as `1.2M` or `45k`; left out
+  for a day or week with no turn) and
+  `cost_week` `cost_today` (a list-price comparison, below; left out when the
+  cost is unsaid); a turn with a slot it has no value for is not said. The
   step the window is at as the panel starts, or after a reset, is not
   news. While it is up that look's 75% or 90% line for the week is not
   said. A pack with no `weekly` node never opens one.
@@ -283,6 +338,35 @@ fills with its own words but does not extend:
 | `usage` | one line per window of every provider in the header's usage, at most 6: `limited` for a window at its limit, else `window`; `none` for no usage | `provider` `window` `percent` `left` `reset_time` (`in 2h 14m` or `at Tue 13:00`; left out for none or a reset past) |
 | `gigs` | `waiting` (chats waiting on the user or needing input), `cutoff`, `working` (busy or running); `quiet` only when none of those has a chat, with every chat counted; `none` for no chats | `count`, `names` (two chat names of 20 characters at most, then ` +N`; left out when no chat has a name) |
 | `deck` | `memory`, `disk`; `none` for a host that reports neither | `percent` `free` `total` for memory; `drive` `free` `total` for the disk, in GB to one place |
+| `tokens` | in this order, each only when it has its data: `today` (a turn today); one of `week_up` or `week_down` (last week had tokens and this week is 5% or more above or below it), `week_level` (under 5%) or `week` (no tokens last week); `saved` (the week's cache saving is above 0); `hour`; `project`; `model`; `month` (the week's cost is above 0); `none` for no `header.tokens` or no turn this week | `today` `week` `week_up` `week_down` `week_level`: `tokens` `turns`, and for the three week-against-last kinds `last` and `change` (whole percent, cut not rounded), and `cost` where the period's cost is said. `saved`: `saved`, `cost` (the week's, where said). `hour`: `hour` (`14:00`, the local hour with the most tokens this week). `project`: `project`, `share` (percent of the week's tokens). `model`: `model` (`claude-opus-4-5` is said `Opus 4.5`; an id of another shape as it is), `share`. `month`: `cost` (the week's cost times 30/7). Counts are said as `912`, `45k`, `1.2M`, `3.4B` |
+
+The `tokens` figures come from the Rust host's `header.tokens`, summed from
+the chats' transcripts off the panel's thread; the PowerShell host never
+writes it, and until the first sum is in it is absent, so the node says its
+`none` line. A `cost` or `saved` is Anthropic's list price for the same
+tokens, a comparison and never the user's bill (a plan is a flat fee), so
+word every line that carries one that way ("at list price"). Give each kind
+that has an optional `{cost}` two templates, the one with `{cost}` first: a
+period with a turn on a model that has no price row has no cost, and the
+second template is said. The prices are built into the host;
+`data/prices.json` overrides them without a rebuild, a row replacing the
+built-in row of the same model and a new model being added:
+
+```json
+{ "read": "2026-12-16",
+  "models": [ { "model": "claude-haiku-5-5",
+                "input": 0.1, "output": 0.5,
+                "cache_write_5m": 0.125, "cache_write_1h": 0.2,
+                "cache_read": 0.01,
+                "long": { "over": 100000, "input": 0.5, "output": 2.5,
+                          "cache_write_5m": 0.625, "cache_write_1h": 1,
+                          "cache_read": 0.05 } } ] }
+```
+
+Prices are USD per million tokens; `read` (yyyy-MM-dd) and `models` are
+required, and so is every price; `long` (the prices of a request whose
+prompt is over `over` tokens) is optional. A file that is unreadable or
+malformed leaves every cost and saving unsaid, never the built-in prices.
 
 A minimal one:
 
@@ -388,8 +472,8 @@ what the user just did and must not vanish.
   fold and place (the panel's own file). Unset means `default`.
 - A pick switches live: new bank, new atlases, the current line finishes in
   the old voice, the face reloads on the next tick.
-- Panel view and Character view (0.11.11, the native panel's tray menu
-  under Skin, and Ctrl+Alt+Shift+D to switch): a choice of its own
+- Panel view and Character view (0.11.11, the native panel's tray menu,
+  at its top level, not under Skin, and Ctrl+Alt+Shift+D to switch): a choice of its own
   beside `skin`, which it leaves alone. Panel view, `disguise: true`
   with `disguiseAt` (epoch ms, left out where unknown): the tile panel
   without the mascot, the built-in's lines, voice and tray still,
@@ -421,11 +505,16 @@ what the user just did and must not vanish.
   `tray`, where present, names a listed mood, a frame it has and a crop
   inside the frame; `moodmap.json`, where present, parses with the shapes
   of section 1 (a phrase has a `mood`). A validation failure names the
-  file and the rule, and the pack does not load.
+  file and the rule, and the pack does not load. The swap atlas
+  (`moods/swap.json` and `.png`) is held to the rules of a mood's atlas
+  but never fails the pack: see below.
 - Short of a failure, each logged once per load as a line naming the file
   and the rule: another listed mood whose atlas is missing or breaks a
   rule is dropped and wears its fallback (`skin <id>: moods/smug.png:
-  missing; smug wears ready`); a `lines.json` that does not parse, is not
+  missing; smug wears ready`); a swap atlas that is missing a half or
+  breaks a rule is left out, the pack with no swap (`skin <id>:
+  moods/swap.png: missing; no swap`; one that fails to decode when the
+  first swap plays it logs the same line then); a `lines.json` that does not parse, is not
   an object, or has an event with no `id` gives the default skin's lines
   with the pack's faces and its own voice name (`skin <id>: lines.json:
   <rule>; using the default lines`). Unknown mood ids and a newer format minor
@@ -481,12 +570,13 @@ process, so a bad zip never reaches the long-running panel.
 **What a pack's .zip holds.** One pack, plain .zip, Stored or Deflate. The
 pack's root is the folder that holds `skin.json`, at any depth
 (`skin.json`, `my-pack/skin.json`, `a/b/skin.json`); a zip with two
-`skin.json` is refused. Only these 21 files are taken, and each is written
+`skin.json` is refused. Only these 23 files are taken, and each is written
 under its own name, whatever the zip calls it (the folder name in the zip is
 ignored; `skin.json`'s `id` names the pack): `skin.json`, `lines.json`,
 `moodmap.json`, `voice.md`, `LICENSE`, `NOTICE`, `stills/tray.png`, and
 `moods/<mood>.json` and `moods/<mood>.png` for the seven moods (idle, ready,
-pleased, sad, smug, angry, scared). Everything else is left out and listed
+pleased, sad, smug, angry, scared), and `moods/swap.json` and
+`moods/swap.png`. Everything else is left out and listed
 afterwards (the first few names, then how many). `.git`, `__MACOSX`,
 `.DS_Store`, `Thumbs.db` and `desktop.ini` are skipped without a word.
 Backslashes in names, any case, and names in UTF-8, CP437 or CP949 are all
@@ -505,7 +595,7 @@ keeps for devices such as `con` or `lpt0`). Per file:
 |---|---|
 | each `.png` | 8 MB (and the loader's own size limits) |
 | `lines.json` | 4 MB |
-| `skin.json`, `moodmap.json`, `moods/<mood>.json` | 64 KB |
+| `skin.json`, `moodmap.json`, `moods/<mood>.json`, `moods/swap.json` | 64 KB |
 | `voice.md`, `LICENSE`, `NOTICE` | 1 MB |
 
 `moodmap.json` is bounded further, for import and for every load: at most
@@ -584,9 +674,16 @@ Four pieces, each pure where it can be and tested with vectors in
    on switch. A Slint `Image` with `source-clip-x/y/width/height` stepped by
    a timer at `fps`; `loop` wraps, `pingpong` reverses. Frame index is kept
    across a redraw, reset on a mood switch. Built at 0.11.4:
-   anim::Anim (one decoded sheet, at most
+   anim::Anim (one decoded face sheet, at most
    67,108,864 bytes, checked by anim::decode
-   before it decodes; a sheet that fails plays the default skin's),
+   before it decodes; a sheet that fails plays the default skin's; a
+   pack's swap atlas, if any, is a second sheet, decoded by
+   Anim.swap the first time a face switch
+   plays it, kept through mood switches and let go when Character view
+   leaves or another skin is worn), a swap played by
+   hud::stage from
+   App.redraw_hud, the face held at
+   frame 0 meanwhile (App.mascot_step),
    anim::frame_at, and the timer in
    App.sync_mascot, on only while the
    character shows (Character view's; the tile panel's, 0.11.4 to 0.11.10, opened
@@ -607,7 +704,7 @@ Four pieces, each pure where it can be and tested with vectors in
    (trayicon.still); with no
    `tray`, `ready` frame 0 (`idle`'s without a `ready`) cut to its centred square. Since 0.11.8 the
    WPF panel takes the same still
-   ([Get-ChatSkinStill](../src/overlay-windows.ps1)) for its tray and
+   (`Get-ChatSkinStill` (src/overlay-windows.ps1, gone at C5)) for its tray and
    window icons, from the `skin` in `overlay-state.json` as it starts (it
    has no Skin menu); the default, a pack missing or broken, or an id
    not `[a-z0-9-]+`, gives the built-in icon - the shard, which
@@ -634,6 +731,10 @@ Four pieces, each pure where it can be and tested with vectors in
    starts the timer again when its fps differs
    (anim::tick); a mood that wears the
    same face keeps the frame (Anim.set_mood).
+   On the stage a new face also starts a swap
+   (App.swap_start): the pack's swap
+   atlas played once where it has one, else hud::SWAP's pop; the new
+   face's frame 0 shows when it ends.
 4. **Line picker**: given an event id and mode, the pool (bank, `extra` by
    label, fail kind, roast tier), the shuffle bag per pool, slot fill, the
    `maxChars` cut, and the mood of the line. Missing section: `None`.
@@ -688,7 +789,8 @@ Four pieces, each pure where it can be and tested with vectors in
    there, 15 s apart at most and forced past the gates (0.11.35: a hover
    always gets a line, unless muted or a P1 or host's said is on show;
    0.12: a click opens the dialog hub instead and says no poke line),
-   `drag` (the panel moved), `morning` (the first look of a day
+   `drag` (the panel moved; the built-in skin leaves it out, as it
+   does `fail`, so a drop says nothing unless a pack words it), `morning` (the first look of a day
    from 08:00; past noon no line saying morning; its `{count}`
    the chats neither at work nor waiting), `late` (past
    23:30 with input in the last minute, once a night), `back` (input after 2 hours away with nothing at work) and
@@ -699,6 +801,22 @@ Four pieces, each pure where it can be and tested with vectors in
    Panel view after {minutes} min.`; App.disguise)
    are the panel's own; a poke, a drag, a return and an unmask skip the
    45 s gap.
+   The token events come from the Rust host's `header.tokens` (the
+   PowerShell host never writes it; the first snapshot, and the first
+   that has it, only set the memory):
+   `tokfirst` (the local day's first counted turn, once a day; `{tokens_week}`
+   and `{cost_week}`, and `{last}` `{change}` `{trend}` - `up 12%`, `down 8%`
+   or `level` under 5% - when last week had tokens), `tokheavy` (today at
+   twice the mean day of the rest of the week or more, once a day;
+   `{tokens_today}` `{cost_today}` `{times}`, one place) and `tokday` (the
+   local day rolling over when the day gone had turns and the panel saw it,
+   not after a longer gap; `{tokens_day}` `{turns_day}` `{cost_day}`, from
+   the last figures held for that day; said before a `tokfirst` of the same
+   snapshot). A cost slot is there only when a price above 0 is, a token slot
+   only for tokens above 0: give each line with one a twin without it, the
+   cost line first. A cost is Anthropic's list
+   price for the same tokens, a comparison and never the user's bill, so
+   word it "at list price".
    Not built: `fail`, the talks, the hum, the roast and the pacifist
    (FUTURE_WORK.md, "The skin's lines: what the snapshot cannot say
    yet" and "The speech box: what it leaves").
@@ -725,5 +843,8 @@ Acceptance:
   `tests/vectors/common.ps1`), and only `cargo test` in `native/overlay/`
   runs them. Synthetic packs only, never a real pack's.
 - Memory: with a full pack on show, the overlay's working set grows by one
-  decoded atlas (at most 67,108,864 bytes, 80 frames of 480x384) and not by seven.
+  decoded atlas (at most 67,108,864 bytes, 80 frames of 480x384) and not by seven;
+  by two where the pack ships a swap atlas and one has played (the
+  swap's sheet, at most 67,108,864 bytes too), the swap's let go with the
+  face's when Character view leaves or another skin is worn.
 - The public repo builds and runs with no `data/skins/` folder at all.

@@ -131,7 +131,7 @@ function Get-ChatqPermitLaunch {
     $q = { param($s) "'" + [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent([string]$s) + "'" }
     $win = [bool]$script:ChatqIsWindows
     $root = if ($env:SystemRoot) { $env:SystemRoot } else { 'C:\Windows' }
-    # the hooks' decision says native (docs/m8-spec.md 5.3, 6.2) and no seam
+    # the hooks' decision says native (native/SPEC.md 5.5.3, 5.5.4) and no seam
     # names another exe: chatqd permit, with the profile variables and not
     # PSModulePath, which only PowerShell's module load needed
     if (-not $script:ChatqPermitExeSeam) {
@@ -1518,12 +1518,12 @@ function Set-ChatqPermitChanges {
     }
     Set-ChatqProp $Cfg 'permit' $p
     $pc = Get-ChatqPermitConfig $Cfg
-    $add = { param($t, $c) $said.Add([pscustomobject]@{ Text = $t; Color = $c }) }
+    $add = { param($t, $c, $k) $said.Add([pscustomobject]@{ Text = $t; Color = $c; Code = $k }) }
     if ($R.On -eq $true) {
         & $add "permissions from the phone on - a queued run that needs one asks the phone and waits $($pc.WaitMinutes) min" 'Green'
         $rc = Get-ChatqReplyConfig $Cfg
-        if (-not $rc.Paired) { & $add 'no phone is paired, so runs deny as before - chatnotify -Pair' 'Yellow' }
-        elseif (-not $rc.On) { & $add 'replies from the phone are off, so runs deny as before - chatnotify -Reply on' 'Yellow' }
+        if (-not $rc.Paired) { & $add 'no phone is paired, so runs deny as before - chatnotify -Pair' 'Yellow' 'permit-no-pair' }
+        elseif (-not $rc.On) { & $add 'replies from the phone are off, so runs deny as before - chatnotify -Reply on' 'Yellow' 'permit-reply-off' }
     }
     elseif ($R.On -eq $false) { & $add 'permissions from the phone off - a run that needs one stops as needs input' 'DarkGray' }
     elseif ($R.Wait) { & $add "permissions from the phone: $($pc.WaitMinutes) min to answer" 'Green' }

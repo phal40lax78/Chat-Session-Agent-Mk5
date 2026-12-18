@@ -6,6 +6,9 @@ $script:ChatClaudeHome = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } 
 $script:ChatCodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
 # Gemini CLI: GEMINI_CLI_HOME is the PARENT of .gemini, not the folder itself
 $script:ChatGeminiHome = Join-Path $(if ($env:GEMINI_CLI_HOME) { $env:GEMINI_CLI_HOME } else { $HOME }) '.gemini'
+# Antigravity's CLI (agy) keeps its chats beside Gemini CLI's, under .gemini. agy
+# itself ignores GEMINI_CLI_HOME; chatq's reads follow it, so the tests can point them.
+$script:ChatAgyHome = Join-Path $script:ChatGeminiHome 'antigravity-cli'
 # $IsMacOS exists only on pwsh 6+. On 5.1 it is undefined, and under StrictMode
 # reading an undefined variable throws outright rather than yielding $false -
 # this file is dot-sourced into whatever session the user already has, so it
@@ -101,6 +104,8 @@ $script:ChatCodexNames = $null
 $script:ChatCodexNamesAt = 0
 $script:ChatGeminiRoots = $null
 $script:ChatGeminiRootsAt = 0
+$script:ChatAgySums = $null
+$script:ChatAgySumsAt = ''
 $script:ChatColors = $null
 $script:ChatGhostWatcher = $null
 $script:ChatNoIndex = $false
@@ -120,8 +125,8 @@ $script:ChatNoGhostWatch = $false
 $script:ChatIndexSep = [char]0x1F   # unit separator: never appears in prompt text
 
 # The index's rows from its CSV. Self-contained - it names nothing else in
-# this file - because the overlay's console runs it in a runspace of its own,
-# off the window's thread (Start-ChatConsoleIndexRead).
+# this file - as it was when the WPF console ran it in a runspace of its own;
+# the Slint console reads the CSV itself (native/overlay/collect/src/index).
 $script:ChatIndexRead = {
     param([string]$Path, [string]$Sep)
     @(Import-Csv -LiteralPath $Path | ForEach-Object {
@@ -177,7 +182,7 @@ function Save-ChatIndex {
     try {
         New-ChatqDir (Split-Path $script:ChatIndexPath -Parent)
         $tmp = "$($script:ChatIndexPath).tmp"
-        $Rows | ForEach-Object {
+        $csvRows = $Rows | ForEach-Object {
             [pscustomobject]@{
                 Provider = $_.Provider; Path = $_.Path; Size = $_.Size; Mtime = $_.Mtime
                 Id = $_.Id; Title = $_.Title; Titled = $_.Titled; Group = $_.Group
@@ -188,7 +193,11 @@ function Save-ChatIndex {
                 Cwd = Get-ChatField $_ 'Cwd'
                 NoCwd = [bool](Get-ChatField $_ 'NoCwd')
             }
-        } | Export-Csv -LiteralPath $tmp -NoTypeInformation -Encoding UTF8
+        }
+        # 5.1 needs -NoTypeInformation to drop the #TYPE line; pwsh 7 drops it
+        # by default and warns that the switch is obsolete. Same bytes either way.
+        if ($PSVersionTable.PSVersion.Major -ge 6) { $csvRows | Export-Csv -LiteralPath $tmp -Encoding UTF8 }
+        else { $csvRows | Export-Csv -LiteralPath $tmp -NoTypeInformation -Encoding UTF8 }
         # A reader holding the index open - the overlay's console, another
         # shell's Tab, a virus scan - fails the swap with a sharing violation.
         # That was swallowed whole, so the old index stayed with no word: a
@@ -243,8 +252,22 @@ function Test-ChatIndexRowCurrent {
     # NoCwd, set by the read that found none: its group, 'codex', is also
     # the leaf of a repo named codex, whose old row must be read again too.
     # A Gemini chat's folder is not in its file but in projects.json, so a row
-    # with none is read again while projects.json is newer than the chat.
+    # with none is read again while projects.json is newer than the chat. An
+    # Antigravity chat's is in conversation_summaries.db: a row with none is read
+    # again while that db or its -wal is newer than the chat, and a chat the db
+    # says was killed leaves the index at once, though its transcript did not move.
     param($Row)
+    if ($Row.Provider -eq 'antigravity') {
+        $s = (Get-AgySummaries)[[string]$Row.Id]
+        if ($s -and $s.Killed) { return $false }
+        if (Get-ChatField $Row 'Cwd') { return $true }
+        $db = Join-Path $script:ChatAgyHome 'conversation_summaries.db'
+        foreach ($f in $db, "$db-wal") {
+            $i = Get-Item -LiteralPath $f -EA SilentlyContinue
+            if ($i -and $i.LastWriteTimeUtc.Ticks -gt $Row.Mtime) { return $false }
+        }
+        return $true
+    }
     if ($Row.Provider -eq 'gemini') {
         if (Get-ChatField $Row 'Cwd') { return $true }
         $pj = Get-Item -LiteralPath (Join-Path $script:ChatGeminiHome 'projects.json') -EA SilentlyContinue

@@ -28,12 +28,12 @@ function Test-ChatInProject {
     # would quietly drag the neighbour in, which is the bug this exists to fix.
     # -eq, not -ceq: the drive letter's case varies between tools.
     # The leaf is the loosest test - D:\a\app and D:\b\app share it - so a
-    # Codex or Gemini CLI row is held to its whole folder whenever the index has it.
+    # Codex, Gemini CLI or Antigravity row is held to its whole folder whenever the index has it.
     param($Row, $Scope)
     if (-not $Row.Group) { return $false }
     if ($Row.Provider -eq 'claude') { return $Row.Group -eq $Scope.Slug }
     $cwd = Get-ChatField $Row 'Cwd'
-    if ($Row.Provider -in 'codex', 'gemini' -and $cwd) { return (Get-ChatqFolderKey $cwd) -eq $Scope.Folder }
+    if ($Row.Provider -in 'codex', 'gemini', 'antigravity' -and $cwd) { return (Get-ChatqFolderKey $cwd) -eq $Scope.Folder }
     return $Row.Group -eq $Scope.Leaf
 }
 
@@ -100,13 +100,13 @@ function chatfind {
     .SYNOPSIS
     Find local AI chat transcripts by title or message text.
     .DESCRIPTION
-    Searches Claude Code, Copilot Chat, Codex and Gemini CLI transcripts on this machine and
+    Searches Claude Code, Copilot Chat, Codex, Gemini CLI and Antigravity CLI transcripts on this machine and
     returns one object per match, so results can be piped. Also refreshes the
     index that makes chatrm's tab completion instant.
     .PARAMETER Text
     Text to look for in the chat title and the first/last user messages.
     .PARAMETER Provider
-    Limit the search: claude, copilot, codex, gemini. Defaults to all of them.
+    Limit the search: claude, copilot, codex, gemini, antigravity. Defaults to all of them.
     .PARAMETER Deep
     Match anywhere in the transcript rather than title and previews. Slower.
     .PARAMETER All
@@ -130,7 +130,7 @@ function chatfind {
     Set-StrictMode -Off
 
     $needle = $Text -join ' '
-    if (-not $needle) { Write-Error 'usage: chatfind "text" [-Provider claude,copilot,codex,gemini] [-Deep] [-All] [-AllProjects]'; return }
+    if (-not $needle) { Write-Error 'usage: chatfind "text" [-Provider claude,copilot,codex,gemini,antigravity] [-Deep] [-All] [-AllProjects]'; return }
     # emits objects, not formatted text, so results stay pipeable
     Find-ChatSessions -Needle $needle -Provider $Provider -Deep:$Deep -All:$All -AllProjects:$AllProjects | ForEach-Object {
         $r = $_.Record
@@ -305,7 +305,7 @@ function chatdigest {
     How far back: 12h, 1d (the default), 90m, or a time of day like 09:00 -
     today's, or yesterday's while it is still ahead.
     .PARAMETER Provider
-    Limit it: claude, copilot, codex, gemini. Defaults to all of them.
+    Limit it: claude, copilot, codex, gemini, antigravity. Defaults to all of them.
     .PARAMETER AllProjects
     Every project rather than the one this directory belongs to.
     .EXAMPLE
@@ -1181,12 +1181,33 @@ function Test-ChatJobsHold {
     return $false
 }
 
+function Write-ChatAgyBrainHint {
+    # An Antigravity chat's brain\<id> folder, which agy conversations clean
+    # leaves behind and chatq goes on listing the chat from: named for the
+    # user to delete after the clean, not before (agy would still hold its .db)
+    param($Hit)
+    $p = if ($Hit.File) { $Hit.File.FullName } else { [string]$Hit.Record.Path }
+    if (-not $p) { return }
+    $dir = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $p))
+    if ((Split-Path -Leaf $dir) -ne [string]$Hit.Record.Id) { return }
+    Write-Host "           then its folder, which agy leaves: $dir" -ForegroundColor DarkGray
+}
+
 function Remove-ChatSession {
     # Returns $true only if the transcript is actually gone. Windows refuses to
     # delete a file another process holds open, and Remove-Item reports that as
     # a non-terminating error - so without the check afterwards this printed
     # "deleted" for a chat that was still sitting there.
     param($Hit)
+    # agy owns its chats' files: conversations/<id>.db and the summaries row go
+    # only through agy, which leaves the brain folder chatq reads (seen
+    # 2026-12-18, agy 1.6.0) - so that folder is named to delete after it
+    if ($Hit.Provider -eq 'antigravity') {
+        Write-Host "  KEPT     $($Hit.Record.Title)" -ForegroundColor Yellow
+        Write-Host "           delete it in agy: agy conversations clean $($Hit.Record.Id)" -ForegroundColor DarkGray
+        Write-ChatAgyBrainHint $Hit
+        return $false
+    }
     $path = $Hit.File.FullName
     # What the chat leaves beside it, worked out while the transcript is still
     # there to read (a plan file is found by the slug inside it), and removed
@@ -1335,6 +1356,12 @@ function Save-ChatArchive {
     if ($Hit.Provider -eq 'gemini') {
         Write-Host "  KEPT     $title" -ForegroundColor Yellow
         Write-Host '           Gemini CLI chats are not archived yet - chatrm deletes one' -ForegroundColor DarkGray
+        return $false
+    }
+    if ($Hit.Provider -eq 'antigravity') {
+        Write-Host "  KEPT     $title" -ForegroundColor Yellow
+        Write-Host "           not archived - delete it in agy: agy conversations clean $($Hit.Record.Id)" -ForegroundColor DarkGray
+        Write-ChatAgyBrainHint $Hit
         return $false
     }
     if ($Hit.Provider -eq 'codex') { return (Save-ChatCodexArchive $Hit) }
@@ -3675,11 +3702,15 @@ function chatrm {
     Tab fills in the whole argument - title or id, quoted or not - from the
     index that chatfind keeps warm; run chatindex to rebuild it.
     Also removes what the transcript leaves behind - sidecars, file-history and
-    session-env for Claude, chatEditingSessions for Copilot.
+    session-env for Claude, chatEditingSessions for Copilot. An Antigravity CLI
+    chat is kept, never deleted by chatq: delete it in agy, with
+    agy conversations clean <id>, then the brain\<id> folder agy leaves (it
+    names the folder).
     .PARAMETER Target
     One or more ids (prefixes are fine), or a chat title.
     .PARAMETER Provider
-    Limit to claude, copilot, codex or gemini. Defaults to all of them.
+    Limit to claude, copilot, codex, gemini or antigravity. Defaults to all of
+    them; an Antigravity chat is named and kept (delete it in agy).
     .PARAMETER Force
     Skip the confirmation prompts in title mode.
     .PARAMETER AllProjects
@@ -3736,8 +3767,9 @@ function chatarchive {
     .DESCRIPTION
     A Claude chat and its leftovers move to data/archive/, with a manifest of
     where each came from; a Codex thread goes through codex archive. Copilot
-    chats have an archive of their own in VS Code, and Gemini CLI chats are not
-    archived yet: chatrm deletes one. A chat at work is kept: a
+    chats have an archive of their own in VS Code, Gemini CLI chats are not
+    archived yet (chatrm deletes one) and Antigravity CLI chats are kept: delete
+    one in agy. A chat at work is kept: a
     Claude chat working or open in a terminal, a Codex thread written in the
     last minute or with a turn that has not ended. An idle Claude chat open
     in a VS Code window is archived and its tab asked to close, as chatrm
@@ -3749,8 +3781,8 @@ function chatarchive {
     .PARAMETER Target
     One or more ids (prefixes are fine), or a chat title.
     .PARAMETER Provider
-    Limit to claude, copilot, codex or gemini. Defaults to all of them; a
-    Copilot or Gemini CLI chat is named and kept.
+    Limit to claude, copilot, codex, gemini or antigravity. Defaults to all of
+    them; a Copilot, Gemini CLI or Antigravity chat is named and kept.
     .PARAMETER Force
     Skip the confirmation prompts in title mode.
     .PARAMETER AllProjects
@@ -3771,7 +3803,7 @@ function chatarchive {
     target is optional with it, and narrows the chats by title as usual. The
     chats are listed, oldest first, and one question covers them all; -Force
     skips it. Claude chats only: Codex and Copilot keep their own, and Gemini
-    CLI chats are not archived.
+    CLI and Antigravity chats are not archived.
     .PARAMETER WhatIf
     With -OlderThan, list the chats and change nothing.
     .EXAMPLE
@@ -3823,7 +3855,7 @@ function Invoke-ChatTake {
     Set-StrictMode -Off
     $cmd = if ($Archive) { 'chatarchive' } else { 'chatrm' }
     if ($OlderThan -and $Provider -and @($Provider | Where-Object { $_ -ne 'claude' }).Count) {
-        Write-Host "  -OlderThan archives Claude chats only: Codex and Copilot keep their own, Gemini CLI chats are not archived" -ForegroundColor Yellow
+        Write-Host "  -OlderThan archives Claude chats only: Codex and Copilot keep their own, Gemini CLI and Antigravity chats are not archived" -ForegroundColor Yellow
         return
     }
     # -WhatIf lists only the -OlderThan sweep; on a title it would be a
@@ -3903,8 +3935,11 @@ function Invoke-ChatTake {
                     # substring, not prefix: Codex buries the uuid after a timestamp.
                     # Gemini CLI's file name holds only the id's first 8 characters,
                     # so the rest of a full id is checked against the row's Id
+                    # An Antigravity transcript is always transcript.jsonl: the id is its
+                    # brain folder's name.
                     $key = if ($name -eq 'gemini') { $id.Substring(0, [Math]::Min(8, $id.Length)) } else { $id }
-                    if ($file.BaseName -notlike "*$key*") { continue }
+                    $base = if ($name -eq 'antigravity') { $file.Directory.Parent.Parent.Name } else { $file.BaseName }
+                    if ($base -notlike "*$key*") { continue }
                     $rec = & $p.Describe $file
                     if (-not $rec) { continue }
                     if ($name -eq 'gemini' -and $rec.Id -notlike "$id*") { continue }

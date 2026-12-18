@@ -200,6 +200,20 @@ function Get-ChatqJobInfo {
             Error = if (-not $m.Cwd) { "can't tell which folder this Codex chat ran in" } else { $null }
         }
     }
+    if ($Row.Provider -eq 'antigravity') {
+        # The folder is in agy's summaries db (the row's own is the same read,
+        # indexed), never in the transcript; the model is the last step's that
+        # names one. No mode is recorded, so a run goes as agy starts one.
+        $cwd = $null
+        $sum = if ($Row.Id) { (Get-AgySummaries)[[string]$Row.Id] }
+        if ($sum -and $sum.Cwd) { $cwd = $sum.Cwd }
+        elseif ($Row.PSObject.Properties['Cwd'] -and $Row.Cwd) { $cwd = [string]$Row.Cwd }
+        $model = if ($Row.Path -and (Test-Path -LiteralPath $Row.Path)) { Find-ChatqTailMatch $Row.Path '"model"\s*:\s*"([^"]+)"' }
+        return @{
+            Cwd = $cwd; Mode = 'default'; Sandbox = $null; Network = $false; Model = $model; CutOff = $false
+            Error = if (-not $cwd) { "can't tell which folder this Antigravity chat ran in" } else { $null }
+        }
+    }
     $m = Get-ChatqClaudeMeta $Row.Path $Row.Group
     return @{
         Cwd = $m.Cwd; Mode = if ($m.Mode) { $m.Mode } else { 'default' }; Model = $m.Model
@@ -231,7 +245,9 @@ function Write-ChatqJobInfo {
     # one given - for a Codex chat the sandbox -Sandbox gave.
     param($Info, [string]$Mode, [switch]$Continue, [string]$Provider, [switch]$New)
     $m = if ($Mode) { $Mode } else { $Info.Mode }
-    $src = if ($Mode) { 'given' } elseif ($New) { 'as a new chat starts' } else { 'as the chat last ran' }
+    # an Antigravity chat records no mode: with none given, no --mode goes
+    # and the user's own agy preset decides
+    $src = if ($Mode) { 'given' } elseif ($New) { 'as a new chat starts' } elseif ($Provider -eq 'antigravity') { "agy's own" } else { 'as the chat last ran' }
     Write-Host "     $m ($src) $($script:ChatqDot) $($Info.Cwd)" -ForegroundColor DarkGray
     if ($Provider -eq 'claude') {
         switch ($m) {
@@ -252,6 +268,14 @@ function Write-ChatqJobInfo {
                 Write-Host "     anything that would ask $ask - -Mode auto or acceptEdits lets it edit" -ForegroundColor DarkGray
             }
         }
+    }
+    if ($Provider -eq 'antigravity') {
+        switch ($m) {
+            'plan' { Write-Host '     plan mode: it will stop at a plan - -Mode default lets it act' -ForegroundColor Yellow }
+            'acceptEdits' { Write-Host '     acceptEdits: it edits files without asking' -ForegroundColor Yellow }
+            default { Write-Host '     no --mode: your agy preset decides what it does unasked - -Mode plan holds it to a plan' -ForegroundColor DarkGray }
+        }
+        if ($Info.Model) { Write-Host "     $($Info.Model) (as the chat last ran)" -ForegroundColor DarkGray }
     }
     if ($Provider -eq 'codex') {
         # A Codex chat's mode is its sandbox. The model and effort it last
@@ -347,7 +371,10 @@ function New-ChatqJobRecord {
         # only when the user set one: pointing CLAUDE_CONFIG_DIR at the default
         # makes Claude look for .claude.json inside it, where it never lives
         home = if ($jobHomeGiven) { if ($JobHome) { [string]$JobHome } else { $null } }
-        elseif ($Row.Provider -eq 'codex') { $env:CODEX_HOME } else { $env:CLAUDE_CONFIG_DIR }
+        elseif ($Row.Provider -eq 'codex') { $env:CODEX_HOME }
+        # agy has no config-dir variable of its own: its home is found, not chosen
+        elseif ($Row.Provider -eq 'antigravity') { $null }
+        else { $env:CLAUDE_CONFIG_DIR }
         chatWhen = $Row.When
         typed = $(if ($Typed) { $Typed } else { $null })
         rule = $(if ($Resolve) { $Resolve.Rule } elseif ($Rule) { $Rule } else { $null })
@@ -442,18 +469,29 @@ function Get-ChatqNewChatTarget {
     transcript's path is known from the start; -Title names it, else the
     prompt's first line. -Cwd as given, made absolute against the process's
     folder - chatq resolves a relative one against the shell's first.
+    -Provider antigravity: a chat agy makes, and names, when its first run
+    starts - the row has no id and no path yet (Save-ChatqAgyChat gives the
+    job both once the init line has said), and the chat's group is its
+    folder's name, as the index's Describe has it.
     Returns @{ Error; Row; Info }. Writes nothing.
     #>
-    param([string]$Cwd, [string]$Title, [string]$Prompt)
+    param([string]$Cwd, [string]$Title, [string]$Prompt, [string]$Provider = 'claude')
     $dir = if ($Cwd) { try { [System.IO.Path]::GetFullPath($Cwd) } catch { $null } } else { $null }
     # C:\ stays C:\ - as a working folder C: is wherever that drive last was
     if ($dir -and $dir -ne [System.IO.Path]::GetPathRoot($dir)) { $dir = $dir.TrimEnd('\', '/') }
     if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) {
         return [pscustomobject]@{ Error = "no such folder: $Cwd"; Row = $null; Info = $null }
     }
+    if (-not $Title) { $Title = Format-ChatqNewChatTitle $Prompt }
+    if ($Provider -eq 'antigravity') {
+        $row = [pscustomobject]@{
+            Provider = 'antigravity'; Id = $null; Title = $Title; Group = (Split-Path $dir.TrimEnd('\', '/') -Leaf); When = $null; Path = $null
+        }
+        $info = @{ Cwd = $dir; Mode = 'default'; Model = $null; CutOff = $false; Sandbox = $null; Network = $false; Error = $null }
+        return [pscustomobject]@{ Error = $null; Row = $row; Info = $info }
+    }
     $sid = [guid]::NewGuid().ToString()
     $slug = Get-ChatSlug $dir
-    if (-not $Title) { $Title = Format-ChatqNewChatTitle $Prompt }
     $row = [pscustomobject]@{
         Provider = 'claude'; Id = $sid; Title = $Title; Group = $slug; When = $null
         Path = (Join-Path (Join-Path (Join-Path $script:ChatClaudeHome 'projects') $slug) "$sid.jsonl")
@@ -485,6 +523,14 @@ function Get-ChatqModeRefusal {
     if ($Provider -eq 'codex' -and $m -cnotin $script:ChatqCodexSandboxes) {
         return "a Codex chat runs in a sandbox - -Sandbox read-only, workspace-write or danger-full-access - not in mode $m"
     }
+    # agy takes three: its own default, plan and accept-edits. Nothing runs
+    # with no asking at all (bypassPermissions), and the run would fail on any
+    # other word (New-ChatqRunLaunch), so it is turned away here instead.
+    if ($Provider -eq 'antigravity') {
+        if ($m -cin $script:ChatqCodexSandboxes) { return "$m is a Codex sandbox - an Antigravity chat takes -Mode" }
+        if ($m -cnotin 'default', 'plan', 'acceptEdits') { return "an Antigravity chat takes -Mode default, plan or acceptEdits - not $m" }
+        return $null
+    }
     if ($Provider -ne 'codex' -and $m -cin $script:ChatqCodexSandboxes) {
         return "$m is a Codex sandbox - a Claude chat takes -Mode"
     }
@@ -502,9 +548,9 @@ function New-ChatqJob {
     a Codex one (Get-ChatqModeRefusal).
     -Sources: what Read-ChatqAttachSources gives, or @{ Files; Images }.
     -MoveSources: those files are the console's staged copies; they move in.
-    -Kind new, with -Cwd and no -Row: a brand-new Claude chat in that
-    folder (Get-ChatqNewChatTarget); -Title names it, or the prompt's first
-    line does.
+    -Kind new, with -Cwd and no -Row: a brand-new chat in that folder
+    (Get-ChatqNewChatTarget), Claude's unless -Provider antigravity;
+    -Title names it, or the prompt's first line does.
     -JobHome: the chat's config dir, $null for the default one (see
     New-ChatqJobRecord). -NoLinks: the prompt's links pull no files in -
     text from the phone, where nobody at the PC chose a file: every "]("
@@ -520,12 +566,12 @@ function New-ChatqJob {
     param($Row, [string]$Prompt, [ValidateSet('prompt', 'continue', 'new')][string]$Kind = 'prompt', $Info,
         [string]$Mode, [string]$Model, $NotBefore, [switch]$First, [switch]$SendNow, $Sources, [switch]$MoveSources,
         [string]$Typed, $Resolve, [string]$Rule, [string]$Title, [string]$Cwd, $JobHome, [switch]$NoLinks,
-        [hashtable]$Set, [string]$LogNote)
+        [hashtable]$Set, [string]$LogNote, [string]$Provider)
     $fail = { param($c, $t) [pscustomobject]@{ Error = $t; Code = $c; Job = $null; Files = @(); Missed = @() } }
     $no = Get-ChatqModelRefusal $Model
     if ($no) { return & $fail 'model' "$no - nothing queued" }
     if ($Kind -eq 'new') {
-        $nt = Get-ChatqNewChatTarget -Cwd $Cwd -Title $Title -Prompt $Prompt
+        $nt = Get-ChatqNewChatTarget -Cwd $Cwd -Title $Title -Prompt $Prompt -Provider $(if ($Provider) { $Provider } else { 'claude' })
         if ($nt.Error) { return & $fail 'info' $nt.Error }
         if (-not ([string]$Prompt).Trim()) { return & $fail 'empty' 'empty prompt - nothing queued' }
         $Row = $nt.Row
@@ -533,8 +579,8 @@ function New-ChatqJob {
         $Title = $Row.Title
         if (-not $Rule) { $Rule = 'new' }
     }
-    if (-not $Row -or $Row.Provider -notin 'claude', 'codex') {
-        return & $fail 'provider' "only a Claude or Codex chat can take a prompt - nothing can resume a $(if ($Row) { $Row.Provider } else { 'missing' }) chat"
+    if (-not $Row -or $Row.Provider -notin 'claude', 'codex', 'antigravity') {
+        return & $fail 'provider' "only a Claude, Codex or Antigravity chat can take a prompt - nothing can resume a $(if ($Row) { $Row.Provider } else { 'missing' }) chat"
     }
     $no = Get-ChatqModeRefusal $Row.Provider $Mode
     if ($no) { return & $fail 'mode' "$no - nothing queued" }
@@ -774,7 +820,7 @@ function Set-ChatqJobRunAs {
     }
     else {
         $no = Get-ChatqModeRefusal $Job.provider $v
-        if ($no) { return "#$($Job.seq) is a $(if ($Job.provider -eq 'codex') { 'Codex' } else { 'Claude' }) chat's: $no" }
+        if ($no) { return "#$($Job.seq) is a $(Format-ChatqProvider $Job.provider) chat's: $no" }
         Set-ChatqProp $Job 'mode' $(if ($v) { $v } else { $null })
     }
     # over its file only: one removed meanwhile is not made again
@@ -906,6 +952,7 @@ function Get-ChatqLogEntries {
     $d = $script:ChatqDot
     $out = [System.Collections.Generic.List[object]]::new()
     $add = { param($t, $x) $out.Add([pscustomobject]@{ Type = $t; Text = [string]$x }) }
+    $agyPending = @{}   # step_index to the fragments of a step not yet DONE
     foreach ($line in $lines) {
         $o = try { $line.TrimEnd([char]13) | ConvertFrom-Json } catch { continue }
         switch ($o.type) {
@@ -932,6 +979,54 @@ function Get-ChatqLogEntries {
             }
             'turn.failed' { & $add 'error' $o.error.message }
             'error' { & $add 'error' $o.message }
+        }
+        # agy's lines have no type: a string `event` (init, step_update,
+        # result) keys them, and a Claude stream_event line, whose `event` is
+        # an object, stays Claude's. An agent_response's text arrives as
+        # fragments over several lines (Get-ChatqAgyStepText), so a step is
+        # shown whole when it is DONE; the stream does not carry the prompt
+        # (its user_input step has no text) or a duration worth showing
+        # (duration_seconds on a resumed chat counts from the chat's last
+        # prompt). A run's end names what Get-ChatqAgyOutcome would: timed
+        # out, the error, what agy refused; the result entry closes the run.
+        $agyEvent = Get-ChatField $o 'event'
+        if ($agyEvent -is [string]) {
+            switch ($agyEvent) {
+                'init' {
+                    $agyPending.Clear()
+                    & $add 'init' "session $(Get-ChatField $o 'conversation_id') $d $(Get-ChatField (Get-ChatField $o 'init') 'cwd') $d Antigravity"
+                }
+                'step_update' {
+                    $agyStep = Get-ChatField $o 'step_update'
+                    $agyType = [string](Get-ChatField $agyStep 'step_type')
+                    if ($agyType -eq 'agent_response') {
+                        $agyText = Get-ChatqAgyStepText $agyPending $agyStep
+                        if ($agyText) { & $add 'text' $agyText }
+                    }
+                    elseif ($agyType -eq 'tool') {
+                        $agyState = [string](Get-ChatField $agyStep 'state')
+                        if ($agyState -eq 'DONE' -or $agyState -eq 'ERROR') {
+                            $agyInfo = Get-ChatField $agyStep 'tool_info'
+                            $agyParams = Get-ChatField $agyInfo 'parameters'
+                            $agyArg = Get-ChatField $agyParams 'CommandLine'
+                            if (-not $agyArg) { $agyArg = Get-ChatField $agyParams 'Path' }
+                            $agyFirst = ([string]$agyArg -split "`n")[0]
+                            $agyName = [string](Get-ChatField $agyStep 'tool_name')
+                            & $add 'tool' $(if ($agyFirst) { "$agyName $agyFirst" } else { $agyName })
+                            $agyWhy = Get-ChatField (Get-ChatField $agyInfo 'error') 'message'
+                            if ($agyState -eq 'ERROR' -and $agyWhy) { & $add 'error' $agyWhy }
+                        }
+                    }
+                }
+                'result' {
+                    $agyRes = Get-ChatField $o 'result'
+                    $agyErr = Get-ChatField $agyRes 'error'
+                    if ([string](Get-ChatField $agyRes 'finished_reason') -eq 'print_timeout') { & $add 'error' 'timed out' }
+                    elseif ($agyErr) { & $add 'error' $agyErr }
+                    foreach ($agyName in @(Get-ChatqAgyDenied $agyRes)) { & $add 'denied' $agyName }
+                    & $add 'result' "$(Get-ChatField $agyRes 'status') $d $(Get-ChatField $agyRes 'num_turns') turns"
+                }
+            }
         }
     }
     return $out.ToArray()
@@ -1000,6 +1095,8 @@ function chatq {
     an existing chat. Its first run is claude -p with an id chosen now, so
     afterwards chatq <first 8 of that id> writes to it and claude --resume
     opens it; VS Code's chat list does not show chats started that way.
+    With -Provider antigravity it is an agy chat instead: its first run is
+    agy -p with no --conversation, and the job takes the id agy names.
     .PARAMETER Prompt
     The prompt, instead of writing it in the editor.
     .PARAMETER Use
@@ -1013,7 +1110,8 @@ function chatq {
     Send "Continue from where you left off." - for a chat the limit cut off.
     .PARAMETER Mode
     Run in this permission mode instead of the one the chat last used. A
-    Claude chat's; a Codex chat takes -Sandbox.
+    Claude chat's, or an Antigravity chat's (default, plan or acceptEdits);
+    a Codex chat takes -Sandbox.
     .PARAMETER Sandbox
     A Codex chat's: run in this sandbox - read-only, workspace-write or
     danger-full-access - instead of the one it last used. It stays with the
@@ -1033,8 +1131,9 @@ function chatq {
     .PARAMETER WhatIf
     Show which chat would be picked, queue nothing.
     .PARAMETER Model
-    Run this one job on another model (claude --model / codex -m). Without it
-    the chat keeps its own, which is what a resume does anyway.
+    Run this one job on another model (claude --model / codex -m / agy
+    --model). Without it the chat keeps its own, which is what a resume
+    does anyway.
     .PARAMETER First
     Put the job at the front of the queue instead of the back.
     .PARAMETER Attach
@@ -1137,7 +1236,7 @@ function chatq {
         [ValidateSet('read-only', 'workspace-write', 'danger-full-access')][string]$Sandbox,
         [string]$At,
         [string]$In,
-        [ValidateSet('claude', 'codex')][string[]]$Provider,
+        [ValidateSet('claude', 'codex', 'antigravity')][string[]]$Provider,
         [switch]$AllProjects,
         [switch]$WhatIf,
         [string]$Model,
@@ -1212,7 +1311,11 @@ function chatq {
     # shell's folder, which is not the process's (Set-Location moves only
     # the first).
     if ($PSBoundParameters.ContainsKey('New')) {
-        if ($Sandbox) { Write-Host '  -Sandbox is for a Codex chat - a new chat is a Claude chat, which takes -Mode' -ForegroundColor Yellow; return }
+        if ($Sandbox) {
+            $what = if (@($Provider) -contains 'antigravity') { 'a new Antigravity chat takes -Mode' } else { 'a new chat is a Claude chat, which takes -Mode' }
+            Write-Host "  -Sandbox is for a Codex chat - $what" -ForegroundColor Yellow
+            return
+        }
         $dir = if (([string]$New).Trim()) { try { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($New) } catch { $New } } else { '' }
         $pass = @{ Folder = $dir; Name = $t; Prompt = $Prompt; PromptGiven = $PSBoundParameters.ContainsKey('Prompt'); Mode = $Mode; Model = $Model; At = $At; In = $In
             First = $First; Attach = $Attach; Paste = $Paste; WhatIf = $WhatIf; Continue = $Continue; Provider = $Provider }
@@ -1282,7 +1385,7 @@ function chatq {
     # not fit the chat picked is refused, never stored and then ignored
     $runAs = if ($res.Row.Provider -eq 'codex') { $Sandbox } else { $Mode }
     if ($res.Row.Provider -eq 'codex' -and $Mode) { Write-Host "  a Codex chat runs in a sandbox, not a mode - -Sandbox read-only, workspace-write or danger-full-access; nothing queued" -ForegroundColor Yellow; return }
-    if ($res.Row.Provider -ne 'codex' -and $Sandbox) { Write-Host "  -Sandbox is for a Codex chat - a Claude chat takes -Mode; nothing queued" -ForegroundColor Yellow; return }
+    if ($res.Row.Provider -ne 'codex' -and $Sandbox) { Write-Host "  -Sandbox is for a Codex chat - $(if ($res.Row.Provider -eq 'antigravity') { 'an Antigravity' } else { 'a Claude' }) chat takes -Mode; nothing queued" -ForegroundColor Yellow; return }
     # Codex has its own limit, which the spare-quota wait does not read
     if ($spareMin -and $res.Row.Provider -ne 'claude') { Write-Host "  -WhenSpare is for a Claude chat - $(Format-ChatqProvider $res.Row.Provider) has its own limit; nothing queued" -ForegroundColor Yellow; return }
     Write-ChatqPromptHint $t $res -HasPrompt:$given -Continue:$Continue
@@ -1548,7 +1651,8 @@ function Read-ChatqEditorSlot {
 function Invoke-ChatqNewChat {
     <#
     chatq -New: a prompt for a Claude chat that does not exist yet, in
-    -Folder - the console's + New chat, from a shell. -Name - what chatq
+    -Folder - the console's + New chat, from a shell; -Provider antigravity
+    for an agy chat instead (-Worktree is Claude's alone). -Name - what chatq
     takes after the folder, its positional words - is its title, else the
     prompt's first line. The prompt comes from -Prompt, the
     clipboard's text (-Paste) or the editor tab, and the files from -Attach
@@ -1561,7 +1665,14 @@ function Invoke-ChatqNewChat {
     param([string]$Folder, [string]$Name, [string]$Prompt, [switch]$PromptGiven, [string]$Mode, [string]$Model, [string]$At, [string]$In,
         [switch]$First, [string[]]$Attach, [switch]$Paste, [switch]$WhatIf, [switch]$Continue, [string[]]$Provider, [int]$WhenSpare, [switch]$Worktree)
     if ($Continue) { Write-Host '  a new chat has nothing to continue - give it a prompt, or leave -Prompt off for the editor' -ForegroundColor Yellow; return }
-    if (@($Provider | Where-Object { $_ -and $_ -ne 'claude' }).Count) { Write-Host '  a new chat is a Claude chat - start a Codex one in Codex' -ForegroundColor Yellow; return }
+    # one provider: none or claude is a Claude chat, antigravity an agy one
+    $provs = @($Provider | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLowerInvariant() } | Select-Object -Unique)
+    if ($provs.Count -gt 1) { Write-Host '  a new chat is one provider''s - give -Provider claude or antigravity, not both' -ForegroundColor Yellow; return }
+    if ($provs.Count -and $provs[0] -notin 'claude', 'antigravity') { Write-Host '  a new chat is a Claude chat - start a Codex one in Codex' -ForegroundColor Yellow; return }
+    $prov = if ($provs.Count) { $provs[0] } else { 'claude' }
+    if ($Worktree -and $prov -ne 'claude') { Write-Host '  -Worktree is for a Claude chat - nothing queued' -ForegroundColor Yellow; return }
+    $no = Get-ChatqModeRefusal $prov $Mode
+    if ($no) { Write-Host "  $no - nothing queued" -ForegroundColor Yellow; return }
     if (-not ([string]$Folder).Trim()) { Write-Host "  -New takes the new chat's folder - chatq -New . for the one you are in" -ForegroundColor Yellow; return }
     try { $notBefore = ConvertFrom-ChatqWhen $At $In } catch { Write-Host "  $($_.Exception.Message)" -ForegroundColor Yellow; return }
     $read = Read-ChatqPromptSources -Attach $Attach -Paste:$Paste -Prompt $Prompt -Given ([bool]$PromptGiven)
@@ -1570,7 +1681,7 @@ function Invoke-ChatqNewChat {
     if ($given -and -not ([string]$Prompt).Trim()) { Write-Host '  empty prompt - nothing queued' -ForegroundColor Yellow; return }
     # as the phone's new chat: nothing that would break a line or a file name
     $title = (([string]$Name) -replace '[\p{Cc}\p{Cf}]', ' ').Trim()
-    $nt = Get-ChatqNewChatTarget -Cwd $Folder -Title $title -Prompt $(if ($given) { $Prompt } else { '' })
+    $nt = Get-ChatqNewChatTarget -Cwd $Folder -Title $title -Prompt $(if ($given) { $Prompt } else { '' }) -Provider $prov
     if ($nt.Error) { Write-Host "  $($nt.Error) - nothing queued" -ForegroundColor Yellow; return }
     $row = $nt.Row
     $info = $nt.Info
@@ -1582,8 +1693,8 @@ function Invoke-ChatqNewChat {
         if ($wtBase.Error) { Write-Host "  $($wtBase.Error); nothing queued" -ForegroundColor Yellow; return }
     }
     $named = if ($title) { "'$title'" } elseif ($given) { "'$($row.Title)' (its first line)" } else { '- named by the prompt''s first line' }
-    Write-Host "  -> a new chat $named  claude" -ForegroundColor Cyan
-    Write-ChatqJobInfo $info $Mode -Provider claude -New
+    Write-Host "  -> a new chat $named  $prov" -ForegroundColor Cyan
+    Write-ChatqJobInfo $info $Mode -Provider $prov -New
     $wtField = $null
     if ($wtBase) {
         $h7 = $wtBase.Head.Substring(0, [Math]::Min(7, $wtBase.Head.Length))
@@ -1602,7 +1713,7 @@ function Invoke-ChatqNewChat {
     if ($given) {
         $set = if ($WhenSpare) { @{ Set = @{ whenSpare = $WhenSpare } } } else { @{} }
         if ($wtField) { if (-not $set.Set) { $set.Set = @{} }; $set.Set.worktree = $wtField }
-        $made = New-ChatqJob -Kind new -Cwd $info.Cwd -Title $title -Prompt $Prompt -Sources $got @how @set
+        $made = New-ChatqJob -Kind new -Provider $prov -Cwd $info.Cwd -Title $title -Prompt $Prompt -Sources $got @how @set
         if ($made.Error) { Write-Host "  $($made.Error)" -ForegroundColor Yellow; return }
         Write-ChatqQueued $made.Job $made.Missed
         return
@@ -1660,7 +1771,13 @@ function Write-ChatqQueued {
         # VS Code's chat list never shows a chat claude -p started (README,
         # Chats Claude Code hides): say how it is reached instead
         $sid = [string]$job.sessionId
-        Write-Host "     its first run makes the chat; then chatq $($sid.Substring(0, 8)) writes to it, and claude --resume $sid opens it in a terminal" -ForegroundColor DarkGray
+        if ($job.provider -eq 'antigravity') {
+            # agy names the chat when its first run starts: no id to give yet
+            Write-Host '     its first run makes the chat; agy --conversation <id> opens it once chatq has the id (chatqlog shows it; chatfind <words> -Provider antigravity finds the chat from its folder)' -ForegroundColor DarkGray
+        }
+        else {
+            Write-Host "     its first run makes the chat; then chatq $($sid.Substring(0, 8)) writes to it, and claude --resume $sid opens it in a terminal" -ForegroundColor DarkGray
+        }
         if (Get-ChatField $job 'worktree') { Write-Host '     it runs in a worktree of its own - chatqlist names the branch once it is made' -ForegroundColor DarkGray }
     }
     if (-not (Start-ChatqWatcher)) {
@@ -1851,7 +1968,8 @@ function chatqrun {
     .PARAMETER Stop
     Stop the watcher. A running job is cut off and marked failed.
     .PARAMETER Mode
-    With a job number: requeue it in this permission mode. A Claude job's.
+    With a job number: requeue it in this permission mode. A Claude job's,
+    or an Antigravity job's (default, plan or acceptEdits).
     .PARAMETER Sandbox
     With a Codex job's number: requeue it in this sandbox - read-only,
     workspace-write or danger-full-access.
@@ -1886,7 +2004,7 @@ function chatqrun {
         if (-not $j) { Write-Host "  no job $Ref" -ForegroundColor Yellow; return }
         # -Mode for a Claude job, -Sandbox for a Codex one, as chatq takes them
         if ($j.provider -eq 'codex' -and $Mode) { Write-Host "  #$($j.seq) is a Codex chat's - it runs in a sandbox: -Sandbox read-only, workspace-write or danger-full-access" -ForegroundColor Yellow; return }
-        if ($j.provider -ne 'codex' -and $Sandbox) { Write-Host "  #$($j.seq) is a Claude chat's - -Sandbox is for a Codex one; it takes -Mode" -ForegroundColor Yellow; return }
+        if ($j.provider -ne 'codex' -and $Sandbox) { Write-Host "  #$($j.seq) is $(if ($j.provider -eq 'antigravity') { 'an Antigravity' } else { 'a Claude' }) chat's - -Sandbox is for a Codex one; it takes -Mode" -ForegroundColor Yellow; return }
         if ($First -and $j.state -eq 'queued') {
             Set-ChatqJobFirst $j
             Write-Host "  #$($j.seq) moved to the front" -ForegroundColor Green
@@ -2199,7 +2317,11 @@ function chatnotify {
     -ReplyMaxMode <mode> caps it (and a Codex one at workspace-write),
     -ReplyMaxMode keep lifts the cap again. -Pair again - or -Reply renew - pairs afresh: the phone's pairing
     with this PC stops working at once; its pairings with other PCs stay -
-    one phone can answer several PCs. -ReplyPage <https URL> serves the page
+    one phone can answer several PCs. -Forget makes this PC forget the phone:
+    it stops taking replies from it until it pairs again (its pairings with
+    other PCs stay), and alerts already out stop opening a reply. -CancelPair
+    ends a pairing that waits - its alert or QR code stops working now - and
+    leaves a phone that is paired alone. -ReplyPage <https URL> serves the page
     from a copy of your own: the page keeps the phone's key under its site,
     and every <user>.github.io project page shares one. -Setup opens all of
     this in a window (Windows); -Devices lists the devices on your Join
@@ -2242,7 +2364,9 @@ function chatnotify {
     while a phone is paired, asking ntfy.sh every 20 s. -Tunnel <name> puts
     an Open in VS Code link on the board, to https://vscode.dev/tunnel/<name>
     - this PC's VS Code Remote Tunnel, which you start yourself (code
-    tunnel); -Tunnel off takes it away.
+    tunnel); -Tunnel off takes it away. -Relay <https address> has the phone
+    talk to a relay in front of ntfy.sh instead (the PC does not); the phone
+    gets it at its next pairing; -Relay off takes it away.
 
     chatqnotify is the old name, from when this only served chatq's queue,
     and still works.
@@ -2258,6 +2382,10 @@ function chatnotify {
     chatnotify -Pair -Qr
     .EXAMPLE
     chatnotify -Confirm 123456
+    .EXAMPLE
+    chatnotify -Forget
+    .EXAMPLE
+    chatnotify -CancelPair
     .EXAMPLE
     chatnotify -Events done, failed, 'needs input'
     .EXAMPLE
@@ -2297,13 +2425,21 @@ function chatnotify {
         [ValidateSet('on', 'off')][string]$Permit, [string]$PermitWait, [string[]]$PermitTools,
         [ValidateSet('on', 'off')][string]$Ask, [string]$AskWait, [switch]$Manual,
         [ValidateSet('on', 'off')][string]$FullText, [ValidateSet('on', 'off')][string]$Compose, [ValidateSet('alerts', 'always')][string]$Listen, [string]$NewMode,
-        [string]$ReplyMaxMode, [string]$Reping, [switch]$Qr, [string]$Tunnel
+        [string]$ReplyMaxMode, [string]$Reping, [switch]$Qr, [string]$Tunnel, [string]$Relay, [switch]$Forget, [switch]$CancelPair
     )
     Set-StrictMode -Off
     if ($PSBoundParameters.ContainsKey('Confirm')) {
         $cr = Confirm-ChatqPairCandidate -Code $Confirm
         if ($cr.Error) { Write-Host "  $($cr.Error)" -ForegroundColor Yellow; return }
         Write-Host "  paired - $($cr.Label)$(if ($cr.Sent) { ' - a push says so on the phone' })" -ForegroundColor Green
+        return
+    }
+    if ($Forget -or $CancelPair) {
+        # Forget first when both are given: it removes any pairing too
+        $fr = if ($Forget) { Remove-ChatqReplyPhone } else { Stop-ChatqReplyPairing }
+        if ($fr.Error) { Write-Host "  $($fr.Error)" -ForegroundColor Yellow; return }
+        if ($Forget) { Write-Host $(if ($fr.Was) { '  phone forgotten - chatnotify -Pair pairs one again' } else { '  no phone was paired' }) -ForegroundColor $(if ($fr.Was) { 'Green' } else { 'DarkGray' }) }
+        else { Write-Host $(if ($fr.Was) { '  pairing cancelled' } else { '  no pairing was waiting' }) -ForegroundColor $(if ($fr.Was) { 'Green' } else { 'DarkGray' }) }
         return
     }
     if ($Setup) {
@@ -2315,6 +2451,7 @@ function chatnotify {
         Write-Host '      chatnotify -Pair                                             pair the phone (again)' -ForegroundColor Cyan
         Write-Host '      chatnotify -Pair -Qr                                         pair by the phone''s camera: a QR code here' -ForegroundColor Cyan
         Write-Host '      chatnotify -Confirm 123456                                   confirm the code the phone shows' -ForegroundColor Cyan
+        Write-Host '      chatnotify -Forget / -CancelPair                             forget the paired phone / end a pairing that waits' -ForegroundColor Cyan
         Write-Host "      chatnotify -Events done, failed, 'needs input'               what reaches the phone" -ForegroundColor Cyan
         Write-Host '      chatnotify -QuietMinutes 5 / -Toast on / -Test' -ForegroundColor Cyan
         Write-Host '      chatnotify -Reping 15..720|off                               say an unanswered needs input again, twice at most' -ForegroundColor Cyan
@@ -2329,6 +2466,7 @@ function chatnotify {
         Write-Host '      chatnotify -FullText on|off / -Compose on|off / -Listen alerts|always / -NewMode <mode>' -ForegroundColor Cyan
         Write-Host '      chatnotify -ReplyMaxMode keep|<mode>                           the mode a phone reply runs in at most' -ForegroundColor Cyan
         Write-Host '      chatnotify -Tunnel <name>|off                                  the board links to this PC''s VS Code tunnel' -ForegroundColor Cyan
+        Write-Host '      chatnotify -Relay <https address>|off                          the phone talks to a relay, not ntfy.sh' -ForegroundColor Cyan
         return
     }
     if ($Devices) {
@@ -2360,7 +2498,7 @@ function chatnotify {
     # board and new chats, listening all the time. ReplyMaxMode: the phone's
     # mode cap - keep (the chat's own) or a mode on the ladder. Tunnel: the
     # VS Code Remote Tunnel the board links to, or off
-    foreach ($xn in 'ApiKey', 'Device', 'Ntfy', 'NtfyServer', 'NtfyToken', 'CommandLinks', 'Buttons', 'Toast', 'LiveAlerts', 'WhilePresent', 'TrustJoin', 'Permit', 'Ask', 'FullText', 'Compose', 'Listen', 'NewMode', 'ReplyMaxMode', 'Tunnel') {
+    foreach ($xn in 'ApiKey', 'Device', 'Ntfy', 'NtfyServer', 'NtfyToken', 'CommandLinks', 'Buttons', 'Toast', 'LiveAlerts', 'WhilePresent', 'TrustJoin', 'Permit', 'Ask', 'FullText', 'Compose', 'Listen', 'NewMode', 'ReplyMaxMode', 'Tunnel', 'Relay') {
         if ($PSBoundParameters[$xn]) { $ch[$xn] = $PSBoundParameters[$xn] }
     }
     if ($Ask) { $ch['AskManual'] = [bool]$Manual }
@@ -2409,6 +2547,7 @@ function chatnotify {
         Write-ChatqQrCode (Format-ChatqQrLines $pr.Qr)
         Write-Host "  whoever scans it can only ask to pair - confirm only the code your own phone shows; it stops working at $hm or once paired" -ForegroundColor DarkGray
         Write-Host '  the phone''s pairing with this PC no longer works; its pairings with other PCs stay' -ForegroundColor DarkGray
+        if ((Get-ChatqReplyConfig (Get-ChatqConfig)).Relay) { Write-Host "  the phone talks to the relay $((Get-ChatqReplyConfig (Get-ChatqConfig)).Relay) (reply.relay), not ntfy.sh" -ForegroundColor DarkGray }
         if ((Get-ChatqReplyConfig (Get-ChatqConfig)).TrustJoin) { Write-Host '  the QR code always asks for the code (-TrustJoin covers the pairing alert alone)' -ForegroundColor DarkGray }
         if ($qc.Short) { Write-Host "  the code is $($qp.Rows) rows and the window shows $($qc.Height) - zoom out (Ctrl+minus) until all of it shows" -ForegroundColor Yellow }
         if (Test-ChatqCanAsk) { Wait-ChatqPairCandidates $pr.Until }
@@ -2421,6 +2560,7 @@ function chatnotify {
         if ($pr.Error) { Write-Host "  pairing: $($pr.Error)" -ForegroundColor Yellow; return }
         Write-Host "  pairing alert sent - tap it on the phone by $($pr.Until.ToString('HH:mm')), then Pair on the page that opens" -ForegroundColor Green
         Write-Host '  the phone''s pairing with this PC no longer works; its pairings with other PCs stay' -ForegroundColor DarkGray
+        if ((Get-ChatqReplyConfig (Get-ChatqConfig)).Relay) { Write-Host "  the phone talks to the relay $((Get-ChatqReplyConfig (Get-ChatqConfig)).Relay) (reply.relay), not ntfy.sh" -ForegroundColor DarkGray }
         if ($pr.Trusted) { Write-Host '  sent through Join alone: the first phone to answer is paired, no code (-TrustJoin off asks for one)' -ForegroundColor Green }
         if (Test-ChatqCanAsk) { Wait-ChatqPairCandidates $pr.Until }
         elseif ($pr.Trusted) {}

@@ -66,11 +66,13 @@ function Get-ChatqDownChanges {
     anything is saved: FullText (on/off/bool), FullMax (2000 to 200000),
     Compose (on/off/bool), NewMode (a mode on the ladder), Listen (alerts or
     always), Tunnel (this PC's VS Code Remote Tunnel name, or off - '' in
-    the result). @{ Error; Full; FullMax; Compose; NewMode; Listen; Tunnel }
-    - a key not given is $null. -Say is the caller's way to say a line.
+    the result), Relay (the address the phone's page talks to, or off - ''
+    in the result). @{ Error; Full; FullMax; Compose; NewMode; Listen;
+    Tunnel; Relay } - a key not given is $null. -Say is the caller's way to
+    say a line.
     #>
     param([hashtable]$Ch, $Say)
-    $r = @{ Error = $null; Full = $null; FullMax = $null; Compose = $null; NewMode = $null; Listen = $null; Tunnel = $null }
+    $r = @{ Error = $null; Full = $null; FullMax = $null; Compose = $null; NewMode = $null; Listen = $null; Tunnel = $null; Relay = $null }
     $given = { param($k) $Ch.ContainsKey($k) -and $null -ne $Ch[$k] -and '' -ne $Ch[$k] }
     if (& $given 'FullText') {
         $r.Full = ConvertFrom-ChatqOnOff $Ch['FullText']
@@ -100,6 +102,14 @@ function Get-ChatqDownChanges {
         if ($t -eq 'off') { $r.Tunnel = '' }
         elseif ($t -cmatch $script:ChatqTunnelNameRx) { $r.Tunnel = $t }
         else { & $Say "-Tunnel takes the tunnel's name as code tunnel says it (letters, digits, - and _), or off - not '$t'" 'Yellow'; $r.Error = 'bad tunnel name'; return $r }
+    }
+    if (& $given 'Relay') {
+        $u = ([string]$Ch['Relay']).Trim()
+        if ($u -eq 'off') { $r.Relay = '' }
+        else {
+            $r.Relay = ConvertTo-ChatqRelayUrl $u
+            if (-not $r.Relay) { & $Say "-Relay takes an https address with no user, ? or # in it, or off - not '$u'" 'Yellow'; $r.Error = 'bad relay'; return $r }
+        }
     }
     return $r
 }
@@ -142,6 +152,16 @@ function Set-ChatqDownChanges {
             & $Say 'the phone''s board has no link to VS Code' 'Green'
         }
     }
+    if ($null -ne $D.Relay) {
+        $was = [string](Get-ChatqReplyConfig $Cfg).Relay
+        if ($D.Relay) { Set-ChatqProp $rp 'relay' ([string]$D.Relay); $any = $true; & $Say "the phone talks to the relay $($D.Relay), not ntfy.sh - the PC does not" 'Green' }
+        else {
+            if ($rp.PSObject.Properties['relay']) { $rp.PSObject.Properties.Remove('relay'); $any = $true }
+            & $Say 'the phone talks to ntfy.sh itself' 'Green'
+        }
+        # the address travels in the pairing link, so a phone paired before has the old one
+        if ($was -cne [string]$D.Relay -and (Get-ChatqReplyConfig $Cfg).Paired) { & $Say 'the phone uses it from its next pairing: pair again' 'Yellow' }
+    }
     if ($any) { Set-ChatqProp $Cfg 'reply' $rp }
     return $any
 }
@@ -181,6 +201,7 @@ function Write-ChatqBoardNotifyStatus {
     $parts = @("whole answers $(if ($rc.Full) { 'on' } else { 'off' })", "board and new chats $(if ($rc.Compose) { 'on' } else { 'off' })",
         "listen $(if ($rc.Listen -eq 'always') { 'always' } else { 'while an alert is out' })")
     if ($rc.Tunnel) { $parts += "VS Code tunnel $($rc.Tunnel)" }
+    if ($rc.Relay) { $parts += "relay $($rc.Relay)" }
     Write-Host "    $($parts -join " $d ")" -ForegroundColor DarkGray
     if ($rc.Compose -and $rc.Listen -ne 'always') { Write-Host '    the board reaches the PC only while an alert is out - chatnotify -Listen always for any time' -ForegroundColor DarkGray }
 }
@@ -1000,6 +1021,10 @@ function ConvertTo-ChatqPhoneBoard {
             continue
         }
         if ($kind -ne 'session' -or $chat -notin 'waiting', 'busy', 'idle') { continue }
+        # a Codex or Antigravity job's chat the overlay lists as its watch tab (a
+        # tab row): the phone has no view of one (DEFERRED.md "Codex chats on the
+        # phone board"); left in, it would show as a Claude chat
+        if ([string](Get-ChatField $r 'provider') -in 'codex', 'antigravity') { continue }
         if ($open.Count -ge 25) { $more++; continue }
         # a question it waits on: waiting, whatever the registry says while
         # chatq's hook holds the question
@@ -1502,58 +1527,23 @@ function Get-ChatqPhoneListAnswer {
 
 #endregion
 
-#region the setup window's part
+#region the setup window's part (the native window's save op: Get-ChatqPhoneSetupChangeSet)
 
-function Initialize-ChatqBoardSetup {
-    # the three boxes in the setup window's Replies, and the tunnel's name
-    # under them: found, explained, wired to the window's own dirty check
-    # (New-ChatqPhoneSetupWindow)
-    param($U)
-    foreach ($n in 'FullBox', 'ComposeBox', 'ListenBox', 'ListenNote', 'TunnelBox') { $U[$n] = $U.Win.FindName($n) }
-    if (-not $U.FullBox) { return }
-    $U.TunnelBox.ToolTip = 'The name code tunnel gave this PC. The phone''s board then has Open in VS Code, to vscode.dev/tunnel/<name>. chatq does not start the tunnel. Empty for no link.'
-    $U.TunnelBox.add_TextChanged({ param($src, $e) Invoke-ChatqPhoneSetupAction $src { param($U) Update-ChatqPhoneSetupDirty $U } })
-    $U.FullBox.ToolTip = 'With done, needs input and failed: the reply page shows the whole answer, not the alert''s excerpt. Sealed; ntfy.sh keeps it 12 hours (3 for a long one).'
-    $U.ComposeBox.ToolTip = 'The reply page opened from a bookmark shows the overlay''s board: queue to any chat, act on the queue, start a chat in a folder chatq knows.'
-    $U.ListenBox.ToolTip = 'For the phone board and new chats: without it the PC reads the phone only while an alert is out.'
-    foreach ($b in $U.FullBox, $U.ComposeBox, $U.ListenBox) {
-        $b.add_Click({ param($src, $e) Invoke-ChatqPhoneSetupAction $src { param($U) Update-ChatqPhoneSetupDirty $U } })
-    }
-}
-
-function Read-ChatqBoardSetupForm {
-    # the three boxes from config.json, and what they were, for the dirty check
-    param($U, $Cfg)
-    if (-not $U.FullBox) { return }
-    $rc = Get-ChatqReplyConfig $Cfg
-    $U.FullWas = [bool]$rc.Full
-    $U.ComposeWas = [bool]$rc.Compose
-    $U.ListenWas = $rc.Listen -eq 'always'
-    $U.FullBox.IsChecked = $U.FullWas
-    $U.ComposeBox.IsChecked = $U.ComposeWas
-    $U.ListenBox.IsChecked = $U.ListenWas
-    $U.TunnelWas = [string]$rc.Tunnel
-    $U.TunnelBox.Text = $U.TunnelWas
-}
-
-function Get-ChatqBoardSetupSnapshot {
-    # the three boxes as one string, for the window's snapshot
-    param($U)
-    if (-not $U.FullBox) { return '' }
-    return "$([bool]$U.FullBox.IsChecked)|$([bool]$U.ComposeBox.IsChecked)|$([bool]$U.ListenBox.IsChecked)|$(([string]$U.TunnelBox.Text).Trim())"
-}
-
-function Add-ChatqBoardSetupChanges {
-    # what Save hands Set-ChatqNotifyConfig for the three boxes: only what
-    # differs from the file
-    param($U, [hashtable]$C)
-    if (-not $U.FullBox) { return }
-    if ([bool]$U.FullBox.IsChecked -ne [bool]$U.FullWas) { $C.FullText = [bool]$U.FullBox.IsChecked }
-    if ([bool]$U.ComposeBox.IsChecked -ne [bool]$U.ComposeWas) { $C.Compose = [bool]$U.ComposeBox.IsChecked }
-    if ([bool]$U.ListenBox.IsChecked -ne [bool]$U.ListenWas) { $C.Listen = $(if ($U.ListenBox.IsChecked) { 'always' } else { 'alerts' }) }
+function Add-ChatqBoardChangeSet {
+    # What a save hands Set-ChatqNotifyConfig for the three boxes of the
+    # setup window's Replies, the tunnel's name and the relay: only what differs
+    # from the file. $F the boxes now, $W what the file had (full, compose,
+    # listen - always or not - tunnel and relay), added to $C
+    param($F, $W, [hashtable]$C)
+    if ([bool]$F.full -ne [bool]$W.full) { $C.FullText = [bool]$F.full }
+    if ([bool]$F.compose -ne [bool]$W.compose) { $C.Compose = [bool]$F.compose }
+    if ([bool]$F.listen -ne [bool]$W.listen) { $C.Listen = $(if ($F.listen) { 'always' } else { 'alerts' }) }
     # emptied is off; a name that is not one is refused at Save, with the rest
-    $tn = ([string]$U.TunnelBox.Text).Trim()
-    if ($tn -cne [string]$U.TunnelWas) { $C.Tunnel = $(if ($tn) { $tn } else { 'off' }) }
+    $tn = ([string]$F.tunnel).Trim()
+    if ($tn -cne [string]$W.tunnel) { $C.Tunnel = $(if ($tn) { $tn } else { 'off' }) }
+    # the same, for the relay; one that is not an https address is refused at Save
+    $rl = ([string]$F.relay).Trim().TrimEnd('/')
+    if ($rl -cne [string]$W.relay) { $C.Relay = $(if ($rl) { $rl } else { 'off' }) }
 }
 
 #endregion

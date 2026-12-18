@@ -106,13 +106,12 @@ function Get-ChatOverlayLaunch {
     environment it needs, and a failure before the log function exists still
     reaches the log. CHATQ_OVERLAY marks the process as the overlay - no key
     bindings, no watches - and stays, for every process it starts to inherit;
-    CHATQ_ALLPARTS loads the parts only it draws from - the console's, the
-    Mac's - and goes once they are in, so none of those loads them too.
+    CHATQ_ALLPARTS loads the part only the Mac's host draws from, and goes
+    once it is in, so none of the processes it starts loads it too.
     -Open console: the console opens as it starts - a command left for it
-    now would be swept away as it takes its lock. -Console: the Rust host's
-    console, in a process of its own (Start-ChatConsoleHost) that loads
-    every part, -HostPid the host that starts it, -ConsoleOpen how it was
-    asked for (show, or key: its hotkey). -Rust (with -UiExe, the exe): the
+    now would be swept away as it takes its lock. The console is not a
+    PowerShell start: the Rust host starts the exe in --console mode. -Rust
+    (with -UiExe, the exe): the
     Rust host's start, watched - the command starts that exe first, before
     anything is loaded, so it keeps the caller's environment and starts as
     fast as ever, keeps its process, then loads the loader and runs
@@ -121,26 +120,23 @@ function Get-ChatOverlayLaunch {
     and ends with the watch. Windows has no other start since 0.12.0;
     without -Rust the entry is the Mac's.
     #>
-    param([string]$Path = $script:ChatqScriptPath, [ValidateSet('', 'console')][string]$Open = '', [string]$UiExe = '',
-        [switch]$Console, [int]$HostPid = 0, [ValidateSet('show', 'key')][string]$ConsoleOpen = 'show', [switch]$Rust)
+    param([string]$Path = $script:ChatqScriptPath, [ValidateSet('', 'console')][string]$Open = '', [string]$UiExe = '', [switch]$Rust)
     $q = { param($s) "'" + [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent([string]$s) + "'" }
     $first = ''
-    if ($Rust -and $UiExe -and -not $Console) {
+    if ($Rust -and $UiExe) {
         $first = '$p = $null; try { $p = Start-Process -FilePath ' + (& $q $UiExe) + ' -ArgumentList ' + (& $q (Get-ChatOverlayRustArgs $Open)) +
         ' -WindowStyle Hidden -WorkingDirectory ' + (& $q ([WildcardPattern]::Escape($HOME))) + ' -PassThru -EA Stop; $null = $p.Handle } catch { $p = $_.Exception.Message }; '
     }
     $pre = if ($first) { '$env:CHATQ_OVERLAY=''1''; ' } else { '$env:CHATQ_OVERLAY=''1''; $env:CHATQ_ALLPARTS=''1''; ' }
-    foreach ($n in 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CHATQ_CLAUDE', 'CHATQ_CODEX', 'CHATQ_GH') {
+    foreach ($n in 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CHATQ_CLAUDE', 'CHATQ_CODEX', 'CHATQ_ANTIGRAVITY', 'CHATQ_GH') {
         $v = [Environment]::GetEnvironmentVariable($n)
         if ($v) { $pre += "`$env:$n=$(& $q $v); " }
     }
-    $entry = if ($Console) { "[void](Start-ChatConsoleHost -HostPid $HostPid -Open '$ConsoleOpen')" }
-    elseif ($first) { "[void](Watch-ChatOverlayRustStart `$p -UiExe $(& $q $UiExe) -Open '$Open')" }
+    $entry = if ($first) { "[void](Watch-ChatOverlayRustStart `$p -UiExe $(& $q $UiExe) -Open '$Open')" }
     else { 'Start-ChatOverlayMacHost' }
     $log = Join-Path $script:ChatqLogDir 'overlay.log'
-    $what = if ($Console) { 'console' } else { 'overlay' }
     $cmd = $first + $pre + "try { . $(& $q $Path); Remove-Item -LiteralPath 'env:CHATQ_ALLPARTS' -EA SilentlyContinue; $entry } catch { try { [void][IO.Directory]::CreateDirectory($(& $q $script:ChatqLogDir)); " +
-    "[IO.File]::AppendAllText($(& $q $log), (Get-Date).ToString('o') + '  $what failed to start: ' + `$_.Exception.Message + [char]10) } catch {} }"
+    "[IO.File]::AppendAllText($(& $q $log), (Get-Date).ToString('o') + '  overlay failed to start: ' + `$_.Exception.Message + [char]10) } catch {} }"
     $enc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($cmd))
     if ($script:ChatqIsWindows) {
         $root = if ($env:SystemRoot) { $env:SystemRoot } else { 'C:\Windows' }
@@ -315,6 +311,35 @@ function Start-ChatOverlayProcess {
     return $true
 }
 
+function Start-ChatOverlayHost {
+    <#
+    What a copy older than 0.12.0 runs to start its WPF host again onto this
+    code (the launch text it sends names this, with CHATQ_ALLPARTS set). The
+    WPF host is gone: Windows starts the Rust host (Start-ChatOverlayProcess),
+    this returns at once and the process ends. Where that starts nothing, it
+    throws what was said, for the launcher's catch to put in overlay.log.
+    Off Windows it is the Mac's, as it always was, where the Mac's part is
+    loaded: the loader's stand-in for the Mac's name calls this one back, so
+    where only that stand-in is there it goes on to the Rust host's start, as
+    the loader's own copy of this did. (Kept at C5 when
+    src/overlay-windows.ps1, where it was, went: an old copy's restart calls
+    it by name; the loader defines a stand-in of the Mac's name where only
+    CHATQ_OVERLAY is set.)
+    #>
+    param([string]$Open)
+    Set-StrictMode -Off
+    if (-not $script:ChatqIsWindows) {
+        $mac = Get-Command Start-ChatOverlayMacHost -CommandType Function -EA SilentlyContinue
+        if ($mac -and $mac.ScriptBlock.File -like '*overlay-mac.ps1') { Start-ChatOverlayMacHost; return }
+    }
+    # Write-Host is the information stream: what the launch said, kept apart from what it returns
+    $out = @(Start-ChatOverlayProcess -Open $Open 6>&1)
+    $ok = @($out | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })
+    if ($ok.Count -and $ok[-1] -eq $true) { return }
+    $said = @($out | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { ([string]$_.MessageData).Trim() } | Where-Object { $_ })
+    throw $(if ($said.Count) { $said -join ' / ' } else { 'the Rust host did not start' })
+}
+
 function Get-ChatOverlayRustArgs {
     # the Rust host's command line: --host and the data folder, -Open console
     # as --open console. A trailing \ would escape the closing quote.
@@ -431,8 +456,8 @@ function chatoverlay {
     buttons are collapse to one line, refresh usage, settings (opacity,
     rows, theme, how many recent chats, and whether chats the limit cut
     off are asked about or only marked), then, as on any window, minimize
-    (to the tray - the tray icon shows it again), maximize (the console,
-    chatconsole) and close. Rest the pointer on the panel and its top and
+    (to the tray - the tray icon shows it again), the console's button
+    (chatconsole) and close. Rest the pointer on the panel and its top and
     bottom edges come, to drag for rows and then recent chats. The hotkey (Ctrl+Alt+Shift+O) or
     the tray menu unlocks the whole panel to drag; it locks again by itself
     two minutes after the pointer leaves. Windows and macOS (untested);
@@ -530,7 +555,7 @@ function chatoverlay {
     $alive = Test-ChatOverlayAlive
     if ($Stop) {
         # A close by hand, kept against this sign-in: the overlay keeps its
-        # own as it takes the stop (Invoke-ChatOverlayVerb), this one where
+        # own as it takes the stop (Invoke-ChatOverlayVerb (removed at C5)), this one where
         # none runs. What stays closed is said only where the auto start
         # would otherwise have brought it back.
         $auto = (Get-ChatOverlayConfig).autoStart
@@ -563,7 +588,7 @@ function chatoverlay {
     if ($HostCheck) { $set.hostCheck = ($HostCheck -eq 'on') }
     # compact is prompts off: the name from when full rows showed the prompt
     # everywhere - on macOS and in -Print they still do; the Windows panel's
-    # row is its tile alone whichever (Add-ChatOverlayTileRow)
+    # row is its tile alone whichever (Add-ChatOverlayTileRow (removed at C5))
     if ($Compact) { $set.prompts = ($Compact -eq 'off') }
     if ($PSBoundParameters.ContainsKey('Opacity')) {
         $o = if ($Opacity -gt 1) { $Opacity / 100 } else { $Opacity }
@@ -673,7 +698,7 @@ function chatoverlay {
         if (-not $script:ChatqIsWindows) { Write-Host '  the console is Windows only for now - chatq, chatqlist and chatqrm do the same from a shell' -ForegroundColor Yellow; return }
         # Windows gives the focus to what the user started; a running overlay
         # only told to open it may just flash its taskbar button
-        if ($alive) { Send-ChatOverlayCommand 'console'; Write-Host '  the console opens in the panel''s place - its taskbar button, if it stays behind; Esc returns the panel' -ForegroundColor DarkGray }
+        if ($alive) { [void](Grant-ChatOverlayHostFront); Send-ChatOverlayCommand 'console'; Write-Host '  the console opens in the panel''s place - its taskbar button, if it stays behind; Esc returns the panel' -ForegroundColor DarkGray }
         elseif (Start-ChatOverlayProcess -Open 'console') { Write-Host '  starting the overlay with its console - a few seconds; Esc returns the panel' -ForegroundColor DarkGray }
         return
     }
@@ -739,7 +764,7 @@ function chatconsole {
     With the native panel it is a window of the overlay's own, started as
     it is asked for - a couple of seconds - and closed as it returns. So
     this starts the overlay if it is not running. Windows only.
-    Ctrl+Alt+Shift+Q, the overlay's maximize button and the tray menu
+    Ctrl+Alt+Shift+Q, the overlay's console button and the tray menu
     open it too.
     #>
     Set-StrictMode -Off

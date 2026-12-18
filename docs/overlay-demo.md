@@ -131,10 +131,13 @@ chat goes idle from working or waiting, so make it `busy` first.
 
 `--fire` takes one of: `start queue resume perm ques wait done o529 crash
 cut del m5 m20 m30 reset u75 u90 weekly reload allidle morning late back
-talk poke drag unmask`. The words after the event name the chat (title,
+talk poke drag unmask tokfirst tokheavy tokday`. The words after the event name the chat (title,
 project or key) or the usage window (`5h`, `week`, or a provider) that the
 line is about. With no words, it uses the first chat and the first
-window. If the skin has no line for that event, nothing is said.
+window. If the skin has no line for that event, nothing is said. The three
+token events (`tokfirst tokheavy tokday`) say the token sums as the host
+last wrote them (`header.tokens`); with none, a line that names a figure is
+out of the draw.
 
 ## Drive it headless
 

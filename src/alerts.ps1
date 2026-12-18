@@ -773,8 +773,8 @@ function Get-ChatqBlocks {
         }
         if ($s.outage) {
             foreach ($p in $s.outage.PSObject.Properties) {
-                # a Codex lane's outage waits on no page, only on its backoff
-                $src = if ($p.Name -like 'codex*') { 'backoff' } else { 'status.claude.com' }
+                # a Codex or Antigravity lane's outage waits on no page, only on its backoff
+                $src = if ($p.Name -like 'claude*') { 'status.claude.com' } else { 'backoff' }
                 $out[$p.Name] = [pscustomobject]@{
                     Until = ConvertTo-ChatqDate $p.Value.next; Type = 'overloaded'; Status = $p.Value.status
                     Since = ConvertTo-ChatqDate $p.Value.since; Source = $src
@@ -786,6 +786,8 @@ function Get-ChatqBlocks {
     $lanes = @{ claude = $null; codex = $null }
     foreach ($j in @(Get-ChatqJobs | Where-Object { $_.state -eq 'queued' -and $_.home })) { $lanes[(Get-ChatqLane $j)] = $j.home }
     foreach ($lane in @($lanes.Keys)) {
+        # agy has no limit chatq can read (Update-ChatqBlock leaves it alone too)
+        if ($lane -like 'antigravity*') { continue }
         $b = if ($lane -like 'codex*') { Get-ChatqCodexBlock $lanes[$lane] } else { Get-ChatqClaudeBlock $lanes[$lane] }
         if ($b) { $out[$lane] = $b }
     }
@@ -809,6 +811,9 @@ function Format-ChatqDeferWhy {
             return "waits for a background command (since $(Format-ChatOverlayWhen $s $Now))"
         }
         'in-use' { return 'waits for you to leave its tab' }
+        'turn' { return "waits for its chat's turn to end" }
+        'codex-held' { return "held by VS Code's Codex extension - reload its window" }
+        'antigravity-held' { return 'open in another Antigravity session - close it there' }
     }
     return $null
 }

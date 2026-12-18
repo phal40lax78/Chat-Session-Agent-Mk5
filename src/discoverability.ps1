@@ -356,6 +356,12 @@ function Get-ChatDoctorChecks {
         elseif (-not (Test-Path -LiteralPath $p.Path)) { & $add 'fail' "$($p.From) points at a codex that is not there: $($p.Path)" 'fix CHATQ_CODEX, or remove it to use the one on PATH' }
         else { & $add 'ok' "codex found ($($p.From)): $($p.Path)" $null }
     }
+    & $try 'agy' {
+        $p = Get-ChatqExePick 'antigravity'
+        if (-not $p) { & $add 'ok' 'no agy CLI (only needed for Antigravity chats)' $null }
+        elseif (-not (Test-Path -LiteralPath $p.Path)) { & $add 'fail' "$($p.From) points at an agy that is not there: $($p.Path)" 'fix CHATQ_ANTIGRAVITY, or remove it to use the one agy installed' }
+        else { & $add 'ok' "agy found ($($p.From)): $($p.Path)" $null }
+    }
 
     # the file's presence only: Get-ChatqClaudeToken would open the token
     & $try 'the Claude login' {
@@ -426,9 +432,9 @@ function Write-ChatCliReport {
     # invisible. A PATH one older than the extension's gets a warning
     # (Get-ChatqCliReport). The queue half needs a CLI to resume chats with;
     # finding and deleting do not, so none at all is a warning, not a stop.
-    $found = @(foreach ($p in 'claude', 'codex') { Get-ChatqCliReport $p }) | Where-Object { $_.Path }
+    $found = @(foreach ($p in 'claude', 'codex', 'antigravity') { Get-ChatqCliReport $p }) | Where-Object { $_.Path }
     if (-not $found) {
-        Write-Host '    no claude or codex CLI found - chatq needs one, or CHATQ_CLAUDE / CHATQ_CODEX' -ForegroundColor Yellow
+        Write-Host '    no claude, codex or agy CLI found - chatq needs one, or CHATQ_CLAUDE / CHATQ_CODEX / CHATQ_ANTIGRAVITY' -ForegroundColor Yellow
         return
     }
     foreach ($r in $found) {
@@ -583,10 +589,24 @@ function chatuninstall {
         return
     }
     # what Undo import needs (Maintenance, data/backups/import-<stamp>/) is
-    # only a copy, but the only one: counted as the archive is, -Force too
-    $imports = @(Get-ChildItem -LiteralPath (Join-Path (Join-Path $script:ChatRoot 'data') 'backups') -Directory -Filter 'import-*' -EA SilentlyContinue)
-    if ($All -and $imports -and -not $Force) {
-        Write-Host "  $($imports.Count) import backup$(if ($imports.Count -ne 1) { 's are' } else { ' is' }) in data/backups/ - what Undo import needs" -ForegroundColor Yellow
+    # only a copy, but the only one: counted as the archive is, -Force too.
+    # So is the chat history mirror (data/backups/history/, Maintenance's Back
+    # up now), the only copy of a chat Claude has since deleted: any file in
+    # it holds the refusal (memory and leftovers are copies too), but not its
+    # manifest or its lock; its transcripts are what is counted. A mirror the
+    # user sent to another folder is not in here and is not touched.
+    $backupsDir = Join-Path (Join-Path $script:ChatRoot 'data') 'backups'
+    $imports = @(Get-ChildItem -LiteralPath $backupsDir -Directory -Filter 'import-*' -EA SilentlyContinue)
+    $mirrorFiles = @(Get-ChildItem -LiteralPath (Join-Path $backupsDir 'history') -Recurse -File -Force -EA SilentlyContinue | Where-Object { $_.Name -notin 'backup.json', 'backup.json.bad', '.backup.lock' })
+    $mirror = @($mirrorFiles | Where-Object { $_.Extension -eq '.jsonl' })
+    $mirrorN = if ($mirror) { $mirror.Count } elseif ($mirrorFiles) { 1 } else { 0 }
+    if ($All -and ($imports -or $mirrorFiles) -and -not $Force) {
+        $what = @()
+        if ($mirror) { $what += "$($mirror.Count) chat backup$(if ($mirror.Count -ne 1) { 's' })" }
+        elseif ($mirrorFiles) { $what += '1 chat history backup with no transcript in it' }
+        if ($imports) { $what += "$($imports.Count) import backup$(if ($imports.Count -ne 1) { 's' })" }
+        $why = if (-not $imports) { 'the copy of chats Claude may have deleted' } elseif (-not $mirrorN) { 'what Undo import needs' } else { 'chat copies and what Undo import needs' }
+        Write-Host "  $($what -join ' and ') $(if ($mirrorN + $imports.Count -ne 1) { 'are' } else { 'is' }) in data/backups/ - $why" -ForegroundColor Yellow
         Write-Host '  move them out, or chatuninstall -All -Force deletes them with the rest' -ForegroundColor DarkGray
         return
     }
@@ -597,6 +617,11 @@ function chatuninstall {
     # the plugin's folder stays until the plugin is gone, whatever ask.on says:
     # an -Ask off whose uninstall failed leaves it, and the plugin with it
     $plugged = Test-Path -LiteralPath (Get-ChatqAskPluginDir)
+    # the token saver's hook is in the same plugin (docs/maintenance-spec.md 8.4,
+    # D23): when it is on, the words name the plugin, not the question hook
+    $saverOn = [bool](Get-ChatqPluginWant).Saver
+    $hookName = if ($saverOn) { 'the Claude Code plugin chatq-ask' } else { 'the question hook' }
+    $hookOff = if ($saverOn) { 'chatnotify -Ask off and the menu''s Token saver Off' } else { 'chatnotify -Ask off' }
     if (($ask.On -or $plugged) -and $All) {
         if ($ask.Manual -and $ask.On) {
             Write-Host '  take the PermissionRequest hook naming ask-hook.ps1 out of your Claude settings first - it runs a file in this folder' -ForegroundColor Yellow
@@ -608,20 +633,21 @@ function chatuninstall {
         # not already cost another PowerShell its profile line
         if ($Preflight) {
             if (-not $script:ChatqAskCliSeam -and -not (Find-ChatqExe 'claude')) {
-                Write-Host '  the question hook could not be removed (claude is not on PATH) - nothing deleted; chatnotify -Ask off, then chatuninstall -All again' -ForegroundColor Yellow
+                Write-Host "  $hookName could not be removed (claude is not on PATH) - nothing deleted; $hookOff, then chatuninstall -All again" -ForegroundColor Yellow
                 return
             }
         }
         else {
             $un = Uninstall-ChatqAskHook
             if (-not $un.Ok) {
-                Write-Host "  the question hook could not be removed ($($un.Say)) - nothing deleted; chatnotify -Ask off, then chatuninstall -All again" -ForegroundColor Yellow
+                Write-Host "  $hookName could not be removed ($($un.Say)) - nothing deleted; $hookOff, then chatuninstall -All again" -ForegroundColor Yellow
                 return
             }
-            Write-Host '  removed the question hook (the Claude Code plugin chatq-ask)' -ForegroundColor DarkGray
+            Write-Host $(if ($saverOn) { '  removed the Claude Code plugin chatq-ask, the token saver hook with it' } else { '  removed the question hook (the Claude Code plugin chatq-ask)' }) -ForegroundColor DarkGray
         }
     }
     elseif ($ask.On) { Write-Host '  the question hook stays - chatnotify -Ask off removes it' -ForegroundColor DarkGray }
+    if ($saverOn -and -not $All) { Write-Host '  the token saver stays - turn it Off from the menu to remove it' -ForegroundColor DarkGray }
     if ($Preflight) { Write-Output 'preflight ok'; return }
 
     # a live watcher outlasts the file it was started for, so stop it first -
@@ -648,7 +674,7 @@ function chatuninstall {
     # and the overlay, whose open lock file would keep -All from deleting data/
     if ((Test-ChatOverlayAlive) -and (Stop-ChatOverlay)) { Write-Host '  stopped the overlay' -ForegroundColor DarkGray }
     # The overlay keeps every stop as a close by hand, held until the next
-    # sign-in (Invoke-ChatOverlayVerb). An uninstall is no such close: a
+    # sign-in (the Rust host does, as the WPF panel did). An uninstall is no such close: a
     # chatinstall after it, in this same sign-in, would leave every new
     # shell and VS Code window saying off with nothing to say why.
     try { Clear-ChatOverlayClosed } catch {}
@@ -753,7 +779,7 @@ function chat {
     Write-Host '  chatdoctor             check the install: what is wrong and how to fix it' -ForegroundColor DarkGray
     Write-Host ''
     Write-Host '  Tab fills in the argument: type any part of a title, no quotes needed'
-    Write-Host '  -Provider claude|copilot|codex|gemini   -Deep   -All   -AllProjects   -Force'
+    Write-Host '  -Provider claude|copilot|codex|gemini|antigravity   -Deep   -All   -AllProjects   -Force'
     Write-Host '  Get-Help chatfind -Full           full help, examples and notes'
     Write-Host ''
     $stamp = Get-ChatBuildStamp
@@ -767,7 +793,7 @@ Set-ChatShellAliases
 
 Register-ArgumentCompleter -CommandName chatfind, chatdigest, chatrm, chatarchive, chatindex -ParameterName Provider -ScriptBlock {
     param($cmd, $param, $word)
-    @('claude', 'copilot', 'codex', 'gemini') | Where-Object { $_ -like "$word*" } | ForEach-Object {
+    @('claude', 'copilot', 'codex', 'gemini', 'antigravity') | Where-Object { $_ -like "$word*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
     }
 }
@@ -906,7 +932,7 @@ $script:ChatTitleCompleter = {
     # search skips without -All, so Tab must not offer them either
     $rows = @(Get-ChatIndex | Where-Object { $_.Title -ne '(empty)' -and ($all -or -not $_.Hidden) })
     # a queued prompt needs a CLI to resume the chat, and Copilot has none
-    if ($queue) { $rows = @($rows | Where-Object { $_.Provider -in 'claude', 'codex' }) }
+    if ($queue) { $rows = @($rows | Where-Object { $_.Provider -in 'claude', 'codex', 'antigravity' }) }
     if (-not $rows) {
         # Hand back what was typed, never ''. CompletionText REPLACES the word,
         # so returning '' wiped the argument and left a bare pair of quotes on
@@ -995,7 +1021,7 @@ function Get-ChatCycleRows {
     # rows (subagents) too, which the search skips without -All.
     $all = @(Get-ChatIndex | Where-Object { $_.Title -ne '(empty)' -and -not $_.Hidden })
     # chatq can only resume what a CLI can: no Copilot
-    if ($Queue) { $all = @($all | Where-Object { $_.Provider -in 'claude', 'codex' }) }
+    if ($Queue) { $all = @($all | Where-Object { $_.Provider -in 'claude', 'codex', 'antigravity' }) }
     $all = @(Select-ChatInProject $all)
     if ($Filter -match '^[0-9a-fA-F]{2,}$') {
         $hit = @($all | Where-Object { $_.Id -like "$Filter*" })

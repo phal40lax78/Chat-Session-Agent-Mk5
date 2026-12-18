@@ -749,18 +749,8 @@ function Get-ChatqAutoStopText {
     return "$($Job.title) $($script:ChatqDot) auto-continue stopped: $($script:ChatqAutoStreakCap) tries in a row got no reply - continue it yourself"
 }
 
-function Get-ChatqAutoJobNote {
-    # the console's detail for an auto job: when the limit cut it off, and
-    # when it resets - from its marker; or when a 529 did
-    param($Job)
-    if (-not (Get-ChatField $Job 'auto')) { return $null }
-    $p = Get-ChatqAutoMarkerPath $Job
-    $m = if ($p) { Read-ChatqJson $p } else { $null }
-    return (Format-ChatqAutoJobNote $m)
-}
-
 function Format-ChatqAutoJobNote {
-    # the words of Get-ChatqAutoJobNote from the marker it read ($null when
+    # the words of Get-ChatqAutoJobNote (removed at C5) from the marker it read ($null when
     # there is none): the part with no file in it, so the console's port
     # can be checked against it. Pure.
     param($Marker)
@@ -1245,73 +1235,6 @@ function Show-ChatOverlayAutoQueued {
         $null = Update-ChatqAutoState { param($v) $v.Told = $true }
     }
     catch { Write-ChatOverlayLog "auto-continue: $($_.Exception.Message)" }
-}
-
-#endregion
-
-#region auto-continue: the console (Windows) ------------------------------------
-
-function Add-ChatConsoleAutoLine {
-    # Under the To line, for a Claude chat picked: this chat's switch -
-    # Default, which names what the switch says now, Always or Never.
-    # Not for a Codex chat, nor + New chat.
-    param($H)
-    $C = $H.Con
-    $t = $C.Target
-    if (-not $t -or $t.Kind -eq 'new' -or $t.Provider -ne 'claude' -or -not $t.Id) { return }
-    $cfg = Get-ChatqAutoConfig
-    $cur = if ($cfg.Chats[[string]$t.Id]) { [string]$cfg.Chats[[string]$t.Id].auto } else { 'default' }
-    $d = [System.Windows.Controls.DockPanel]::new()
-    $d.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
-    $l = New-ChatOverlayText 'Auto-continue after a limit' 'dim' 11.5
-    $l.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-    $l.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0)
-    [System.Windows.Controls.DockPanel]::SetDock($l, [System.Windows.Controls.Dock]::Left)
-    [void]$d.Children.Add($l)
-    $chips = New-ChatConsoleChips @('default', 'always', 'never') @("Default ($($cfg.Mode))", 'Always', 'Never') $cur {
-        param($s, $e) $e.Handled = $true; Set-ChatConsoleAutoChat $script:ChatOverlayHost ([string]$s.Tag)
-    }
-    $tips = @{ default = "Follow the setting in the panel's settings box."; always = 'Continue this chat after every limit or 529, even with the switch on Ask or Leave.'; never = 'Never continue this chat by itself; its red row stays until you do.' }
-    foreach ($c in @($chips.Children)) { $c.ToolTip = $tips[[string]$c.Tag] }
-    [void]$d.Children.Add($chips)
-    $d.Tag = 'auto'
-    [void]$C.To.Children.Add($d)
-}
-
-function Set-ChatConsoleAutoChat {
-    # the console's per-chat chips: Set-ChatqAutoChat, and the status line
-    # says what it did - never names the continue it removed
-    param($H, [string]$Value)
-    $C = $H.Con
-    $t = $C.Target
-    if (-not $t -or -not $t.Id) { return }
-    try {
-        $r = Set-ChatqAutoChat -Id ([string]$t.Id) -Title ([string]$t.Title) -Value $Value -By 'the console'
-        $say = @($r.Messages | ForEach-Object { $_.Text.Trim() }) -join ' - '
-        Set-ChatConsoleStatus $H $say
-        $C.JobsSig = $null
-        if ($H.Ctx) { $H.Ctx.CutAt = [datetime]::MinValue }
-        Update-ChatConsoleTarget $H
-        Update-ChatConsoleNow $H
-    }
-    catch { Set-ChatConsoleStatus $H "auto-continue: $($_.Exception.Message)" 'warn' }
-}
-
-function Invoke-ChatConsoleDontContinue {
-    # Don't continue, in the Cut off list or on a job in the queue: one
-    # click in both - Continue undoes it. The continue goes; its marker stays.
-    param($H, [string]$JobId, [string]$SessionId)
-    $j = if ($JobId) { Find-ChatqJob $JobId -Exact } else { $null }
-    if (-not $j -and $SessionId) { $j = @(Get-ChatqAutoJobs -SessionId $SessionId) | Select-Object -First 1 }
-    if (-not $j) { Set-ChatConsoleStatus $H 'that continue is gone already' 'warn'; return }
-    if (-not (Remove-ChatqJob $j 'the console')) {
-        $now = Find-ChatqJob $j.id -Exact
-        Set-ChatConsoleStatus $H $(if ($now -and $now.state -eq 'running') { "#$($j.seq) is running - cancel it instead" } else { "#$($j.seq) could not be removed - its file is in use; try again" }) 'warn'
-        return
-    }
-    Set-ChatConsoleStatus $H "#$($j.seq) removed - $(Format-ChatqAutoTitle $j.title) will not be continued $(Get-ChatqAutoWhen $j)"
-    if ($H.Con.Sel -eq $j.id) { $H.Con.Sel = $null }
-    Update-ChatConsoleNow $H
 }
 
 #endregion

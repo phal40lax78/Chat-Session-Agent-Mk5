@@ -228,6 +228,160 @@ function Get-GeminiSummary {
 
 #endregion
 
+#region provider: antigravity ------------------------------------------------
+
+# Deferred: DEFERRED.md "OpenCode chats: no SQLite reader"
+function Get-AgySummaries {
+    # id -> @{Title; Cwd; Killed; Modified} from <agy home>\conversation_summaries.db,
+    # the one table agy keeps a chat's title and folders in. The db is SQLite in
+    # WAL mode and agy has it open, so it is never opened where it lies: it and
+    # its -wal are copied into a scratch folder under data\ and read there, through
+    # winsqlite3.dll (System32) - the one SQLite chatq reads, compiled here only
+    # when agy's store exists. A chat's folder is the first workspace_uris entry,
+    # else the one cache\last_conversations.json maps to it (that file names the
+    # latest chat of each folder only). Any failure - no dll, a locked copy, an
+    # unexpected schema - leaves the map empty and a chat with no folder, and is
+    # not cached, so the next look reads again.
+    # Cached against the db's, the -wal's and last_conversations.json's time and size.
+    $db = Join-Path $script:ChatAgyHome 'conversation_summaries.db'
+    $last = Join-Path (Join-Path $script:ChatAgyHome 'cache') 'last_conversations.json'
+    $stamp = (@($db, "$db-wal", $last) | ForEach-Object {
+            $f = Get-Item -LiteralPath $_ -EA SilentlyContinue
+            if ($f) { "$($f.LastWriteTimeUtc.Ticks)/$($f.Length)" } else { '-' }
+        }) -join ':'
+    if ($script:ChatAgySums -and $script:ChatAgySumsAt -eq $stamp) { return $script:ChatAgySums }
+    $map = @{}
+    $failed = $false
+    if (Test-Path -LiteralPath $db) {
+        $tmp = Join-Path (Join-Path $script:ChatRoot 'data') ('agy-' + [guid]::NewGuid().ToString('N'))
+        try {
+            $null = New-Item -ItemType Directory -Path $tmp -Force
+            foreach ($f in $db, "$db-wal") {
+                if (-not (Test-Path -LiteralPath $f)) { continue }
+                $in = Open-ChatRead $f
+                try {
+                    $out = [System.IO.File]::Create((Join-Path $tmp (Split-Path $f -Leaf)))
+                    try { $in.CopyTo($out) } finally { $out.Dispose() }
+                }
+                finally { $in.Dispose() }
+            }
+            if (-not ('ChatAgySqlite' -as [type])) {
+                Invoke-ChatCompile { Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class ChatAgySqlite
+{
+    const string Dll = "winsqlite3.dll";
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] static extern int sqlite3_open_v2(byte[] file, out IntPtr db, int flags, IntPtr vfs);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] static extern int sqlite3_prepare_v2(IntPtr db, byte[] sql, int n, out IntPtr stmt, IntPtr tail);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] static extern int sqlite3_step(IntPtr stmt);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] static extern IntPtr sqlite3_column_text(IntPtr stmt, int col);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] static extern int sqlite3_column_bytes(IntPtr stmt, int col);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] static extern int sqlite3_finalize(IntPtr stmt);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] static extern int sqlite3_close(IntPtr db);
+    static byte[] Z(string s) { return Encoding.UTF8.GetBytes(s + "\0"); }
+    // every row of one SELECT as text, the database opened read-only
+    public static List<string[]> Query(string path, string sql, int cols)
+    {
+        List<string[]> rows = new List<string[]>();
+        IntPtr db = IntPtr.Zero, st = IntPtr.Zero;
+        try
+        {
+            if (sqlite3_open_v2(Z(path), out db, 1, IntPtr.Zero) != 0) throw new InvalidOperationException("sqlite open");
+            if (sqlite3_prepare_v2(db, Z(sql), -1, out st, IntPtr.Zero) != 0) throw new InvalidOperationException("sqlite prepare");
+            while (true)
+            {
+                int rc = sqlite3_step(st);
+                if (rc == 101) break;
+                if (rc != 100) throw new InvalidOperationException("sqlite step " + rc);
+                string[] row = new string[cols];
+                for (int i = 0; i < cols; i++)
+                {
+                    IntPtr p = sqlite3_column_text(st, i);
+                    int n = sqlite3_column_bytes(st, i);
+                    if (p == IntPtr.Zero || n <= 0) { row[i] = ""; continue; }
+                    byte[] b = new byte[n];
+                    Marshal.Copy(p, b, 0, n);
+                    row[i] = Encoding.UTF8.GetString(b);
+                }
+                rows.Add(row);
+            }
+        }
+        finally
+        {
+            if (st != IntPtr.Zero) sqlite3_finalize(st);
+            if (db != IntPtr.Zero) sqlite3_close(db);
+        }
+        return rows;
+    }
+}
+'@ }
+            }
+            $rows = [ChatAgySqlite]::Query((Join-Path $tmp 'conversation_summaries.db'),
+                'SELECT conversation_id, title, last_modified_time, workspace_uris, killed FROM conversation_summaries', 5)
+            foreach ($r in $rows) {
+                $at = [DateTimeOffset]::MinValue
+                $mod = if ([DateTimeOffset]::TryParse($r[2], [cultureinfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$at)) { $at.LocalDateTime } else { $null }
+                $cwd = if ($r[3] -match '"(file:(?:[^"\\]|\\.)*)"') { ConvertFrom-AgyFileUri (Convert-ChatJsonEscaped $Matches[1]) } else { $null }
+                $title = ($r[1].Trim() -replace '^/plan(\s+|$)', '').Trim()
+                $map[$r[0]] = [pscustomobject]@{ Title = $title; Cwd = $cwd; Killed = ($r[4] -match '^[1-9]'); Modified = $mod }
+            }
+        }
+        catch { $map = @{}; $failed = $true }
+        finally { Remove-Item -LiteralPath $tmp -Recurse -Force -EA SilentlyContinue }
+    }
+    # a chat the db gave no folder: the one last_conversations.json says it was last
+    # in. Read as text, not ConvertFrom-Json: agy writes one folder under two
+    # drive-letter cases (C:\x and c:\x), which both PowerShells refuse as a
+    # duplicate key.
+    if (Test-Path -LiteralPath $last) {
+        $text = try { Read-ChatAllText $last } catch { '' }
+        foreach ($m in [regex]::Matches($text, '"((?:[^"\\]|\\.)*)"\s*:\s*"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"')) {
+            $id = $m.Groups[2].Value
+            if (-not $map.ContainsKey($id)) { $map[$id] = [pscustomobject]@{ Title = ''; Cwd = $null; Killed = $false; Modified = $null } }
+            if (-not $map[$id].Cwd) { $map[$id].Cwd = Convert-ChatJsonEscaped $m.Groups[1].Value }
+        }
+    }
+    if (-not $failed) {
+        $script:ChatAgySums = $map
+        $script:ChatAgySumsAt = $stamp
+    }
+    return $map
+}
+
+function ConvertFrom-AgyFileUri {
+    # file:///c:/dir/my%20x/ -> c:\dir\my x; file:///c:/ -> c:\ (a bare c: is
+    # the drive's current folder); file://host/share -> \\host\share
+    param([string]$Uri)
+    $r = [Uri]::UnescapeDataString(($Uri -replace '^file://', ''))
+    $r = if ($r -match '^/[A-Za-z]:') { $r.Substring(1) } elseif ($r.StartsWith('/')) { $r } else { '//' + $r }
+    $r = $r.Replace('/', '\').TrimEnd('\')
+    if ($r -match '^[A-Za-z]:$') { $r += '\' }
+    return $r
+}
+
+function Read-AgyPrompt {
+    # A transcript line Antigravity wrote for something the user typed: a
+    # USER_INPUT step whose content is "<USER_REQUEST>\n<prompt>\n</USER_REQUEST>"
+    # and then <ADDITIONAL_METADATA>, which is dropped. --mode plan stores the
+    # prompt as "/plan <prompt>"; the prompt is what is shown.
+    param([string]$Line)
+    try { $o = $Line | ConvertFrom-Json } catch { return $null }
+    if ((Get-ChatField $o 'type') -ne 'USER_INPUT') { return $null }
+    $c = Get-ChatField $o 'content'
+    if ($c -isnot [string]) { return $null }
+    $m = [regex]::Match($c, '(?s)<USER_REQUEST>(.*)</USER_REQUEST>')
+    if ($m.Success) { $c = $m.Groups[1].Value }
+    else { $i = $c.IndexOf('<ADDITIONAL_METADATA>'); if ($i -ge 0) { $c = $c.Substring(0, $i) } }
+    $c = ($c.Trim() -replace '^/plan(\s+|$)', '').Trim()
+    if (-not $c -or (Test-ChatNoise $c)) { return $null }
+    return ($c -replace '\s+', ' ')
+}
+
+#endregion
+
 #region provider registry -----------------------------------------------------
 
 $script:ChatProviders = [ordered]@{
@@ -454,6 +608,54 @@ $script:ChatProviders = [ordered]@{
         # the whole project, not to one chat.
         Extras   = { param($File, $Record) @() }
     }
+
+    # Found, listed, searched and, since 1.6.2, queued into (an agy -p run,
+    # New-ChatqRunLaunch); never deleted or archived. Its files are agy's,
+    # and agy deletes a chat itself (agy conversations clean <id>).
+    # Only the CLI's store, antigravity-cli\brain: the VS Code sidebar's hub keeps
+    # its own, ~/.gemini/antigravity, which is not read.
+    # Deferred: DEFERRED.md "OpenCode chats: no SQLite reader"
+    antigravity = [pscustomobject]@{
+        Root     = (Join-Path $script:ChatAgyHome 'brain')
+        Discover = {
+            # only brain/<guid>/.system_generated/logs/transcript.jsonl: the
+            # chunks and transcript_full.jsonl beside it are not another chat
+            $root = Join-Path $script:ChatAgyHome 'brain'
+            if (Test-Path -LiteralPath $root) {
+                Get-ChildItem -LiteralPath $root -Directory | Where-Object { $_.Name -match '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' } | ForEach-Object {
+                    $f = Join-Path $_.FullName '.system_generated/logs/transcript.jsonl'
+                    if (Test-Path -LiteralPath $f) { Get-Item -LiteralPath $f }
+                }
+            }
+        }
+        Describe = {
+            param($File)
+            $p = Get-ChatHeadTailPrompts $File.FullName '"type":"USER_INPUT"' ${function:Read-AgyPrompt}
+            if (-not $p) { return $null }
+            # logs <- .system_generated <- <guid>
+            $id = $File.Directory.Parent.Parent.Name
+            $sum = (Get-AgySummaries)[$id]
+            if ($sum -and $sum.Killed) { return $null }
+            $title = if ($sum) { $sum.Title } else { '' }
+            $source = 'auto'
+            if (-not $title) { $title = @($p.First)[0]; $source = 'first message' }
+            $cwd = if ($sum) { $sum.Cwd } else { $null }
+            [pscustomobject]@{
+                Id          = $id
+                Title       = Format-ChatTitle $title
+                TitleSource = $source
+                Group       = $(if ($cwd) { Split-Path $cwd.TrimEnd('\', '/') -Leaf } else { 'antigravity' })
+                Cwd         = $cwd
+                Hidden      = $false
+                When        = $(if ($sum -and $sum.Modified) { $sum.Modified } else { Get-ChatTimestampFromText $p $File })
+                First       = $p.First
+                Last        = $p.Last
+            }
+        }
+        # no IsEmpty: no chat of agy's is a ghost chatclean may delete.
+        # No Extras: nothing of chatq's is deleted.
+        Extras   = { param($File, $Record) @() }
+    }
 }
 
 function chatclean {
@@ -534,16 +736,17 @@ function chatproviders {
     .SYNOPSIS
     Show which chat tools were found on this machine, and where they store chats.
     .DESCRIPTION
-    For Claude Code and Codex, also the CLI chatq runs their queued prompts
-    with: its path, version, and where it was found - on PATH, the VS Code
-    extension's copy, or CHATQ_CLAUDE / CHATQ_CODEX. Warning says when the one
+    For Claude Code, Codex and Antigravity, also the CLI chatq runs their
+    queued prompts with: its path, version, and where it was found - on PATH,
+    the VS Code extension's copy, agy's own install, or CHATQ_CLAUDE /
+    CHATQ_CODEX / CHATQ_ANTIGRAVITY. Warning says when the one
     on PATH is older than the extension's, which chatq would then not use.
     #>
     Set-StrictMode -Off
     $script:ChatProviders.GetEnumerator() | ForEach-Object {
         $files = @(& $_.Value.Discover)
         # Copilot has no CLI chatq can resume a chat with
-        $cli = if ($_.Key -in 'claude', 'codex') { Get-ChatqCliReport $_.Key } else { $null }
+        $cli = if ($_.Key -in 'claude', 'codex', 'antigravity') { Get-ChatqCliReport $_.Key } else { $null }
         [pscustomobject]@{
             Provider   = $_.Key
             Present    = Test-Path -LiteralPath $_.Value.Root

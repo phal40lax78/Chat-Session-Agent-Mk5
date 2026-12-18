@@ -815,7 +815,7 @@ function Read-ChatqNotifyExtras {
     #>
     param([hashtable]$Ch, $Msgs, $Cfg)
     $r = [pscustomobject]@{ Error = $null; UsageAlerts = $null; UsageAt = $null; UsageReset = $null; QuietHours = $null; Urgent = $null; Say = $null; SayLanguage = $null }
-    $bad = { param($t, $e) $Msgs.Add([pscustomobject]@{ Text = $t; Color = 'Yellow' }); $r.Error = $e; $r }
+    $bad = { param($t, $e, $k) $Msgs.Add([pscustomobject]@{ Text = $t; Color = 'Yellow'; Code = $k }); $r.Error = $e; $r }
     $has = { param($n) $Ch.ContainsKey($n) -and $null -ne $Ch[$n] -and '' -ne $Ch[$n] }
     foreach ($n in 'UsageAlerts', 'UsageReset') {
         if (& $has $n) {
@@ -865,7 +865,7 @@ function Read-ChatqNotifyExtras {
             }
             $joinNow = ($Cfg.PSObject.Properties['join'] -and $Cfg.join -and $Cfg.join.apiKey) -and -not ($Ch.ContainsKey('RemoveJoin') -and $Ch['RemoveJoin'])
             $joinNew = $Ch.ContainsKey('ApiKey') -and ([string]$Ch['ApiKey']).Trim()
-            if (-not ($joinNow -or $joinNew)) { return (& $bad "reading aloud is Join's - set up Join first (chatnotify -Setup, or -ApiKey)" 'no Join') }
+            if (-not ($joinNow -or $joinNew)) { return (& $bad "reading aloud is Join's - set up Join first (chatnotify -Setup, or -ApiKey)" 'no Join' 'say-no-join') }
         }
     }
     if (& $has 'SayLanguage') {
@@ -880,7 +880,7 @@ function Set-ChatqNotifyExtras {
     # Read-ChatqNotifyExtras's answer into the config object, with the lines
     # that say so. Returns $true when anything changed. Nothing is saved here.
     param($Cfg, $X, $Msgs)
-    $say = { param($t, $c) $Msgs.Add([pscustomobject]@{ Text = $t; Color = $c }) }
+    $say = { param($t, $c) $Msgs.Add([pscustomobject]@{ Text = $t; Color = $c; Code = $null }) }
     $changed = $false
     $d = $script:ChatqDot
     if ($null -ne $X.UsageAlerts -or $null -ne $X.UsageAt -or $null -ne $X.UsageReset) {
@@ -1013,137 +1013,56 @@ function Write-ChatqNotifyExtrasStatus {
 #endregion
 
 #region phone extras: the setup window ------------------------------------------
-# The controls these features add to chatnotify -Setup's window, in its
-# markup (src/phone-setup.ps1): Read aloud under Send test; quiet hours
-# after the quiet-minutes row; the usage and reset boxes before the toast.
-# Wired, filled, compared and turned into changes here, with the same keys
-# chatnotify's switches use.
+# The controls these features add to chatnotify -Setup's window: Read aloud
+# under Send test; quiet hours after the quiet-minutes row; the usage and
+# reset boxes before the toast. Turned into changes here, with the same keys
+# chatnotify's switches use (the window is native, native/overlay/src/phone/;
+# its save op runs this through Get-ChatqPhoneSetupChangeSet).
 
-function Initialize-ChatqPhoneSetupExtras {
-    # the controls found, the event boxes made, and every one wired
-    param($U)
-    foreach ($n in 'SayPanel', 'SayNote', 'QuietHoursBox', 'QuietFromBox', 'QuietToBox', 'UrgentPanel', 'UsageBox', 'UsageAtBox', 'ResetBox') { $U[$n] = $U.Win.FindName($n) }
-    if (-not $U.SayPanel) { return }
-    $U.UsageWas = $true; $U.UsageAtWas = '90'; $U.ResetWas = $true
-    $U.QuietWasOn = $false; $U.QuietFromWas = '00:00'; $U.QuietToWas = '07:00'; $U.UrgentWas = 'failed'; $U.SayWas = ''
-    $tick = { param($src, $e) Invoke-ChatqPhoneSetupAction $src { param($U) Update-ChatqPhoneSetupExtrasEnabled $U; Update-ChatqPhoneSetupDirty $U } }
-    foreach ($ev in $script:ChatqPhoneEvents) { Add-ChatqPhoneSetupEventBox $U.UrgentPanel $ev "Send '$ev' alerts to the phone during quiet hours all the same" $tick }
-    foreach ($ev in @($script:ChatqPhoneEvents) + 'test') { Add-ChatqPhoneSetupEventBox $U.SayPanel $ev "Join reads '$ev' alerts out loud on the phone" $tick }
-    foreach ($b in $U.QuietHoursBox, $U.UsageBox, $U.ResetBox) { $b.add_Click($tick) }
-    foreach ($b in $U.QuietFromBox, $U.QuietToBox, $U.UsageAtBox) {
-        $b.add_TextChanged({ param($src, $e) Invoke-ChatqPhoneSetupAction $src { param($U) Update-ChatqPhoneSetupDirty $U } })
-    }
-    # an event ticked or not above decides which of these can be ticked
-    foreach ($cb in $U.EventsPanel.Children) { $cb.add_Click($tick) }
-    $U.KeyBox.add_PasswordChanged({ param($src, $e) Invoke-ChatqPhoneSetupAction $src { param($U) Update-ChatqPhoneSetupExtrasEnabled $U } })
-    $U.SayPanel.ToolTip = 'Join speaks these alerts on the phone - through its speaker if no headphones are in'
-    $U.UsageBox.ToolTip = 'A heads-up when a Claude or Codex 5-hour or weekly window reaches this much - needs the overlay'
-    $U.UsageAtBox.ToolTip = '90, or up to three: 75, 90'
-    $U.ResetBox.ToolTip = 'Ten minutes before a limit resets with prompts queued - with Send now - and when it does'
-    $U.QuietHoursBox.ToolTip = 'Phone alerts wait until the end, then come as one summary; the toast and your command still run'
-    $U.QuietFromBox.ToolTip = 'From, 24-hour, this PC''s clock: 00:00'
-    $U.QuietToBox.ToolTip = 'To, 24-hour, this PC''s clock: 07:00'
-}
-
-function Read-ChatqPhoneSetupExtras {
-    # the controls from config.json, and what they were, to compare against
-    param($U, $Cfg)
-    if (-not $U.SayPanel) { return }
-    $uc = Get-ChatqUsageAlertConfig $Cfg
-    $U.UsageWas = [bool]$uc.Alerts
-    $U.UsageBox.IsChecked = $U.UsageWas
-    $U.UsageAtWas = (@($uc.At) -join ', ')
-    $U.UsageAtBox.Text = $U.UsageAtWas
-    $U.ResetWas = [bool]$uc.Reset
-    $U.ResetBox.IsChecked = $U.ResetWas
-    $qh = Get-ChatqQuietHours $Cfg
-    $U.QuietWasOn = [bool]$qh
-    $U.QuietHoursBox.IsChecked = $U.QuietWasOn
-    $U.QuietFromWas = if ($qh) { $qh.Text.Split('-')[0] } else { '00:00' }
-    $U.QuietToWas = if ($qh) { $qh.Text.Split('-')[1] } else { '07:00' }
-    $U.QuietFromBox.Text = $U.QuietFromWas
-    $U.QuietToBox.Text = $U.QuietToWas
-    $raw = if ($Cfg.PSObject.Properties['quietHours'] -and $Cfg.quietHours -and $Cfg.quietHours.PSObject.Properties['urgent'] -and $null -ne $Cfg.quietHours.urgent) { @(@($Cfg.quietHours.urgent) | ForEach-Object { [string]$_ }) } else { @('failed') }
-    foreach ($cb in $U.UrgentPanel.Children) { $cb.IsChecked = $raw -contains [string]$cb.Tag }
-    $U.UrgentWas = Get-ChatqPhoneSetupTicked $U.UrgentPanel
-    $j = if ($Cfg.PSObject.Properties['join'] -and $Cfg.join) { $Cfg.join } else { $null }
-    $said = if ($j -and $j.PSObject.Properties['say'] -and $null -ne $j.say) { @(@($j.say) | ForEach-Object { [string]$_ }) } else { @() }
-    foreach ($cb in $U.SayPanel.Children) { $cb.IsChecked = $said -contains [string]$cb.Tag }
-    $U.SayWas = Get-ChatqPhoneSetupTicked $U.SayPanel
-    Update-ChatqPhoneSetupExtrasEnabled $U
-}
-
-function Get-ChatqPhoneSetupTicked {
-    # the events ticked in a panel, in its order, joined; -Usable: only the
-    # boxes that can be ticked now
-    param($Panel, [switch]$Usable)
-    return (@($Panel.Children | Where-Object { $_.IsChecked -and (-not $Usable -or $_.IsEnabled) } | ForEach-Object { [string]$_.Tag }) -join ',')
-}
-
-function Update-ChatqPhoneSetupExtrasEnabled {
-    # Which controls can be used: the times and still-send boxes with quiet
-    # hours ticked, and only for an event the phone gets; read aloud with a
-    # Join key, saved or pasted, and again only for an event the phone gets
-    # (and test); the thresholds with usage ticked. What is ticked is kept
-    # either way, so ticking again brings it back.
-    param($U)
-    if (-not $U.SayPanel) { return }
-    $on = @($U.EventsPanel.Children | Where-Object { $_.IsChecked } | ForEach-Object { [string]$_.Tag })
-    $quiet = [bool]$U.QuietHoursBox.IsChecked
-    $U.QuietFromBox.IsEnabled = $quiet
-    $U.QuietToBox.IsEnabled = $quiet
-    foreach ($cb in $U.UrgentPanel.Children) { $cb.IsEnabled = $quiet -and ($on -contains [string]$cb.Tag) }
-    $join = [bool]($U.HasKey -or ([string]$U.KeyBox.Password).Trim())
-    $U.SayPanel.IsEnabled = $join
-    foreach ($cb in $U.SayPanel.Children) { $cb.IsEnabled = [string]$cb.Tag -eq 'test' -or ($on -contains [string]$cb.Tag) }
-    $U.UsageAtBox.IsEnabled = [bool]$U.UsageBox.IsChecked
-    $lost = @($U.SayPanel.Children | Where-Object { $_.IsChecked -and -not $_.IsEnabled })
-    $note = if (-not $join) { 'Needs a Join key.' }
-    elseif ($lost.Count) { "Not sent to the phone, so left out on Save: $(@($lost | ForEach-Object { [string]$_.Tag }) -join ', ')." }
-    else { '' }
-    Set-ChatqPhoneSetupNote $U $U.SayNote $note $(if ($lost.Count -and $join) { 'warn' } else { 'dim' })
-}
-
-function Get-ChatqPhoneSetupExtrasSnapshot {
-    # these controls as one string, for the form's unsaved check
-    param($U)
-    if (-not $U.SayPanel) { return '' }
-    return (@([bool]$U.UsageBox.IsChecked, $U.UsageAtBox.Text.Trim(), [bool]$U.ResetBox.IsChecked, [bool]$U.QuietHoursBox.IsChecked,
-            $U.QuietFromBox.Text.Trim(), $U.QuietToBox.Text.Trim(), (Get-ChatqPhoneSetupTicked $U.UrgentPanel), (Get-ChatqPhoneSetupTicked $U.SayPanel)) -join "`n")
-}
-
-function Add-ChatqPhoneSetupExtrasChanges {
+function Add-ChatqExtrasChangeSet {
     <#
-    What Save hands Set-ChatqNotifyConfig for these controls, added to $C -
-    only what differs from the file. Returns the error that blocks Save, or
-    $null: a threshold that is not one to three whole percents, a time that
-    is not one, or the same time twice.
+    What a save hands Set-ChatqNotifyConfig for these controls, added to $C -
+    only what differs from the file, on plain values, no window:
+    $F the controls now, $W what the file had (both hashtables: usage,
+    usageAt, reset, quietHours, from, to, urgent, say - the ticked events -
+    and, in $F, urgentUsable and sayUsable, the ones that can be ticked now,
+    and sayEnabled, the read-aloud panel in use). Returns @{ Code; Error }
+    for the refusal that blocks Save - a threshold that is not one to three
+    whole percents, a time that is not one, or the same time twice - or $null.
     #>
-    param($U, [hashtable]$C)
-    if (-not $U.SayPanel) { return $null }
-    $usage = [bool]$U.UsageBox.IsChecked
-    if ($usage -ne $U.UsageWas) { $C.UsageAlerts = $usage }
-    $at = $U.UsageAtBox.Text.Trim()
-    if ($usage -or $at -ne $U.UsageAtWas) {
+    param($F, $W, [hashtable]$C)
+    $join = { param($l) (@($l) | Where-Object { $_ }) -join ',' }
+    $usage = [bool]$F.usage
+    if ($usage -ne [bool]$W.usage) { $C.UsageAlerts = $usage }
+    $at = ([string]$F.usageAt).Trim()
+    if ($usage -or $at -ne [string]$W.usageAt) {
         $p = ConvertTo-ChatqUsageThresholds $at
-        if (-not $p) { if ($usage) { return 'Usage: up to three whole percents from 1 to 99.' } }
-        elseif ((@($p) -join ', ') -ne $U.UsageAtWas) { $C.UsageAt = (@($p) -join ',') }
+        if (-not $p) { if ($usage) { return @{ Code = 'bad-usage'; Error = 'Usage: up to three whole percents from 1 to 99.' } } }
+        elseif ((@($p) -join ', ') -ne [string]$W.usageAt) { $C.UsageAt = (@($p) -join ',') }
     }
-    $reset = [bool]$U.ResetBox.IsChecked
-    if ($reset -ne $U.ResetWas) { $C.UsageReset = $reset }
-    if ([bool]$U.QuietHoursBox.IsChecked) {
-        $from = ConvertTo-ChatqClock $U.QuietFromBox.Text.Trim() -Loose
-        $to = ConvertTo-ChatqClock $U.QuietToBox.Text.Trim() -Loose
-        if ($null -eq $from -or $null -eq $to -or $from -eq $to) { return 'Quiet hours: times like 07:00, and not the same twice.' }
+    $reset = [bool]$F.reset
+    if ($reset -ne [bool]$W.reset) { $C.UsageReset = $reset }
+    if ([bool]$F.quietHours) {
+        $from = ConvertTo-ChatqClock ([string]$F.from).Trim() -Loose
+        $to = ConvertTo-ChatqClock ([string]$F.to).Trim() -Loose
+        if ($null -eq $from -or $null -eq $to -or $from -eq $to) { return @{ Code = 'bad-quiet-hours'; Error = 'Quiet hours: times like 07:00, and not the same twice.' } }
         $win = "$($from.ToString('hh\:mm'))-$($to.ToString('hh\:mm'))"
-        if (-not $U.QuietWasOn -or $win -ne "$($U.QuietFromWas)-$($U.QuietToWas)") { $C.QuietHours = $win }
-        $urgent = Get-ChatqPhoneSetupTicked $U.UrgentPanel -Usable
-        if ($urgent -ne $U.UrgentWas) { $C.Urgent = if ($urgent) { [string[]]($urgent -split ',') } else { 'none' } }
+        if (-not [bool]$W.quietHours -or $win -ne "$($W.from)-$($W.to)") { $C.QuietHours = $win }
+        # in the panel's order, whoever sent the list; a form that does not say
+        # which can be ticked now gets the rule: an event the phone gets
+        $order = @($script:ChatqPhoneEvents)
+        $on = @($F.events)
+        $ok = if ($null -ne $F.urgentUsable) { @($F.urgentUsable) } else { @($order | Where-Object { $on -contains $_ }) }
+        $urgent = & $join @($order | Where-Object { @($F.urgent) -contains $_ -and $ok -contains $_ })
+        if ($urgent -ne (& $join @($order | Where-Object { @($W.urgent) -contains $_ }))) { $C.Urgent = if ($urgent) { [string[]]($urgent -split ',') } else { 'none' } }
     }
-    elseif ($U.QuietWasOn) { $C.QuietHours = 'off' }
-    if ($U.SayPanel.IsEnabled) {
-        $said = Get-ChatqPhoneSetupTicked $U.SayPanel -Usable
-        if ($said -ne $U.SayWas) { $C.Say = if ($said) { [string[]]($said -split ',') } else { 'none' } }
+    elseif ([bool]$W.quietHours) { $C.QuietHours = 'off' }
+    $order = @($script:ChatqPhoneEvents) + 'test'
+    $enabled = if ($null -ne $F.sayEnabled) { [bool]$F.sayEnabled } else { [bool]($F.hasKey -or ([string]$F.key).Trim()) }
+    if ($enabled) {
+        $ok = if ($null -ne $F.sayUsable) { @($F.sayUsable) } else { @($order | Where-Object { $_ -eq 'test' -or @($F.events) -contains $_ }) }
+        $said = & $join @($order | Where-Object { @($F.say) -contains $_ -and $ok -contains $_ })
+        if ($said -ne (& $join @($order | Where-Object { @($W.say) -contains $_ }))) { $C.Say = if ($said) { [string[]]($said -split ',') } else { 'none' } }
     }
     return $null
 }

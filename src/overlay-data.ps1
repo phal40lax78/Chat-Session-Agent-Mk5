@@ -19,12 +19,6 @@ $script:ChatOverlayPidPath = Join-Path $script:ChatqData 'overlay.pid'
 $script:ChatOverlayCmdPath = Join-Path $script:ChatqData 'overlay-cmd'
 # overlay-cmd there and the last pass could not take it (Receive-ChatOverlayCommands)
 $script:ChatOverlayCmdStuck = $false
-# The native panel's console, in a process of its own (Start-ChatConsoleHost):
-# its word back to its host - { pid; at; shown; underWay; events; request },
-# at in epoch ms (Save-ChatConsoleUi) - and the lock that
-# keeps it to one
-$script:ChatConsoleUiPath = Join-Path $script:ChatqData 'console-ui.json'
-$script:ChatConsoleLockPath = Join-Path $script:ChatqData 'console.lock'
 $script:ChatOverlayMacJsPath = Join-Path $script:ChatqData 'overlay-mac.js'
 # VS Code windows' Claude tabs with no process, one file a window
 # (Read-ChatOpenTabs)
@@ -45,8 +39,6 @@ $script:ChatOverlayRustWatchMs = 15000
 # A row's prompt line while its chat runs a command not yet written down.
 # Nothing on disk names it until it ends, so it is not guessed at.
 $script:ChatOverlayPendingText = 'command running'
-$script:ChatOverlayHost = $null
-$script:ChatOverlayBrushes = @{}
 $script:ChatOverlayLogSeen = @{}
 # tests: bytes the transcript reader took, a stand-in launch, a stand-in
 # usage endpoint
@@ -67,11 +59,6 @@ $script:ChatOverlayCopilotSeam = $null
 # tests: a stand-in for codex app-server's answer about Codex's windows,
 # given the Codex home it was asked under (Start-ChatqCodexUsageFetch)
 $script:ChatOverlayCodexUsageSeam = $null
-# tests: stands in for Windows' own light or dark setting
-$script:ChatOverlaySystemDarkSeam = $null
-# tests: the screen under the panel, given its rect, so the buttons can be
-# placed on a screen that is not there
-$script:ChatOverlayWorkAreaSeam = $null
 # tests: the pid whose window is in front (Get-ChatForegroundPid)
 $script:ChatForegroundSeam = $null
 # tests: the processes the unread rule walks chats' parents in, shaped as
@@ -86,13 +73,6 @@ $script:ChatOverlayNetDriveSeam = $null
 $script:ChatOverlayFolderTtlSeconds = 180
 # tests: when this sign-in began (Get-ChatqSignInAt)
 $script:ChatqSignInSeam = $null
-# tests: stand-ins for the calls that bring an open's VS Code window to the
-# front, given the call, the window and the other (Invoke-ChatOverlayFrontCall),
-# and for the leave given VS Code's processes at the click, given their pids
-# (Grant-ChatOverlayFront). With neither set, CHATQ_NOFRONT - which every
-# test run sets - refuses the real calls, and keeps their type uncompiled.
-$script:ChatOverlayRaiseSeam = $null
-$script:ChatOverlayGrantSeam = $null
 # tests: stand-ins for Windows' commit figures, @{ Limit; Free } in bytes
 # or $null (Get-ChatMemoryCommit), for the programs holding the most
 # memory (Get-ChatMemoryTop), and for each program's bytes summed by name
@@ -219,22 +199,6 @@ function Set-ChatOverlayConfig {
     finally { Unlock-ChatqConfig }
 }
 
-function Test-ChatOverlaySystemDark {
-    # Windows' app mode: AppsUseLightTheme 0 is dark. Missing - before
-    # Windows 10 1809, or off Windows - is light, the default then.
-    if ($script:ChatOverlaySystemDarkSeam) { return [bool](& $script:ChatOverlaySystemDarkSeam) }
-    try { return ([int](Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name 'AppsUseLightTheme' -EA Stop) -eq 0) }
-    catch { return $false }
-}
-
-function Resolve-ChatOverlayTheme {
-    # dark, light or system -> the one the panel draws in
-    param([string]$Theme)
-    if ($Theme -eq 'light') { return 'light' }
-    if ($Theme -eq 'system') { if (Test-ChatOverlaySystemDark) { return 'dark' } else { return 'light' } }
-    return 'dark'
-}
-
 function Read-ChatOverlayState {
     # where the panel sits and how it was left - written by the panel, and by
     # chatoverlay while it is not running. closedSignIn: closed by hand
@@ -264,21 +228,6 @@ function Read-ChatOverlayState {
         Set-ChatqProp $o 'unmaskAt' ([int64](& $p 'unmaskAt' 0))
     }
     $o
-}
-
-function Get-ChatOverlayWornSkin {
-    <#
-    The skin the native panel wears for the state -State (Read-ChatOverlayState):
-    'default' in its Panel view - as it is unless `disguise`
-    says false, a fresh state included - else the Skin menu's pick, 'default'
-    where none was picked. As app.read_place and app.worn have it, so the
-    WPF panel's tray face hides a pack as the native one does.
-    #>
-    param($State)
-    $d = $State.PSObject.Properties['disguise']
-    if (-not $d -or $d.Value) { return 'default' }
-    $skin = [string](Get-ChatField $State 'skin')
-    if ($skin) { return $skin } else { return 'default' }
 }
 
 function Save-ChatOverlayState {
@@ -1739,6 +1688,41 @@ function Get-ChatForegroundPid {
     catch { return 0 }
 }
 
+# AllowSetForegroundWindow, called by the shell that asks for the console
+# (chatoverlay -Console): a type of its own, as only that shell needs it
+$script:ChatForegroundGrantCode = @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class ChatForegroundGrant {
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(uint pid); // allow-input-hijack - a right handed on, for the user's own chatoverlay -Console
+    public static bool Allow(int pid) { return AllowSetForegroundWindow((uint)pid); } // allow-input-hijack - as above
+}
+'@
+
+function Grant-ChatOverlayHostFront {
+    # chatoverlay -Console from a shell reaches the running overlay only as a
+    # line in overlay-cmd, so nothing in the overlay held the user's last
+    # input to hand the console's window the foreground, and the console came
+    # up behind with its taskbar button flashing. The shell is the one the
+    # user just typed into: let the overlay's own process (overlay.pid) take
+    # the foreground, which it passes on to the console it starts. That pid
+    # alone, never any process; Windows takes it back at the next input, and
+    # refuses it where this shell holds no foreground right either - then
+    # nothing changes. Returns the pid it was given to, 0 for none.
+    if (-not $script:ChatqIsWindows) { return 0 }
+    $target = 0
+    try { $target = [int]([System.IO.File]::ReadAllText($script:ChatOverlayPidPath).Trim()) } catch { return 0 }
+    if ($target -le 0) { return 0 }
+    if ($script:ChatForegroundGrantSeam) { return $(if (& $script:ChatForegroundGrantSeam $target) { $target } else { 0 }) }   # tests
+    if ($env:CHATQ_NOFRONT) { return 0 }
+    try {
+        if (-not ('ChatForegroundGrant' -as [type])) { Invoke-ChatCompile { Add-Type -TypeDefinition $script:ChatForegroundGrantCode } }
+        return $(if ([ChatForegroundGrant]::Allow($target)) { $target } else { 0 })
+    }
+    catch { return 0 }
+}
+
 # Every process with its parent, file name and start, as ChatProcSnap's
 # Toolhelp32 list beside the start Windows keeps for each: some 15 ms for
 # 370 processes, where the Win32_Process query it stands in for took 0.2 to
@@ -1927,7 +1911,7 @@ function Update-ChatOverlayUnread {
     someone is typing in was read as it finished, and a dot after every turn
     of it would say nothing. The foreground is read, and a chat's parents
     looked up, only at that change. Busy again, or its session gone, clears
-    it; so does an open from the chip that worked (Update-ChatOverlayOpen).
+    it; so does an open from the chip that worked (Update-ChatOverlayOpen (removed at C5)).
     A chat open in two windows is at the more urgent of their states, as its
     row is. Held in memory alone: an overlay restart forgets it - which chats
     were read is no file's business, and one marked wrongly after a restart
@@ -2113,7 +2097,7 @@ function Update-ChatOverlayRecent {
     $Ctx.RecentPool (the Windows panel's) builds the most overlay.recent
     takes, 20, whatever it is set to, 0 too: the first overlay.recent are
     $Ctx.Recent, the rest $Ctx.RecentMore, which the panel draws only when
-    stretched past its Recent lines (Get-ChatOverlayResize). Split again
+    stretched past its Recent lines (Get-ChatOverlayResize (removed at C5)). Split again
     every pass, so a count changed by a drag or the settings box shows
     without a build. Without it RecentMore is empty.
     #>
@@ -2280,26 +2264,6 @@ function Get-ChatOverlayResetWindow {
     return $null
 }
 
-function Get-ChatOverlayResetGone {
-    # The share gone, 0 to 1, of the window whose reset comes first, the 5h
-    # one's (5 hours long) or the week's (7 days), or $null with neither
-    # ahead: the time line over a usage gauge (Add-ChatOverlayGauge), the
-    # native card's next_reset. Pure.
-    param($Windows, [datetime]$Now = (Get-Date))
-    $nowMs = ConvertTo-ChatOverlayMs $Now
-    $span = @{ '5h' = [int64]5 * 3600000; 'week' = [int64]7 * 86400000 }
-    $best = $null
-    foreach ($label in '5h', 'week') {
-        $w = @(@($Windows) | Where-Object { $_ -and ([string](Get-ChatField $_ 'label')).Trim() -eq $label })[0]
-        if (-not $w) { continue }
-        $r = Get-ChatField $w 'resetsAt'
-        if (-not $r -or [int64]$r -le $nowMs) { continue }
-        if (-not $best -or [int64]$r -lt $best.At) { $best = @{ At = [int64]$r; Span = $span[$label] } }
-    }
-    if (-not $best) { return $null }
-    return [Math]::Max(0.0, [Math]::Min(1.0, 1.0 - ($best.At - $nowMs) / [double]$best.Span))
-}
-
 function Get-ChatOverlayWhere {
     # A registry entry's entrypoint as a row's where: vscode for a VS Code
     # panel; run for a print-mode run (Claude Code's SDK entrypoints, which
@@ -2357,7 +2321,9 @@ function Get-ChatOverlayStateWords {
         # a chat's own background work says what it is (Get-ChatOverlayRows)
         'busy' { if ($Row.detail) { [string]$Row.detail } else { 'working' } }
         'running' { 'running' }
-        'idle' { 'idle' }
+        # a chat whose job's watch tab is all that is open says how the job
+        # ended (Get-ChatOverlayRows' ended) where it would say idle
+        'idle' { if ([string](Get-ChatField $Row 'ended')) { [string](Get-ChatField $Row 'ended') } else { 'idle' } }
         'cutoff' { return [string]$Row.detail }
         default { [string]$Row.status }
     }
@@ -2443,6 +2409,10 @@ function Read-ChatOpenTabs {
     Front } a tab, only those whose label names one chat in the window's
     folders. Front: the tab in front of a focused window for a second
     (extension.js lookFront), which Update-ChatOverlayUnread reads.
+    A job's watch tab (extension.js watchTabChats) also carries Provider
+    (codex or claude), Job (its id), State (the job's state word), Title
+    and EndedAt (epoch ms, $null when none or no whole number); a Claude
+    tab has them '' and $null.
     Read as reload-pending's are (Read-ChatHostFiles): a file whose host
     pid is gone, or alive but started well apart from the file's started (a
     pid reused), is removed; one caught mid-write is skipped, the next look
@@ -2465,7 +2435,15 @@ function Read-ChatOpenTabs {
             $tab = [pscustomobject]@{
                 SessionId = $sid; Cwd = [string](Get-ChatField $t 'cwd'); Label = [string](Get-ChatField $t 'label')
                 Window = [string](Get-ChatField $r 'window'); HostPid = $h.HostPid; Front = $front
+                # a job's watch tab (extension.js watchTabChats) says whose
+                # job it is and how it ended; a Claude tab says none of these
+                Provider = [string](Get-ChatField $t 'provider'); Job = [string](Get-ChatField $t 'job'); State = [string](Get-ChatField $t 'state')
+                Title = [string](Get-ChatField $t 'title'); EndedAt = $null
             }
+            # epoch ms, a whole number only: a string or a fraction is no time
+            $ea = Get-ChatField $t 'endedAt'
+            if ($ea -is [int] -or $ea -is [long]) { $tab.EndedAt = [int64]$ea }
+            elseif (($ea -is [double] -or $ea -is [decimal]) -and $ea -eq [Math]::Floor($ea) -and [Math]::Abs($ea) -lt 9e15) { $tab.EndedAt = [int64]$ea }
             $seen[$sid] = $tab
             $out.Add($tab)
         }
@@ -2568,6 +2546,13 @@ function Get-ChatOverlayRows {
     time the transcript's (its ActiveAt, else its write time), and tab:
     cut-offs, jobs and -Background take it
     as they take that one, and Recent leaves it out by its row.
+    A tab that is a job's watch tab (Job) also carries watchJob and ended,
+    the job's id and state word, and its row says that word where an idle
+    one says idle (Get-ChatOverlayStateWords). One of a Codex job's chat
+    (Provider codex) has no transcript to wait for: its row is made at once,
+    titled by the tab's Title (else its label), its time the job's EndedAt,
+    provider codex, no prompt - and none at all while a job of that chat is
+    queued or running, which has its own row.
     -SendAt: Get-ChatqEta's own -SendAt, the time each queued job sends; its row
     carries it as sendAt, epoch ms, and a cut-off row its reset as
     resetsAt (Get-ChatOverlayCutOffReset), for the clocks to count down
@@ -2639,9 +2624,36 @@ function Get-ChatOverlayRows {
     # something is sent in it. Open all the same, so a row as an idle open
     # chat's - no pids, its time the transcript's - once its transcript was
     # found; a chat with a process keeps that one's row.
+    # A job's watch tab (Read-ChatOpenTabs' Job) is the same, for a job that
+    # has ended: its chat is idle here, and says how the job ended (ended,
+    # watchJob) where a row says idle. A Codex or Antigravity job's chat has no Claude
+    # transcript, so its row needs no text - title and time are the tab's
+    # own - and none while a queued or running job of that chat has the j:
+    # row (a job of either provider, a session id in any case).
+    $liveJob = @{}
+    foreach ($jw in @($Jobs)) {
+        if ($jw -and $jw.Job.sessionId -and $jw.Job.state -in 'queued', 'running') { $liveJob[[string]$jw.Job.sessionId] = $true }
+    }
     foreach ($tb in @($Tabs)) {
         if (-not $tb -or -not $tb.SessionId -or $bySid[[string]$tb.SessionId]) { continue }
         $sid = [string]$tb.SessionId
+        $watch = [string](Get-ChatField $tb 'Job')
+        if ([string](Get-ChatField $tb 'Provider') -in 'codex', 'antigravity') {
+            if ($liveJob[$sid]) { continue }
+            $ended = Get-ChatField $tb 'EndedAt'
+            $title = if ([string](Get-ChatField $tb 'Title')) { [string](Get-ChatField $tb 'Title') } else { [string]$tb.Label }
+            $bySid[$sid] = [pscustomobject]@{
+                key = "s:$sid"; kind = 'session'; provider = [string](Get-ChatField $tb 'Provider'); status = 'idle'; chat = 'idle'; rank = $rankOf['idle']
+                project = $(if ($tb.Cwd) { Split-Path ([string]$tb.Cwd).TrimEnd('\', '/') -Leaf } else { '' })
+                title = (Format-ChatTitle $title 80); prompt = $null; promptKind = $null
+                detail = $null; since = $(if ($null -ne $ended) { [int64]$ended } else { $null }); sessionId = $sid; pids = @(); cwd = [string]$tb.Cwd; job = $null; order = 0; stateText = ''
+                where = 'vscode'; unread = [bool]($Unread -and $Unread[$sid])
+                mode = $null
+                tab = $true
+            }
+            if ($watch) { Set-ChatqProp $bySid[$sid] 'watchJob' $watch; Set-ChatqProp $bySid[$sid] 'ended' ([string](Get-ChatField $tb 'State')) }
+            continue
+        }
         $t = if ($Texts) { $Texts[$sid] } else { $null }
         if (-not $t -or -not $t.Path) { continue }
         $title = $null
@@ -2657,6 +2669,7 @@ function Get-ChatOverlayRows {
             mode = $(if ($t.Mode) { [string]$t.Mode } else { $null })
             tab = $true
         }
+        if ($watch) { Set-ChatqProp $bySid[$sid] 'watchJob' $watch; Set-ChatqProp $bySid[$sid] 'ended' ([string](Get-ChatField $tb 'State')) }
     }
     # Idle to Claude, but a workflow, a background agent or a background
     # shell it started is still at work (Update-ChatOverlayBackground):
@@ -2811,7 +2824,7 @@ function Get-ChatOverlayNotes {
         $out.Add([pscustomobject]@{ text = "$(Format-ChatqAskHead $ask) - $(Format-ChatqAskCount $ask) can continue"; tone = 'warn'; kind = 'ask' })
     }
     # a reload a VS Code window asks about, kind 'reload': a banner of its own
-    # on Windows (Add-ChatOverlayReload), this line elsewhere
+    # on Windows (Add-ChatOverlayReload (removed at C5)), this line elsewhere
     foreach ($r in @(Get-ChatField $Header 'reload')) {
         if (-not $r) { continue }
         $out.Add([pscustomobject]@{ text = (Format-ChatOverlayReloadText $r); tone = 'warn'; kind = 'reload' })
@@ -2960,7 +2973,7 @@ function Invoke-ChatOverlayCycle {
     # the chats a window's restart cut off are still asked about: nothing
     # continues those by itself (Get-ChatqResetAsk -RestartOnly).
     # Its outcome is kept in AskAnswer for the host to follow, as the WPF
-    # host follows its own (Invoke-ChatOverlayAskAnswer): the watcher it
+    # host follows its own (Invoke-ChatOverlayAskAnswer (removed at C5)): the watcher it
     # asked for, or an ask that had changed - the headless host's
     # (Start-ChatOverlayHeadlessHost).
     $askOn = $Ctx.Config.autoContinue -eq 'ask'
@@ -3035,6 +3048,9 @@ function Invoke-ChatOverlayCycle {
         try { $Ctx.Tabs = @(Read-ChatOpenTabs); $Ctx.Windows = @(Read-ChatOpenWindows) } catch { $Ctx.Tabs = @(); $Ctx.Windows = @(); $err = "open tabs: $($_.Exception.Message)" }
     }
     foreach ($tb in @($Ctx.Tabs)) {
+        # a Codex or Antigravity job's watch tab has no Claude transcript to
+        # look for, nor to report missing
+        if ([string](Get-ChatField $tb 'Provider') -in 'codex', 'antigravity') { continue }
         if ($open[$tb.SessionId]) { continue }
         $open[$tb.SessionId] = $true
         if ($sw.ElapsedMilliseconds -gt $script:ChatOverlaySliceMs -and $Ctx.Text[$tb.SessionId]) { continue }
@@ -3391,7 +3407,7 @@ function Invoke-ChatOverlayCycle {
     # the WPF host reads off this process - a usage ask out, for its spin -
     # and the host's news until the panel has seen it (Add-ChatOverlayEvent);
     # a close by hand under way, which it hides for; and what an open's
-    # child takes (Start-ChatShowFreshProcess, native/overlay/src/open.rs):
+    # child takes (Start-ChatShowFreshProcess (removed at C5), native/overlay/src/open.rs):
     # the script, Claude's home, and VS Code's tabs by chat for an open by
     # its window's name. No other reader's snapshot changes.
     if ($null -ne $Ctx.Events) {
@@ -3902,6 +3918,11 @@ $script:ChatOverlayToolKeys = @('command', 'file_path', 'notebook_path', 'patter
 $script:ChatOverlayToolRx = [regex]'"id":"([^"]+)","name":"([^"]+)","input":'
 $script:ChatOverlayTextRx = [regex]'"text":"([^"\\]*(?:\\.[^"\\]*)*)"'
 $script:ChatOverlayStringRx = [regex]'\G"([^"\\]*(?:\\.[^"\\]*)*)"'
+# the control and format characters a card's title and prompt lose: a bidi
+# override would turn the line around. White space stays (a tab or a line
+# feed is the words' own, squashed already by the time it reaches a card),
+# and the zero-width joiner, which joins an emoji's parts
+$script:ChatOverlayControlRx = [regex]'[\p{Cc}\p{Cf}-[\s\u200D]]'
 $script:ChatOverlayLastPromptRx = [regex]'"lastPrompt":"([^"\\]*(?:\\.[^"\\]*)*)"'
 # a card's talk before the newest prompt and reply (Read-ChatOverlayCardTail):
 # ten turns in all, which the card scrolls
@@ -4393,7 +4414,7 @@ function Get-ChatOverlayCardModel {
     # calls to sit among them
     $turnMs = [System.Collections.Generic.List[object]]::new()
     if ($you -and $you.Text) {
-        $turns.Add([pscustomobject]@{ Who = 'YOU'; At = (Format-ChatOverlayCardTime $you.At $now); Text = (Limit-ChatqText ([string]$you.Text) 280 -Ellipsis) })
+        $turns.Add([pscustomobject]@{ Who = 'YOU'; At = (Format-ChatOverlayCardTime $you.At $now); Text = (Limit-ChatqText ($script:ChatOverlayControlRx.Replace([string]$you.Text, '')) 280 -Ellipsis) })
         $turnMs.Add($you.At)
     }
     if ($Tail -and $Tail.Reply) {
@@ -4406,7 +4427,7 @@ function Get-ChatOverlayCardModel {
     $olderMs = [System.Collections.Generic.List[object]]::new()
     $older = @(foreach ($u in @(if ($Tail -and $turns.Count) { $Tail.Talk })) {
             if (-not $u) { continue }
-            $text = if ($u.Who -eq 'YOU') { Limit-ChatqText ([string]$u.Text) 280 -Ellipsis } else { Get-ChatqExcerpt $u.Text 280 }
+            $text = if ($u.Who -eq 'YOU') { Limit-ChatqText ($script:ChatOverlayControlRx.Replace([string]$u.Text, '')) 280 -Ellipsis } else { Get-ChatqExcerpt $u.Text 280 }
             $olderMs.Add($u.At)
             [pscustomobject]@{ Who = [string]$u.Who; At = (Format-ChatOverlayCardTime $u.At $now); Text = $text }
         })
@@ -4434,7 +4455,7 @@ function Get-ChatOverlayCardModel {
         if ($after.ContainsKey($i)) { $stream.AddRange($after[$i]) }
     }
     return [pscustomobject]@{
-        Project = [string](Get-ChatField $Row 'project'); Title = [string](Get-ChatField $Row 'title')
+        Project = [string](Get-ChatField $Row 'project'); Title = $script:ChatOverlayControlRx.Replace([string](Get-ChatField $Row 'title'), '')
         Label = $label; Tone = $tone; Tool = $tool; What = [string]$what; From = $from; At = $at
         Steps = @($steps | Select-Object -First 3); Tasks = $tasks; Todos = $todos; Turns = $stream.ToArray()
     }
@@ -4451,7 +4472,7 @@ function Get-ChatOverlayCardModel {
 
 # Windows' commit figures in one call: what GlobalMemoryStatusEx names
 # ullTotalPageFile - the commit limit - and ullAvailPageFile, what is left of
-# it. Compiled with the panel's other types (Initialize-ChatOverlayNative).
+# it. Compiled with the panel's other types (Initialize-ChatOverlayNative (removed at C5)).
 $script:ChatMemStatusCode = @'
 using System;
 using System.Runtime.InteropServices;
@@ -4745,17 +4766,20 @@ function Invoke-ChatOverlayStep {
       delete, archive, reload-answer, config, card, auto-on, auto-ask, auto-off,
       auto-notice, crash-on, crash-off, answered-jobs, auto-chip,
       live-alert, phone-extras, act-look, look-queue, ask-answer, ask-phone, ask-watch,
-      startup, console-index, console-send, console-job, console-auto
+      startup, console-index, console-send, console-job, console-auto, saver-plugin
              the Rust host's acting verbs and its own acts: -Act's, the step's load having
              the parts they reach (src/overlay-step.ps1 names it
              Invoke-ChatOverlayActStep), given the op and args; {done, say,
-             request}. With no -Act, 'bad step input'
+             request}. With no -Act, 'bad step input'. saver-plugin is the token
+             saver switch's (docs/maintenance-spec.md 8.4, decided as Q12 in 11.3),
+             run by native/overlay/src/maint/hook/saver.rs; ported with
+             chatq-ask at M8
     #>
     param([string]$In, [string]$Out, [scriptblock]$Act)
     $r = [ordered]@{ v = 1; ok = $false; error = 'bad step input'; w = $null; result = $null }
     $q = Read-ChatqJson $In
     $op = if ($q) { ConvertFrom-ChatqStepText $q.op } else { $null }
-    $acts = 'delete', 'archive', 'reload-answer', 'config', 'auto-on', 'auto-ask', 'auto-off', 'auto-notice', 'crash-on', 'crash-off', 'answered-jobs', 'auto-chip', 'live-alert', 'phone-extras', 'act-look', 'look-queue', 'ask-answer', 'ask-phone', 'ask-watch', 'startup', 'console-index', 'console-send', 'console-job', 'console-auto'
+    $acts = 'delete', 'archive', 'reload-answer', 'config', 'auto-on', 'auto-ask', 'auto-off', 'auto-notice', 'crash-on', 'crash-off', 'answered-jobs', 'auto-chip', 'live-alert', 'phone-extras', 'act-look', 'look-queue', 'ask-answer', 'ask-phone', 'ask-watch', 'startup', 'console-index', 'console-send', 'console-job', 'console-auto', 'saver-plugin'
     if (-not $q -or (Get-ChatqNativeInt $q.v) -ne 1 -or $op -isnot [string] -or ($op -cnotin 'ping', 'look' -and ($op -cnotin $acts -or -not $Act))) {
         Save-ChatqText $Out ($r | ConvertTo-Json -Depth 6); return
     }

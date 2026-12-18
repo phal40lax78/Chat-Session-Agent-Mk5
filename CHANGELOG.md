@@ -1,5 +1,759 @@
 # Changelog
 
+## 1.6.6 — the phone is paged when the overlay or the watcher is dying
+
+- **Your phone is paged when the overlay or the watcher is dying, or the
+  drive is nearly full.** On 2026-12-18 drive C: filled: the overlay
+  could not save `overlay.json`, its panel hung, and every phone alert
+  failed too, as each one wrote a file and started PowerShell first, both
+  of which a full drive refuses. A page of this kind writes no file and
+  starts no PowerShell: the host opens your ntfy topic or JOIN key from
+  `config.json` (reading still works on a full drive), and sends through
+  `curl.exe` from System32 (5 seconds at most per try; a pass of the host
+  never waits for one, and one that failed is tried again by its own
+  thread, up to 5 times a minute apart). Windows only, and
+  it needs a configured ntfy topic or JOIN key and device; with neither,
+  `overlay.log` says `pager: no ntfy topic or Join key set - a dying page
+  cannot go out`. It pages when:
+  - the drive under `data/` has under 5 GB free (a heads-up, high
+    priority) and again under 1 GB (urgent), looked at every 10 seconds
+    and let go once it is 1 GB over the higher limit;
+  - the overlay cannot save its snapshot: at once for a full drive, else
+    on the third pass in a row;
+  - the overlay host gives up (3 unasked ends in 10 minutes), stops
+    because its panel will not stay up, or ends after 5 panicking passes
+    in a row; its watchdog ends it after 60 seconds of no pass; or any
+    panic in it (the first of the run). A stop, a close, a restart for an
+    update and the memory restart page nothing;
+  - the panel hung for a minute (below);
+  - chatqd panics, its native watcher is given up on after 3 failures
+    (the PowerShell watcher carries on), or it will not start.
+
+  A dying page ignores quiet hours, being at the PC, `liveAlerts` and the
+  events list: they gate news, and this is the overlay failing. It is
+  urgent (ntfy's top priority, JOIN's highest), except the first disk
+  warning, one step lower. One page of each kind in 30 minutes, kept in
+  memory, so a host that starts again may page again: a host that keeps
+  being relaunched pages once per process, bounded by its 3 starts in 10
+  minutes. The give-up page alone is marked in `host-starts.json` once it
+  has gone, so the shells and windows that try to start the host while
+  it is given up page no more (a full drive cannot take the mark, and
+  then they do). `overlay.diskWarnGB` (5) and
+  `overlay.diskUrgentGB` (1) in `config.json` set the limits; 0 turns one
+  off. What a page says and its result go to `overlay.log` (chatqd's to
+  `chatqd.log`), never the topic, key or token. No page covers a hard
+  kill or a power cut: FUTURE_WORK.md, "Dying pages: what they do not
+  catch".
+- **A panel that hangs is ended and started again.** The host asks
+  Windows whether any window of the panel's process has stopped answering
+  (`IsHungAppWindow`, and a `WM_NULL` sent with a half-second limit, which
+  also catches a panel stuck with nothing queued: it reads no file, so a
+  full drive does not blind it). Hung for a minute, the panel is ended, the phone paged, and it
+  counts as an exit towards the 3 in 10 minutes after which the host
+  stops. Before, a panel that hung without exiting sat there for good
+  (DEFERRED.md carried it as "A panel that hangs without exiting"). Only
+  a panel with a window can be told hung: one that hangs before its first
+  window, or after its last has gone, is still not caught (FUTURE_WORK.md,
+  "Dying pages: what they do not catch").
+- **A full drive no longer hangs the panel.** Its own log,
+  `data/logs/overlay-panel.log`, panicked when a write failed, and the
+  panic hook then waited on the log's lock the panicking thread already
+  held: the panel hung for good at the moment it should have said why. Now a line that
+  cannot be written is dropped, a log that cannot be opened is tried
+  again on the next line, and neither the panic hook nor the panel's
+  watchdog waits on the log, so the watchdog still ends the panel.
+
+## 1.6.5 — CI's tag build passes on the Mac and under 5.1 too
+
+- **The tag build's last failures.** 1.6.3's run still failed. On the
+  Mac, three tests assumed Windows (a file only Windows writes, a delete
+  an open file blocks, a drive root); they are Windows-only now, the root
+  one with a `/` twin. The usage check's pace fixture took its clock from
+  the suite's start, so a slow run read its figure as stale; it reads the
+  clock itself now. 1.6.3 and 1.6.4 have no GitHub release; 1.6.5 is the
+  first tag since v0.11.15 meant to publish from CI.
+- **A run's stop no longer misses a run that is ending.** The record is
+  swapped in while the run finishes, and a stop that read it at that
+  instant answered "no such run". It now reads again for up to half a
+  second, so a stop on a truly unknown id takes that long to say so.
+- **A chat in a bare drive (`C:`) or a drive-relative folder (`D:proj`)
+  matches no window title.** Such a path names a folder only through the
+  drive's current directory, so the panel's window match read it
+  differently machine to machine; it now matches none, as the Rust
+  host's match already did.
+
+## 1.6.4 — A new Antigravity chat can be queued, and an agy run shows in the Log and its watch tab
+
+- **`chatq -New <folder> -Provider antigravity` queues a new agy chat.**
+  Its first run is `agy -p` with no `--conversation`; agy makes the chat
+  and names it in its first line, and the job takes that id there and
+  then, so a run cut short afterwards resumes the chat it made rather
+  than starting a second. A later job for it is an ordinary one, held
+  while another agy has it open. `-Mode`, `-Model`, the editor, `-At` /
+  `-In`, `-First`, `-Attach` and `-Paste` work as for a Claude one;
+  `-Worktree` is refused (it is Claude's alone), and so is one `-New`
+  naming two providers. The console's and the phone's **+ New chat** stay
+  Claude's.
+- **An agy job's Log reads.** The console's **Log** showed nothing for an
+  Antigravity job; it now lists the run's start (`session <id> · <folder>
+  · Antigravity`), each reply, each tool with its command or file (a
+  failed one with agy's error), and its end (`SUCCESS · 3 turns`, after
+  `timed out`, the error or what agy refused). agy sends no time a run
+  took that holds on a resumed chat, so none is shown.
+- **The watch tab follows an agy run live,** reply by reply as agy writes
+  it, with the same rows. A reply past 8,000 characters is cut there with
+  `...`.
+- **The run-start line names an agy chat's model,** as a Codex one does
+  (`- gemini-4-hydrogen-low, as the chat had it`), and nothing on a
+  `-Model` of the job's.
+- **Fixed: the excerpt of an agy run cut before its end.** agy streams a
+  reply in pieces and its last line carries only the last piece, often a
+  bare line break; a run with no final `result` kept that piece as its
+  reply. The pieces are now joined.
+- **Fixed: the phone's open list showed an ended agy job's chat** as if
+  it were a Claude one. It lists none, as for Codex; a queued Antigravity
+  job still shows in the phone's queue.
+- **Fixed: `chatrm` on an agy chat now names the folder agy leaves.**
+  `agy conversations clean <id>` deletes the chat's `.db` but not its
+  `brain\<id>` folder, and chatq went on listing the deleted chat from
+  it. Beside "delete it in agy" `chatrm` and `chatarchive` now print that
+  folder, to delete after the clean.
+
+## 1.6.3 — CI's tag build passes again
+
+- **No change to what the extension or the panel does.** The `publish`
+  workflow had not reached its Publish step since v0.11.15: every run
+  since stopped at its tests. `cargo fmt --check` refused code not in
+  rustfmt's shape (native and overlay workspaces), and the
+  non-ASCII check refused a byte-order mark at the top of
+  `tests/sections/overlay-act.ps1`. Behind those, chatqd no longer built
+  for the Mac (`BridgeEnv::process` was Windows-only) and the Mac lint
+  refused test helpers only Windows tests use; a timing test allowed 30 s
+  where a CI runner takes minutes; the phone board's `list` check looked
+  for one chat the 30-chat cap could drop; and the suite's vectors
+  under Windows PowerShell 5.1 need Korea time, so CI now runs the
+  suite in it (FUTURE_WORK.md). All fixed, so a `v*` tag again tests,
+  publishes and makes the GitHub release in one run. 1.6.2 went out
+  through the Publish task alone and has no GitHub release.
+
+## 1.6.2 — A prompt can be queued into an Antigravity CLI chat, and waits while agy has it open
+
+- **`chatq` queues into an Antigravity CLI chat.** Name one by its title,
+  as a Claude or Codex chat; the watcher runs `agy -p <prompt>
+  --output-format stream-json --conversation <id>` in the chat's folder
+  and reads agy's stream for the outcome, the excerpt and the alerts.
+  `-Mode plan` and `-Mode acceptEdits` become agy's `--mode plan` and
+  `--mode accept-edits`; `default` passes no `--mode`, so your own agy
+  preset decides, as in your shell. `bypassPermissions` and a Codex
+  sandbox are refused. `-Model` is passed as `--model`. The agy run is
+  the one in `CHATQ_ANTIGRAVITY`, else `~/.gemini/bin/agy.exe`, never one
+  on PATH or the VS Code extension's own copy. `GEMINI_API_KEY` and
+  `GOOGLE_API_KEY` are cleared for the run, so it uses agy's own sign-in.
+  The prompt rides on the command line: one past about 32,000 characters
+  fails "prompt too long for one Windows command line". Windows only.
+- **A job for an Antigravity chat waits while agy has it open.** agy
+  refuses no second writer, so before each run chatq checks whether any
+  agy process holds the chat's `presence/<id>.lock`. While one does, the
+  job stays queued, its try not counted, and reads `open in another
+  Antigravity session - close it there`; one alert says so. It looks
+  again after a minute, then 2, then every 5, with the 2-hour alert and a
+  24-hour give-up ("an open Antigravity session held it for 24 h"). Close
+  that agy session and the job runs within 5 minutes.
+- **What an agy run says when it fails.** No limit or sign-in kind is
+  read yet: a failed run ends with agy's own error (the result's `error`,
+  else its `AGY_ERROR` line), a `--print-timeout` as "timed out", and a
+  dropped connection is retried as other network failures are. An
+  Antigravity job never waits on a Claude limit, and chatq asks no probe
+  turn before it.
+- **An action agy refused needs your input.** agy can refuse a step itself
+  (a write outside the folders it may touch) and still end its run as a
+  success. Such a job now ends needing input, "denied Edit" in agy's own
+  word for the action, as a Claude run's denial does, not done with an
+  empty reply.
+- **`chatinstall` and `chatproviders` name the agy chatq would run**
+  (`agy 1.5.32 - agy's own install`, or `from CHATQ_ANTIGRAVITY`); the
+  doctor only checks it is there and never runs it.
+- **The overlay and the panel.** An Antigravity chat's mark reads `Ag`;
+  a job's watch tab lists its chat, as a Codex job's does, and its row
+  opens that tab. The tab has no **Open chat** button.
+- **Not yet** (docs/antigravity-spec.md): a new
+  Antigravity chat (`chatq -New -Provider antigravity` says "starting a
+  new Antigravity chat comes later - start one in agy"), a job's log and
+  live view, the phone, usage, and the sidebar's own chats.
+- **Fixed: a job of a provider chatq cannot run no longer runs `claude`.**
+  A hand-edited job naming, say, `gemini` (or none) fell to Claude Code;
+  it now fails "no gemini CLI found", with nothing started.
+- **Fixed: the started alert names the mode of an agy or Codex run.** Their
+  first line names no mode, so a job queued with no `-Mode` showed an
+  empty slot (`chat · · prompt`); it now reads the mode the run went in
+  with, `default` for such a job.
+
+## 1.6.1 — Antigravity's CLI chats are found and read, and a job held for a working chat says so
+
+- **`chatfind`, `chatindex`, `chatdigest`, `chatproviders` and the MCP
+  `find_chats` now list the chats of Antigravity's CLI, `agy`, and never
+  touch them.** Each shows its folder, time, and first and last prompts
+  (`-Provider antigravity` narrows any of them); the title is the one agy
+  gave the chat, else its first prompt, with a `--mode plan` chat's `/plan `
+  left off. The folder comes from agy's `conversation_summaries.db`, read
+  through Windows' own `winsqlite3.dll` from a copy under `data/` that is
+  deleted at once, else from `cache/last_conversations.json`; a chat agy
+  marked killed is left out. `chatrm` and `chatarchive` keep one and say
+  "delete it in agy: `agy conversations clean <id>`". Not yet: queueing a
+  prompt into one, new chats, usage, deleting through agy, and the VS Code
+  sidebar's own store (`~/.gemini/antigravity/`), the rounds R2 to R5 of
+  docs/antigravity-spec.md.
+- **A job held for a chat that is mid-turn says so: `waits for its chat's
+  turn to end`.** It read `waits for you to leave its tab` for both
+  causes. Now a window answers why it is busy, and the board, the status
+  bar, the panel and the console show the turn's words when every window
+  that holds the chat says its turn is going. A window not yet reloaded
+  says no why, and its job reads as before. The 24-hour give-up says
+  "its chat stayed in a turn for 24 h".
+- **Leaving the tab of a chat that still works no longer asks the watcher
+  early.** The turn's end does; the early look only used up a step of the
+  1, 2, 5 minute back-off. A look the window cannot send (the watcher's
+  shell not started, a timeout) is tried twice more, 5 s apart, while the
+  job still waits for its tab.
+- **The reply relay counts a send's size as it reads it.** A body over
+  4500 bytes is refused with 413 at the cap, even with no
+  `Content-Length`. **Paste the new
+  tools/relay/worker.js into your Worker and
+  Deploy** to get this; the old one still works. The reply page now says
+  what a 403 and a 429 mean: "<host> refused the request - it may be
+  blocking its relay; try again later or pair through another relay",
+  and "<host> is rate limiting - wait a minute and try again".
+- **Fixed: a queued job the watcher had seen could wait for its timed
+  walk.** One that left `queued` and came back under the same id, or
+  whose time was moved earlier, is now looked at at the watcher's next
+  turn, as a new one is.
+- **Fixed: after a run, chatqd judges whether the prompt landed on wall
+  times,** as the console's Requeue and the PowerShell watcher do. Across
+  a clock change they could read the same prompt apart.
+
+## 1.6.0 — The console is the native one alone, and a pairing keeps its first five answers
+
+- **The WPF console is removed; the Slint console is the only console.**
+  `chatconsole`, the panel's console button, the tray's **Open console** and
+  the console hotkey open the window `chatq-overlay.exe --console` draws,
+  as they have since the new console became the default, and nothing else opens in its place any more.
+  What this changes for you:
+  - **`CHATQ_CONSOLE` is no longer read.** A `CHATQ_CONSOLE=wpf` (or
+    `native`) left in your environment does nothing; you can delete it.
+  - **A console that cannot start is said, and not replaced.** The overlay
+    tries once more, and if the console ends again before it has shown
+    anything it says "the console could not start - data/logs/overlay-console.log
+    says why" (a balloon, and a line in `overlay.log`). It used to say once
+    that the new console "did not start" and open the WPF one for the rest
+    of that overlay's life. Read `data/logs/overlay-console.log`, and send
+    that if it keeps happening.
+  - **The figures stand.** The console's window is up about 0.3 s after the
+    click cold and 0.2 s warm, and holds about 8 MB while open (measured
+    2026-12-01 on the build that became the default; the WPF console took
+    2.1 to 2.2 s and about 262 MB, and a Windows PowerShell with it). These
+    were not measured again at C5.
+  - Gone with it, about 6,900 lines of PowerShell: `src/console.ps1`, the WPF
+    window kit `src/overlay-windows.ps1` (the console's, the old panel's
+    leftovers and the phone window's helpers), `src/icon.ps1` (the 48 px
+    shard the WPF panel drew its tray icon from; `skins/tools/make_icon.py` no
+    longer writes it), the console parts of `src/auto-continue.ps1`, `src/overlay-data.ps1`
+    and `src/live-chats.ps1`, `Get-ChatOverlayLaunch -Console`, the
+    `console`, `overlay-windows` and `icon` parts of the loader (24 parts load,
+    of which `overlay-mac` is left out of a default load), and in the Rust host
+    `console_command`, `Os`'s console spawn, the wrapper that chose between the
+    two and the `console` cases of `overlay-launch.json`. Commands, verbs and
+    files are unchanged: `console`, `console-key`, `console-back` and `console-ui`
+    still reach the host.
+  - **Kept, though nothing in the product calls them:** five functions and
+    two oracles that the vector generators still need
+    (`tests/vectors/oracle/`: the WPF console's and the WPF panel's pure
+    functions, each as 1.5.7 shipped it), and `env_lines`, `console_args`,
+    `env_now` and `powershell` in the Rust host, which the opt-in checker's
+    launch uses. FUTURE_WORK.md, "PowerShell kept only for what the vectors and
+    Rust still call (C5)".
+  - **This was done without the soak the plan asked for** (7 days and 20 opens
+    of real use of the new console as the default before the WPF one went), at
+    the user's word on 2026-12-17, and **Tier 1 for it has not been run**: one open
+    from each of the four doors, TESTING.md "The console in Slint, by hand". A
+    bug found in the console by hand now has no WPF console to go back to.
+- **`docs/make-demo.ps1` no longer draws `docs/demo-overlay.png`.** That frame
+  was the WPF panel, rendered off screen. The README keeps the file 1.5.7
+  drew, and the script draws the other frames (FUTURE_WORK.md, "The README's
+  panel frame is no longer drawn"). The README says beside the image that
+  the frame is the 1.5.7 panel's and is no longer redrawn.
+- **Five junk answers to a pairing can no longer push the real phone's out.** A pairing keeps five answers waiting to be confirmed. A sixth used to take the place of the oldest, so with a QR code left on the screen five strangers' answers could evict yours and block the pairing. Now a sixth is refused: the five already waiting stay, and `replies.log` says that five answers are waiting and that `chatnotify -Pair` starts a new pairing. This is a trade, not a cure: junk that arrives before the real answer (a QR code on the screen, the topic known) fills the five, and the real phone's answer is then refused, with its line in `replies.log` at the PC and nothing on the phone; a new pairing (`chatnotify -Pair`, a new topic) clears it. The old rule lost the real answer only to a flood after it and before you confirmed; this one loses it to a flood at any time before it.
+- Fixed: [Save-ChatIndex](src/core.ps1) passes `Export-Csv -NoTypeInformation` only on Windows PowerShell 5.1, which needs it to drop the `#TYPE` line. pwsh 7 drops that line by default and warned that the switch is obsolete, which failed the find-delete check "the index is saved even while a reader holds it a moment" there. The index file's bytes are the same under both editions.
+- Comments that cited the deleted WPF files now say "gone at C5" or point at the Rust panel (the extension.js reload banner: `native/overlay/collect/src/reloads.rs` and `native/overlay/src/model.rs`).
+
+## 1.5.8 — A Codex job waits while VS Code's Codex extension holds its chat
+
+- **A Codex job whose chat VS Code's Codex extension holds now waits, and
+  says why, instead of failing.** Once you open a Codex chat in the Codex
+  sidebar, VS Code's Codex extension keeps it until that window is
+  reloaded, and a queued prompt for it was refused at once and failed as
+  "no turn.completed (exit 1)" (1.5.7's note). chatq now reads codex's
+  "already has an active writer" and puts the job back in the queue, its
+  try not counted. It reads "held by VS Code's Codex extension - reload
+  its window" on the overlay, the console, the phone board and in
+  `chatq`. One alert says so as the hold begins. chatq looks again after
+  a minute, then 2, then every 5 minutes, so the job goes in within 5
+  minutes of the reload. Each look that finds it still held writes the
+  "queued" line again to the job's history and `jobs.log`, so neither
+  ends on "running" while the job waits. A hold that lasts 24 hours fails
+  the job, as a tab kept in use does. Tier 1 passed on this PC (TESTING.md,
+  "A Codex job held by VS Code's Codex extension").
+
+## 1.5.7 — Phone replies through a relay of your own, and a finished Codex job keeps its row
+
+- **Replies from the phone can go through a relay of your own, because
+  ntfy.sh now refuses the reply page's sends.** Since 2026-12-17 ntfy.sh
+  answers 403 "blocked" to a publish that comes from a web page on another
+  site, which the reply page on GitHub Pages is. Alerts and what the PC
+  sends the phone still go; a reply, an answer, a permit or a board ask
+  from the phone does not, and the page said "Could not reach ntfy.sh -
+  check the connection". The way round is tools/relay/worker.js,
+  one file you paste into a free Cloudflare Worker: the phone's page
+  sends to it and it passes the sealed message on to ntfy.sh. It carries
+  chatq's topics only, keeps nothing, and sees the same unreadable text
+  ntfy.sh does. Put the Worker's https address in the setup window's new
+  **Reply relay** box, or run `chatnotify -Relay <address>` (`-Relay off`
+  takes it away), and pair the phone again (`chatnotify -Pair`): the
+  pairing link then names the relay, and `-Pair` says so. Both refuse
+  anything but https with no user, query or `#` (`bad relay`), and while
+  a phone is paired both say a change needs a new pairing. The PC is unchanged: it
+  talks to ntfy.sh directly, listens on nothing and runs nothing new.
+  Steps: README.md, "A relay for the phone's sends". Seen working from
+  a real phone on 2026-12-17; what is untried: FUTURE_WORK.md, "What the
+  reply relay has not been tried with".
+- **The reply page says when the server refused a send.** A send that
+  fails while the same server still answers a poll now reads "<server>
+  refused the send - pair this PC again through a relay." in place of
+  "check the connection". A timeout, an http error the page can read and
+  no connection at all read as before. The page is served from `docs/`,
+  so phones get this once it is pushed.
+- **The WPF phone setup window is removed; the native one is the only
+  phone setup window.** `chatnotify -Setup`, the tray's **Phone alerts...**
+  and VS Code's **Chat Manager: Phone alerts...** open the window
+  `chatq-overlay.exe --phone <data>` draws, as since 1.5.6, and nothing
+  else opens in its place any more. `CHATQ_PHONE` is no longer read: a
+  `CHATQ_PHONE=wpf` left in your environment does nothing (you can delete
+  it), and there is no `native` to set. A zip install without
+  `chatq-overlay.exe` has no phone window: `chatnotify -Setup` says `phone
+  setup did not open: chatq-overlay.exe is missing - chatnotify -? lists
+  the same settings as switches`, and those switches (`chatnotify -?`) are
+  how that install sets Join, the device, replies and the events. A
+  start that fails, or a window process that ends with 69 (it could make
+  no window), says so once, in the terminal and in
+  `data/logs/phone-setup.log`, and no other window opens after it. About
+  1,900 lines of PowerShell (the window, its brushes, its background jobs
+  and the three boxes' form code in `src/phone-setup.ps1`,
+  `src/phone-board.ps1` and `src/phone-extras.ps1`) and the Rust host's
+  `phone_command` and `phone_kind` are gone; what the helper script
+  `src/phone-setup-ops.ps1` and its pure rules did stays, and the native
+  window's own tests cover it. The extension's code is unchanged (its
+  `Chat Manager: Phone alerts...` runs `chatnotify -Setup` and shows the
+  one line it prints). **This was done without the soak the plan asked
+  for (a release with no fallback seen), at the user's word on
+  2026-12-17, and Tier 1 (T1-1 to T1-8, TESTING.md) has still not been
+  run:** a bug found in the native window by hand now has no WPF window
+  to go back to, only the switches.
+- **A finished Codex job keeps its row too, and a row from an ended job's
+  watch tab says how the job ended.** Since 1.5.4 a Claude job's open
+  watch tab kept its chat's row, but a Codex job's did not. Now it does:
+  the row is titled with the job's title, reads idle until you close
+  the watch tab, and has no hover-card peek. Any such row, Claude's or
+  Codex's, says the job's end in place of "idle": "done 5m", "failed",
+  "cancelled". Opening a Codex row brings its watch tab forward (a Codex
+  chat has no Claude transcript to open); the console's button reads
+  **Watch**. A Codex row cannot be deleted from the overlay: the bin, a
+  swipe and the card's DELETE say "not a Claude chat", and Archive stays
+  grey. It is not on the phone board. While its job is queued or
+  running, only the job's own row shows. Seen on this PC on 2026-12-17
+  (TESTING.md, "A finished Codex job's watch tab keeps its row"). A
+  Codex chat you have opened in the Codex sidebar cannot take a queued
+  prompt until VS Code's Codex extension lets go of it (a window
+  reload); the job fails at once, as "no turn.completed (exit 1)".
+
+## 1.5.6 — The phone setup window is the native one by default
+
+- **The phone setup window is the native one by default.** With
+  `CHATQ_PHONE` unset, the tray's **Phone alerts...**, VS Code's **Chat
+  Manager: Phone alerts...** and `chatnotify -Setup` open the window drawn
+  by `chatq-overlay.exe` (`--phone <data>`), the one 1.5.3 added behind
+  `CHATQ_PHONE=native`: the QR code, **Forget phone**, **Cancel pairing**,
+  the countdown and the listener check. To get the old WPF window back,
+  set `CHATQ_PHONE=wpf` in your user environment and restart the overlay
+  (and VS Code, for its command). The WPF window still opens by itself
+  when the exe is missing (a zip install has none), cannot start or cannot
+  make its window (exit 69), with the reason in `data/logs/phone-setup.log`;
+  a later release deletes it. **This was done before its Tier 1 run and
+  before the 7 days of use the plan asked for, at the user's word on
+  2026-12-17:** the native window has had Tier 0 only (a real phone, the
+  QR scan at 100, 125 and 150 %, the Korean IME and the keyboard are not
+  yet checked: TESTING.md, "Phone setup in Slint, by hand"), and
+  `CHATQ_PHONE=wpf` is the way round a bug found there
+  (phone_kind and its twin
+  [Get-ChatqPhoneSetupKind](src/phone-setup.ps1) choose).
+- **A missing helper script is said and logged, and the package is
+  checked for it.** The native window starts `src/phone-setup-ops.ps1`
+  for every action. A copy of the tool without that file (one installed
+  from a package built before `extension/build.js` listed it, say; the
+  1.5.3 and 1.5.4 packages carry it) could read and save nothing, and the
+  window said it ended without saying how it went, with no line in
+  `data/logs/phone-setup.log`. The window now says the helper script is
+  not there, and a missing script, a helper that cannot start and one
+  that ends without an answer each write one line to `phone-setup.log`:
+  the action, what happened, the script's path and the exit code or
+  error, never what was typed. A new check fails when a script in `src/`
+  is neither a part the loader lists nor one of the build's extras, which
+  `extension/build.js` now names in one list (TESTING.md, "The package
+  carries every script").
+- **Fixed: a job that waits for you to leave its tab starts when you
+  leave.** A job for the chat in front of you waits, so a draft is not
+  lost; so does one whose chat began a turn. But nothing told the watcher
+  that you had left or that the turn had ended: it asked again after 60 s,
+  120 s, then every 5 minutes, so the job looked stuck (seen on
+  2026-12-17). The extension now says so: about 2 s after the tab leaves
+  the front (another tab, another window, the tab closed), or once the
+  chat works no more, it clears that job's wait and pokes the watcher,
+  and the run starts at the watcher's next look. Back in the tab by then,
+  it waits again. Reload each VS Code window to get it. What is left:
+  FUTURE_WORK.md, "A job waiting for its tab: not yet seen for real".
+
+## 1.5.5 — Ask the character about tokens
+
+- **A Tokens question in the character's talk.** Click the character and
+  pick **Tokens**: it says what you spent today (tokens and turns), this
+  week against last week (up, down or level, by how many percent), what
+  the prompt cache saved this week, your busiest hour, the project and
+  the model that took most of the week's tokens, and what the next 30
+  days would come to at this week's pace. A part with no data is left
+  out, and with no turn this week it says `No token data.` The figures
+  are summed by the native host from the Claude transcripts every minute
+  (`header.tokens` in the snapshot), so a PowerShell-hosted panel has
+  none. A skin pack can word it itself, and its weekly talk can name the
+  week's and today's tokens and cost (docs/skin-pack.md, `tokens`).
+- **The character also says tokens unasked.** The day's first figure (the
+  week's tokens so far, against last week when there was one), a heavy
+  day (today at twice the mean day of the rest of the week or more) and
+  the day's end (its tokens and turns, said when the day rolls over, so
+  only when the panel was running then). Each at most once a day, with
+  any cost said at list price. The default pack has the lines, a skin
+  pack can word them (docs/skin-pack.md, `tokfirst` `tokheavy` `tokday`).
+- **A cost is a list price, never your bill.** Every cost the character
+  says is Anthropic's list price for the same tokens: what they would
+  cost on the API, a comparison, since a plan is a flat fee. The prices
+  are built in. `data/prices.json` overrides them without a rebuild (a
+  row replaces the built-in row of the same model, a new model is added;
+  the shape is in docs/skin-pack.md). A period with a turn on a model
+  that has no price has no cost, said as nothing rather than guessed; a
+  `prices.json` that does not parse leaves every cost and saving unsaid.
+  Fast mode, the Batch discount and cloud-platform prices are not priced.
+
+## 1.5.4 — A job queued beside a run starts at once
+
+- **The bar's console button no longer says Maximize.** Its tooltip starts
+  `Open the console` (nothing is maximized since 1.5.3), and the ×'s names
+  Exit in the gear menu as well as the tray icon's. The gear's tooltip
+  now names what the menu holds: the console, phone alerts, the views,
+  settings, maintenance and Exit.
+- **Fixed: a job queued while other runs go starts at once.** With runs
+  going and a slot free, a job you queued for another chat (a phone
+  reply, `chatq`, the console) waited until a run ended, or up to 15
+  minutes: beside a run the watcher looked for a job to start only at a
+  run's end, a `-Now`, or its next timed walk. It now walks the queue at
+  its next look (about 5 s) when the queue holds a job the last walk did
+  not see. A job's own time, its lane and its chat's run still decide
+  whether it starts. Found on S72's day (TESTING.md, S72).
+- **One copy of the transcript readers.** Nothing you see changes. The
+  readers of a chat's last turn, of the prompt that landed and of whether
+  Claude Code lists a chat were kept twice, once for the watcher and once
+  for the panel and console, and a fix had to be made in each (two such
+  fixes in 1.5.3). The watcher's copy is the only one now; the panel and
+  console call it. One reading differs: the watcher's landed check takes
+  a record that Windows PowerShell 5.1 reads as a list of one as that
+  record. Proof and what stayed apart: TESTING.md, "One copy of the
+  transcript readers".
+- **Publish installs the Azure CLI when it is missing.** On a PC with no
+  `az`, the Publish task's Marketplace upload failed with "Can not
+  acquire a Microsoft Entra ID access token". It now installs the CLI
+  with winget first (Install-AzureCli). A new
+  install is signed out, so that one run still ends in the hand upload:
+  sign in once with `az login --tenant <the Default Directory's ID>
+  --allow-no-subscriptions` (TESTING.md, "Set up once for Publish from
+  this PC").
+- **"Position saved." is no longer said on a drop.** The built-in skin
+  has no `drag` line now, so moving the panel says nothing. A skin pack
+  may still word `drag`.
+- **A gear-menu item's tip no longer covers the other items.** It shows
+  beside its list, or under it when there is no room, so Continue's tip
+  in the Cut-off chats list leaves the marked item in view.
+- **A quick click away shuts the gear menu.** The menu looked at the
+  mouse only every 120 ms and missed a click that was up again by then;
+  that is the likely reason it stayed up. Not yet seen on a real screen.
+- **A hover card's call list shows the newest 40 calls in a long chat.**
+  When request-replay lines of Claude Code fill the part of the
+  transcript that is read, that part now grows past 4 MB, up to 16 MB,
+  where it used to stop at 27 to 30 calls.
+- **A host restart brings back a console that was showing.** A restart
+  from `chatinstall` or the extension used to close it for good.
+  `chatoverlay -Stop` still closes it.
+- **`chatconsole` lets the running overlay take the foreground first.**
+  The same for `chatoverlay -Console` from a shell. Whether Windows
+  honours it is not proved.
+- **The fallback (WPF) console puts the keyboard in its prompt when it
+  turns active again.** Not proved by hand.
+- **Fixed: a finished job keeps its row while its watch tab is open.**
+  When a chatq job ended, its process went and the overlay dropped the
+  chat to Recent, though the job's watch tab (**Log**, **Open chat**)
+  was still open in VS Code. The window now lists an ended job's watch
+  tab with its Claude tabs, so the chat keeps an idle row until you
+  close that tab, and the tab in front counts as the chat read. Deleting
+  or archiving the chat from its row closes the watch tab too (not yet
+  seen on a real window; a job still running keeps its tab). A Codex
+  job's watch tab is not listed. Needs the window reloaded onto the new
+  extension. Seen on this PC on 2026-12-17 in the overlay's snapshot
+  (TESTING.md, "A finished job's watch tab keeps its row"; README, "Tabs
+  with no process show on the overlay too").
+
+## 1.5.3 — Forget phone, Cancel pairing, and a phone setup window drawn by the overlay
+
+- **Forget phone: `chatnotify -Forget`.** This PC forgets the paired
+  phone: its key, name and pairing time go from `data/config.json` (and
+  any pairing that waits), the reply window is shut and every alert
+  already out stops opening a reply. Replies stay on and the topic stays,
+  so `chatnotify -Pair` pairs a phone again; the phone's pairings with
+  other PCs stay, and listening all the time (`-Listen always`) ends with
+  the phone and starts again at the next pairing
+  ([Remove-ChatqReplyPhone](src/phone.ps1)). Before, the only way to
+  stop a phone answering was to edit `config.json` or pair another.
+- **Cancel pairing: `chatnotify -CancelPair`.** Ends a pairing that
+  waits: its alert or QR code stops working now and the answers waiting
+  for confirmation go. A phone that is paired stays; with none paired the
+  reply window is shut, since a pairing's start had already dropped the
+  old key ([Stop-ChatqReplyPairing](src/phone.ps1)). Each prints one
+  line, and the two take config.json's lock and replies.json's one after
+  the other, never both.
+- **A chat already waiting when the alerts come on now alerts.** Turning
+  the first phone channel on, or `-LiveAlerts on`, used to start from a
+  first pass that recorded every chat unarmed, so a chat waiting since
+  before the setup never alerted for that wait. A chat found waiting then
+  is armed: its `needs input` follows the usual rules (20 seconds held,
+  away, 3 minutes apart). A busy chat arms itself at its next change, and
+  an overlay restart still starts quiet. A gate that flaps keeps each
+  chat's 3-minute memory aside, so a chat that alerted a minute ago does
+  not alert again ([Update-ChatqLiveAlerts](src/phone.ps1) and
+  alerts::update, pinned by the
+  `overlay-livealerts` vector).
+- **The at-the-PC skip is in `overlay.log`.** `phone: no needs input alert
+  for <chat> yet - you are at the PC`, once per chat and wait, so a push
+  that did not come while you sat at the PC no longer reads as Join not
+  sending.
+- **The phone setup window, drawn by the overlay: opt in.** With
+  `CHATQ_PHONE=native` set (user environment, then restart the overlay),
+  the tray's **Phone alerts...**, VS Code's **Chat Manager: Phone alerts...**
+  and `chatnotify -Setup` open a native window of `chatq-overlay.exe`
+  (`--phone <data>`) in place of the WPF one: every control of the WPF
+  window, the same title, lock (`data/phone-setup.lock`) and log
+  (`data/logs/phone-setup.log`), one window at a time whichever kind.
+  Unset, or `wpf`, is the WPF window, as before: it is still the default,
+  and it opens whatever `CHATQ_PHONE` says when the exe is missing (a zip
+  install), cannot start, or cannot make its window (exit 69), with the
+  reason in `phone-setup.log`. `chatnotify -Setup`'s lines and the
+  extension's reading of them are unchanged.
+- **What the native window adds.** A **QR code** beside **Pair phone**
+  draws the pairing link in the window for the phone's camera (the
+  console's `chatnotify -Pair -Qr` needed a console that could show it);
+  **Forget phone**, asking **Forget** or **Keep** first, and **Cancel
+  pairing**; a countdown, `14:59 left to answer`, and after it `the
+  pairing ran out at 14:32 - nobody confirmed`; and a check 20 seconds
+  after a pairing starts that a watcher is listening for the answer,
+  `nothing on this PC is reading the answer yet - the watcher did not
+  start`, with the reason or `data/logs/watcher.log`. Its errors are in
+  its own words, with no `chatnotify -...` switch in them, and the two
+  reply-page tooltips say `Safer with the reply page served from a site of
+  your own - the README says how` in place of a switch name.
+- **How it works.** The window never holds a saved key, topic or token.
+  Each action - read, save, find devices, test, pair, QR, confirm, the
+  question hook, forget, cancel - runs in a Windows PowerShell helper,
+  `src/phone-setup-ops.ps1`, one JSON object in on stdin and one out
+  ([Invoke-ChatqPhoneSetupOp](src/phone-setup.ps1)): PowerShell stays the
+  only writer of the phone's settings and of the pairing's crypto, and the
+  WPF window's own functions are wrappers over the same code. The window
+  reads natively only what it polls (the reply state, the answers waiting,
+  whether a watcher holds its lock). The overlay's choice of window is
+  phone_kind, its twin
+  [Get-ChatqPhoneSetupKind](src/phone-setup.ps1).
+- **Proved on Tier 0 only so far.** `tests/sections/phone-setup-ops.ps1`
+  (every op, each refusal with its code, and the entry script in a process
+  of its own), the new forget, cancel and live-alert cases in
+  `tests/sections/phone.ps1` and the `overlay-livealerts` vector, the
+  `phone-setup` vector (`tests/vectors/phone-setup.ps1`, the rules the
+  window ports from the WPF one), the `phone::` cargo tests and nine
+  goldens, `tests/m9/phone-loopback.ps1` (the exe end to end with no real
+  input) and the host's chooser tests (TESTING.md, "Phone setup in Slint,
+  Tier 0"). **Tier 1** (this PC with a real phone: push and QR pairing
+  at 100, 125 and 150 %, Forget and Cancel, the Korean IME, the keyboard,
+  the fallback) and **Tier 2** are **not yet run** (TESTING.md, "Phone
+  setup in Slint, by hand (Tier 1, not yet run)"). Until they pass the
+  native window is not the default; making it so and removing the WPF
+  window are later releases (FUTURE_WORK.md, "Pairing in the setup window:
+  what still sends you to a terminal").
+- **A pack's own swap.** A skin pack may ship `moods/swap.png` and
+  `moods/swap.json`, a swap atlas: when the face changes on the stage the
+  overlay plays it once from frame 0 at its own fps, where the face's
+  picture stands, and then the new face starts at its frame 0. It is for
+  a character that never tweens between poses but plays one stock warp at
+  every switch (the game's Skippy: 16 frames at 30 fps, about 0.53 s). It
+  is not a mood: not in `skin.json`'s `moods`, no fallback, never picked
+  by the mood switch, and `play` is ignored, whatever it says. It is held
+  to a mood atlas's other rules; one that breaks them (a half missing, bad JSON, a frame off the
+  mascot's size, over the budget, or a PNG that does not decode) is one
+  log line, `skin <id>: moods/swap.png: <rule>; no swap`, and the pack
+  loads and pops its faces in as before. A pack without one, the built-in
+  skin too, is unchanged. The sheet is decoded at the first swap, held
+  beside the face's, kept through mood switches and let go when Character
+  view leaves or another skin is worn. The
+  box's line, the hit and the card keep the face's place, and an event's
+  glitch splits the swap's frame; the overlay draws no mouth over the
+  picture, so the warp's empty frames show none. Import, export and the
+  .zip take the two files too (23 names, not 21)
+  (skin::Skin::swap,
+  Anim::swap,
+  hud::stage, docs/skin-pack.md).
+- **The panel's bar: a grip, no Minimize, a new Maximize mark.** The
+  native panel's bar has a grip, six dots at its left end, and its
+  tooltip now reads `Grab to drag`. The minimize button is gone, in both
+  views: **×** minimizes the panel to the tray instead of closing it, and
+  its balloon, `Hidden. Click the tray icon or press <hotkey> to show it
+  again.`, comes the first time you press × (it came from minimize).
+  **Exit**, a new last item of the menu (the tray icon's right-click menu,
+  and the panel's own, which are the one menu), closes the overlay as ×
+  did, until you next sign in. With no tray icon (`CHATQ_NOTRAY`, or Windows gave it
+  none) a hidden panel has no way back, so × closes the overlay as it
+  did. The Maximize button's mark is a rectangle with a line across its
+  top, like a tab's icon. The WPF panel is left as it was: no code path
+  shows it any more (its window only turns into the WPF console's, never
+  seen as a panel), so it has no buttons to trim
+  (art::BUTTONS,
+  App.press_part,
+  controls::tip,
+  trayicon::menu_spec).
+- **The console's header: no Maximize, no theme picker.** The Slint
+  console's size stays as it is until you drag its border: the **Maximize**
+  button and the double-click on the header that did the same are gone,
+  and the Tab ring skips what is not there. The button that goes back to
+  the panel carries the restore mark, two squares stacked. The three
+  theme chips are gone too: the console follows the panel's theme setting
+  (the panel's menu; `system` follows Windows), and a change there shows
+  in the console with the overlay's next pass. A console state saved maximized (by the WPF
+  console, or by this one before) opens at its normal size, with the size
+  it holds, and the first save writes `max` false. The WPF console, the
+  one `CHATQ_CONSOLE=wpf` or a Slint console that cannot start opens, has
+  the same trims: no Maximize, no header double-click, no theme chips, a
+  state saved maximized opens normal and is saved as not maximized, and
+  its way back reads `❐ Back` in place of `← Panel`
+  (Initialize-ChatConsoleContent,
+  New-ChatConsoleLook,
+  Save-ChatConsoleDraft; `Set-ChatConsoleMax`,
+  `Get-ChatConsoleMaxLabel` and the `maxLabel` vector are gone)
+  (console::state::kept,
+  Shell.theme_name,
+  Shell.place; pinned by
+  `a_state_saved_maximized_is_kept_normal_with_its_size`,
+  `a_state_saved_maximized_places_the_console_at_its_normal_size`,
+  `the_console_takes_the_theme_the_panel_keeps`, the Tab ring's eight
+  stops and the `console_*` goldens).
+- **Fixed: a cut-off chat skipped as "already continued" after its tab
+  was opened.** Opening a chat's tab (the watcher's own show does it)
+  makes Claude Code append a line of its own to the transcript when a
+  background command of the last session never finished: a
+  `<task-notification>` that no one typed and Claude never answered. The
+  last-turn reader took that line for the chat's last turn, so the limit
+  stop before it was no longer the last one: the watcher skipped the
+  waiting continue (`#5 skipped: already continued`) and the cut-off look
+  stopped listing the chat. The reader now walks past a record whose
+  `origin.kind` is `task-notification`, as it does past a subagent's
+  ([Get-ChatqLastTurn](src/queue.ps1),
+  transcript::last_turn,
+  cutoff::last_turn; pinned by
+  the `run-live` and `overlay-cutoff` vectors). Found on S72's day; it
+  did not need two jobs at once.
+- **Fixed: a slash command sent as a prompt is seen as landed.** Claude
+  Code records `/save-resume resume` as `<command-name>` and
+  `<command-args>` tags, not as the words sent, so a run of it that the
+  limit cut was judged never to have reached the chat: no limit alert
+  went, and at the reset the command was sent a second time where a
+  continue was due. The reader now also compares the command as its tags
+  spell it ([Test-ChatqPromptLanded](src/queue.ps1),
+  transcript::prompt_landed,
+  and the console's Requeue through
+  requeue::prompt_landed; pinned
+  by the `run-live` and `jobs-reset` vectors). Found on S72's day, with two runs
+  cut at once; one run alone would have done the same.
+- **The phone's page no longer offers Send again.** After a Send, while
+  the box holds the words just sent, **Send** is off; before, it read
+  **Send again** and a second tap sent the same words twice. Changing
+  the words or picking another choice turns it on, and **Try again**
+  after a send that failed is as it was (`press` and `refresh` in
+  [docs/reply.html](docs/reply.html); pinned by
+  `tests/reply-page-check.js` and `tests/board-page-check.js`). The
+  phone's page has to be this version's.
+- **Fixed: the flatline screen no longer hides the overlay for a second
+  every 20-40 s.** Windows' full-screen test took the flatline's own
+  window, which covers the work area, for another app's full screen, so
+  the overlay hid itself and showed again a second later, and a click in
+  that second landed on the window underneath. While the flatline is up
+  the test is not asked
+  (App::full_screen; pinned by
+  `the_flatlines_own_window_is_no_full_screen`).
+- **Fixed: a short swipe, the pointer moving straight on, springs back.**
+  A row swiped less than the kill distance and let go as the pointer went
+  on off the row was judged by where the pointer had got to, and stayed
+  open with its bin showing. It is judged where the row was last drawn
+  (App::swipe_let_go; pinned by
+  `a_short_swipe_with_the_pointer_gone_on_springs_back`).
+- **Fixed: a drag moves it the full distance.** The press was read where
+  the pointer was when the overlay got round to it, so a quick drag lost
+  its first steps (a drag of 100,40 moved the stage 86,34). It is read
+  where the pointer was when the button went down
+  (App::pressed_at,
+  win32::message_pos): the character's and
+  the bar's move, a row's swipe, a divider's pull, the chip ring's press
+  and an edge's resize (pinned by
+  `a_drag_starts_at_the_press_point_not_where_the_pointer_was_when_it_was_seen`
+  and
+  `a_row_a_divider_a_ring_and_an_edge_start_at_the_press_point_too`).
+- **Fixed: the character is no longer left past a screen's edge.** Only
+  the switch into Character view put the stage back onto its screen; now
+  a drag's end and a start do too (App::place,
+  App::end_drag; pinned by
+  `a_stage_let_go_past_the_screens_edge_comes_back_onto_it` and
+  `a_start_puts_the_stage_back_onto_its_screen`).
+- **Fixed: the built-in skin's box is level with its mouth.** Its
+  `anchor` was set for the old tile panel's mascot, the badge's foot, so
+  in Character view, where the box sits beside the stage (a screen too
+  short for it under the character), it came level with the chin. It is
+  `[80, 79]`, the mouth (`skins/default/skin.json`,
+  `skins/tools/make_default.py`; the `hud-builtin` golden now has the box
+  beside the stage and is written again). A pack's own `anchor` is as it
+  was.
+- **Fixed: a press on the chip's ring whose release is lost.** The frame
+  that sees the button up with no drag now drops the ring's press as it
+  does a row's, so it can no longer hold the overlay's restart
+  (App::frame; pinned by
+  `a_chip_press_whose_release_is_lost_is_dropped_by_the_frame`).
+- **Fixed: a bidi override or another format character in a chat's title
+  or prompt no longer garbles the card's line.** The card drops the
+  control and format characters (`\p{Cc}`, `\p{Cf}`) of a title and a
+  prompt, keeping the zero-width joiner of an emoji and white space
+  (a prompt's are squashed before it gets there); a character past the
+  BMP, as a flag's tag characters, is left whole, as .NET sees it
+  (plain,
+  `$script:ChatOverlayControlRx` in [overlay-data.ps1](src/overlay-data.ps1);
+  pinned by the `overlay-card` vector's cases C73 to C75). Claude's replies
+  are drawn as written.
+
 ## 1.5.2 — The phone board opens a chat's folder in VS Code
 
 - **Open in VS Code, on a project and a chat.** With `chatnotify -Tunnel
@@ -638,7 +1392,7 @@
   builds the old panel window hidden, and much of the panel's code sat
   behind guards the console never meets: its tray, hotkey, card, chip
   press and drag, compact line and unlocked hint. 36 functions went,
-  about 1,300 lines of [src/overlay-windows.ps1](src/overlay-windows.ps1),
+  about 1,300 lines of src/overlay-windows.ps1,
   with their tests. Nothing you see changes. The contract vectors that
   pinned those functions keep their cases for the Rust overlay, frozen
   (`-Frozen` in tests/vectors/overlay-panel.ps1
@@ -1147,7 +1901,7 @@
   a display scale where the panel's width is not a whole number of
   units (125%, 175%), the bar's width was cut to a whole number, so it
   ended a fraction short of its place 8 in from the right
-  ([Set-ChatOverlayControlsPlacement](src/overlay-windows.ps1)).
+  (Set-ChatOverlayControlsPlacement).
 - **A chat at work in a renamed project folder no longer reads as
   idle.** Until the index was next synced, the check before a reload
   and `chatrm`'s wait missed a busy or waiting chat there and could call
@@ -1182,7 +1936,7 @@
   (panel::draw_gauge,
   card::exp_line). The PowerShell panel
   draws it too, moving when the panel is redrawn
-  ([Add-ChatOverlayGauge](src/overlay-windows.ps1),
+  (Add-ChatOverlayGauge,
   [Get-ChatOverlayResetGone](src/overlay-data.ps1)).
 
 ## 1.3.22 — Saved prompts, usage by day, and a reminder for a question left waiting
@@ -2405,7 +3159,7 @@ These fixes are in the opt-in console that `CHATQ_CONSOLE=native` turns on.
   a warning when kept. Archive keeps its balloon
   (remove.answer,
   [Invoke-ChatOverlayPanelVerb](src/overlay-host.ps1),
-  [Invoke-ChatOverlayDeleteChip](src/overlay-windows.ps1)).
+  Invoke-ChatOverlayDeleteChip).
 - **Character view shows no tray balloons.** While the HUD is up,
   every Windows tray balloon - the host's and the panel's own - is
   dropped (logged as `ui: balloon <kind> (character view, dropped)`);
@@ -2720,7 +3474,7 @@ it already shows, and an open ends on the quest tracker's word.
 - **No line while it opens.** The panel's `opening '<title>'` line is
   gone: the character already says `Opening {chat}.`
   (App.open_row,
-  Invoke-ChatOverlayOpen in [overlay-windows.ps1](src/overlay-windows.ps1)).
+  Invoke-ChatOverlayOpen in overlay-windows.ps1).
 - **The character names the chat, not the project.** The default skin's
   twelve lines that said `{project}` - started, its minutes, waiting,
   permission, a question, finished, a queued prompt sent, resumed, stopped -
@@ -3674,7 +4428,7 @@ has its own switch.
 - **New words.** The foot and the log say ARCHIVED or NOT ARCHIVED for an
   archive and SNOOZED for a snooze
   (model::say_word,
-  [Get-ChatOverlaySayWord](src/overlay-windows.ps1)); the extension says
+  Get-ChatOverlaySayWord); the extension says
   "archived" in place of "deleted" for a tab it closes or leaves open for
   an archived chat.
 - **`menu <name|verb>`, `bin-click` and `more-click` on the drive**

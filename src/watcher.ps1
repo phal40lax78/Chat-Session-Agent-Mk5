@@ -191,6 +191,9 @@ function Update-ChatqBlock {
     $lane = Get-ChatqLane $Job
     $at = $W.scannedAt[$lane]
     if (-not $Force -and $at -and ((Get-Date) - $at).TotalMinutes -lt 10) { return }
+    # Antigravity has no limit to read - its wait is the open session's, not a
+    # block - so it only notes the look, and never reads Claude's transcripts
+    if ($Job.provider -eq 'antigravity') { $W.scannedAt[$lane] = Get-Date; return }
     $b = if ($Job.provider -eq 'codex') { Get-ChatqCodexBlock $Job.home } else { Get-ChatqClaudeBlock $Job.home }
     # a record written before a probe that said "allowed" is history, not a
     # wall - the limit was lifted early, or extra usage carries the account
@@ -363,7 +366,7 @@ function Block-ChatqLogin {
     if ($Detail) { Write-ChatqWatchLog "$lane error text: $Detail" }
     if (-not $W.authAlerted[$lane]) {
         $W.authAlerted[$lane] = $true
-        $how = if ($Job.provider -eq 'codex') { 'codex login' } else { 'claude, then /login' }
+        $how = switch ($Job.provider) { 'codex' { 'codex login'; break } 'antigravity' { 'sign in to Antigravity (agy)'; break } default { 'claude, then /login' } }
         [void](Send-ChatqAlert 'failed' "$(Format-ChatqLane $lane) $said $($script:ChatqDot) run $how, or check the subscription $($script:ChatqDot) queued prompts wait for it" 2 -Job $Job)
     }
 }
@@ -461,7 +464,11 @@ function Set-ChatqJobDeferred {
     - 30 s when sent as Next from the console, a minute when it waits for you
     to leave its tab. -Act is Resolve-ChatqLiveAction's, or the handover's:
     Why is what it waits for - $null a busy chat, kept as busy, background
-    (with Since and Note), in-use - and ShellOnly a wait on a background
+    (with Since and Note), in-use, turn (in-use, for a chat that began a turn
+    - the same wait, its own words), codex-held (a Codex run that VS Code's
+    Codex extension refused, from Complete-ChatqJobRun), antigravity-held (an
+    Antigravity session holds the chat's presence lock, from
+    Start-ChatqJobRun) - and ShellOnly a wait on a background
     shell alone, which is bounded (20 minutes) and so never counts towards
     the 2 h alert or the 24 h give-up; the rest do. The job keeps what it
     waits for (deferWhy, deferSince, deferNote) for everything that shows
@@ -495,6 +502,9 @@ function Set-ChatqJobDeferred {
             $r = switch ($why) {
                 'background' { 'its background work ran for 24 h'; break }
                 'in-use' { 'its tab stayed in use for 24 h'; break }
+                'turn' { 'its chat stayed in a turn for 24 h'; break }
+                'codex-held' { "VS Code's Codex extension held it for 24 h"; break }
+                'antigravity-held' { 'an open Antigravity session held it for 24 h'; break }
                 default { 'the chat stayed busy for 24 h' }
             }
             $said = if ($why -ne 'busy') { "$r, gave up" } else { 'busy for 24 h, gave up' }
@@ -511,8 +521,10 @@ function Set-ChatqJobDeferred {
     }
     # sent as Next from the console: looked at again soon, not in 5 minutes.
     # A tab in use: each look is a start taken back and the window asked
-    # again, so a tab someone stays in is asked less often.
-    $back = if ($why -eq 'in-use') { @(60, 120, 300)[[Math]::Min($tries, 3) - 1] } elseif ($Job.PSObject.Properties['sendNow'] -and $Job.sendNow) { 30 } else { 300 }
+    # again, so a tab someone stays in is asked less often. A thread VS Code's
+    # Codex extension holds is the same: each look is a codex run that
+    # failed at once; an open Antigravity session is a wait that long too.
+    $back = if ($why -in 'in-use', 'turn', 'codex-held', 'antigravity-held') { @(60, 120, 300)[[Math]::Min($tries, 3) - 1] } elseif ($Job.PSObject.Properties['sendNow'] -and $Job.sendNow) { 30 } else { 300 }
     # a wait on shells alone ends at its bound, not up to 5 minutes past it
     if ($Act.ShellOnly -and $Act.Since) {
         $left = [int][Math]::Ceiling((([datetime]$Act.Since).AddMinutes($script:ChatqShellWaitMinutes) - $Now).TotalSeconds)
@@ -604,8 +616,9 @@ function Invoke-ChatqHandover {
       closing  the tab is closing: its processes of the chat are given 15 s
                from then to leave - Claude Code ends one about 7 s after
                its tab closes
-      in-use   its tab is in front of someone, or the chat started a turn:
-               nothing closed, and the run waits - never beside it
+      in-use   its tab is in front of someone, or the chat started a turn
+               (the ack's why: working): nothing closed, and the run waits
+               - never beside it
       unsure   the tab could not be told apart; off - watchRuns is off
     No answer in 3 s is a window with an extension that knows no handover.
     Every way but a clean close, the registry is read again and the chat
@@ -646,7 +659,7 @@ function Invoke-ChatqHandover {
             if ($answers.ContainsKey($h)) { continue }
             $a = Read-ChatRunAck $h
             if ($a -and [string](Get-ChatField $a 'id') -eq $Run.HandoverId -and (Get-ChatField $a 'answer')) {
-                $answers[$h] = @{ Answer = [string]$a.answer; At = Get-Date }
+                $answers[$h] = @{ Answer = [string]$a.answer; Why = [string](Get-ChatField $a 'why'); At = Get-Date }
             }
         }
         if ($answers.Count -ge $hosts.Count -or ((Get-Date) - $t0).TotalSeconds -ge $script:ChatHandoverAckSeconds) { break }
@@ -661,9 +674,14 @@ function Invoke-ChatqHandover {
     # a throw from here on still ends the run holding the chat's next one
     # while the window puts the tab back (Invoke-ChatqJob's finally)
     if ($closed) { $Run.TabClosed = $true }
-    if (@($answers.Values | Where-Object { $_.Answer -eq 'in-use' }).Count) {
-        Write-ChatqWatchLog "handover ${short}: its tab is in use - the run waits"
-        return @{ Result = 'in-use'; Act = @{ Action = 'defer'; Why = 'in-use' }; Closed = $closed }
+    $inUse = @($answers.Values | Where-Object { $_.Answer -eq 'in-use' })
+    if ($inUse.Count) {
+        # a window that says why - 'working', its chat began a turn - is
+        # what the job's words name; one that says none, or any other, is the
+        # tab in front. An older window says none: the tab.
+        $turn = -not @($inUse | Where-Object { $_.Why -ne 'working' }).Count
+        Write-ChatqWatchLog "handover ${short}: $(if ($turn) { 'its chat works' } else { 'its tab is in use' }) - the run waits"
+        return @{ Result = 'in-use'; Act = @{ Action = 'defer'; Why = $(if ($turn) { 'turn' } else { 'in-use' }) }; Closed = $closed }
     }
     # the tabs closing: their processes given the time to leave
     $timedOut = $false
@@ -724,6 +742,56 @@ function Invoke-ChatqJob {
         Complete-ChatqJobRun $W $plan $ran
     }
     finally { Write-ChatqRunEnded $plan.Job $plan.Ps.Run }
+}
+
+function Get-ChatqAgyLockPath {
+    # The presence lock of an Antigravity chat: <home>\presence\<id>.lock, the
+    # home the chat's own transcript lives under (<home>\brain\<id>\
+    # .system_generated\logs\transcript.jsonl) - agy ignores GEMINI_CLI_HOME,
+    # so the home the job was queued from is the one its sessions use. Where the
+    # job's path is not that shape, the home chatq reads chats from.
+    param($Job)
+    $id = [string]$Job.sessionId
+    $agyHome = $script:ChatAgyHome
+    $p = [string](Get-ChatField $Job 'path')
+    if ($p -and (Split-Path -Leaf $p) -eq 'transcript.jsonl') {
+        $logs = Split-Path -Parent $p
+        $conv = Split-Path -Parent (Split-Path -Parent $logs)
+        $brain = Split-Path -Parent $conv
+        if ((Split-Path -Leaf $logs) -eq 'logs' -and (Split-Path -Leaf (Split-Path -Parent $logs)) -eq '.system_generated' -and (Split-Path -Leaf $brain) -eq 'brain') {
+            $agyHome = Split-Path -Parent $brain
+            $id = Split-Path -Leaf $conv
+        }
+    }
+    return (Join-Path (Join-Path $agyHome 'presence') "$id.lock")
+}
+
+function Test-ChatqAgyPresence {
+    <#
+    Whether an Antigravity session holds the chat: 'held' when the presence
+    lock is open in another process (Antigravity keeps it open without
+    sharing it while it has the conversation), 'free' when there is no lock
+    file, 'unsure' for any other refusal - the caller runs it as free and logs
+    it. The open is exclusive and let go at once: a session that starts in
+    that instant may find the file taken for a moment.
+    Deferred: DEFERRED.md "The Antigravity hold: one look before launch, and any holder"
+    #>
+    param([string]$Lock)
+    $fs = $null
+    try {
+        $fs = [System.IO.File]::Open($Lock, 'Open', 'ReadWrite', 'None')
+        return 'free'
+    }
+    catch {
+        for ($e = $_.Exception; $e; $e = $e.InnerException) {
+            if ($e -is [System.IO.FileNotFoundException] -or $e -is [System.IO.DirectoryNotFoundException]) { return 'free' }
+            # a sharing violation, ERROR_SHARING_VIOLATION (32) under the HRESULT's facility
+            if (($e.HResult -band 0xFFFF) -eq 32) { return 'held' }
+        }
+        Write-ChatqWatchLog "presence lock $Lock : $($_.Exception.Message)"
+        return 'unsure'
+    }
+    finally { if ($fs) { $fs.Dispose() } }
 }
 
 function Start-ChatqJobRun {
@@ -861,6 +929,24 @@ function Start-ChatqJobRun {
     if ($act.Action -eq 'defer') {
         $null = Set-ChatqJobDeferred $Job $act $now
         return
+    }
+    # An Antigravity session that has the chat open holds its presence lock;
+    # a run into it would fight that session over the conversation. Looked at
+    # again, as a busy chat is, before anything of the start is written - so
+    # each look repeats no side effect and the tries and the 24 h clock count.
+    # A look that cannot tell is a run: the lock is a courtesy, not a wall.
+    if ($Job.provider -eq 'antigravity' -and -not $fresh) {
+        $lock = Get-ChatqAgyLockPath $Job
+        $presence = Test-ChatqAgyPresence $lock
+        if ($presence -eq 'held') {
+            $alreadyHeld = [string](Get-ChatField $Job 'deferWhy') -eq 'antigravity-held'
+            $gaveUp = Set-ChatqJobDeferred $Job @{ Action = 'defer'; Why = 'antigravity-held' } $now
+            # said once, as the hold begins - not at each look after, and not
+            # when the 24 h mark (counted from an earlier wait) gave it up
+            if (-not $alreadyHeld -and -not $gaveUp) { [void](Send-ChatqAlert 'waiting' "$($Job.title) $($script:ChatqDot) open in another Antigravity session - close it there; chatq tries again" 0 -Job $Job) }
+            return
+        }
+        if ($presence -eq 'unsure') { Write-ChatqWatchLog "#$($Job.seq) could not tell whether an Antigravity session holds the chat ($lock) - running it" }
     }
     # a window held the chat as the run began. After stop too: the side bar
     # keeps the chat's old view with its process gone (S29).
@@ -1059,7 +1145,10 @@ function Start-ChatqJobRun {
         # not from $prompt: a prompt of blank lines takes its first line from
         # the footer, as it did when this ran as Invoke-ChatqRun's caller's
         # $onStart, which found Invoke-ChatqRun's $Prompt up the call stack.
-        $what = if ($sendsContinue) { if (Get-ChatField $Job 'auto') { 'auto-continue' } else { 'continue' } } else { (Get-ChatqPromptStats $launch.StdIn).First }
+        # Antigravity's prompt rides in its argv with an empty stdin, so $prompt
+        # is what it was sent (its attachment footer is not in the first line).
+        $sent = if ($launch.StdIn) { $launch.StdIn } else { $prompt }
+        $what = if ($sendsContinue) { if (Get-ChatField $Job 'auto') { 'auto-continue' } else { 'continue' } } else { (Get-ChatqPromptStats $sent).First }
         if ($what.Length -gt 80) { $what = $what.Substring(0, 80) + $script:ChatqEllipsis }
         $plan = [pscustomobject]@{
             Job = $Job; Seq = $Job.seq; Id = $Job.id; Title = $Job.title; Provider = $Job.provider; Lane = $lane
@@ -1067,7 +1156,7 @@ function Start-ChatqJobRun {
             Started = [pscustomobject]@{ KeepOut = $keepOut; What = $what }
             Ps = [pscustomobject]@{
                 SendsContinue = $sendsContinue; Fresh = $fresh; Act = [pscustomobject]@{ Action = $act.Action; Beside = $act.Beside }
-                WasLive = $wasLive; Stale = $stale; Run = $run; RunStart = $runStart; RunLen = $runLen; Prompt = $prompt; Carry = $carry
+                WasLive = $wasLive; Stale = $stale; Run = $run; RunStart = $runStart; RunLen = $runLen; Prompt = $prompt; Carry = $carry; Was = $was
             }
         }
         $handed = $true
@@ -1078,11 +1167,13 @@ function Start-ChatqJobRun {
 
 function Send-ChatqRunStarted {
     # The started alert, sent as the run's CLI says it is up (its init line):
-    # the chat, the mode the CLI reports - the job's own until it does - and
-    # what the prompt asks, cut at start (Plan.Started). The plan's job is the
-    # one start saved, its title as it stood.
+    # the chat, the mode the CLI reports - the run's own (Launch.Mode: the
+    # job's, else modeAtQueue, else default) until it does, as agy's and
+    # Codex's init lines name none - and what the prompt asks, cut at start
+    # (Plan.Started). The plan's job is the one start saved, its title as it
+    # stood.
     param($Plan, [string]$Mode)
-    $m = if ($Mode) { $Mode } else { $Plan.Job.mode }
+    $m = if ($Mode) { $Mode } else { $Plan.Launch.Mode }
     [void](Send-ChatqAlert 'started' "$($Plan.Job.title) $($script:ChatqDot) $m $($script:ChatqDot) $($Plan.Started.What)$($Plan.Started.KeepOut)" 0 -Job $Plan.Job)
 }
 
@@ -1134,8 +1225,19 @@ function Invoke-ChatqJobProcess {
         $proc = Invoke-ChatqProcess -Exe $launch.Exe -ArgList $launch.Args -WorkDir $Plan.Job.cwd -StdIn $launch.StdIn -LogPath $launch.LogPath `
             -SetEnv ([hashtable]$launch.SetEnv) -TimeoutSec $script:ChatqRunTimeoutSec -OnTick $onTick -OnLine {
             param($l)
-            if ($Plan.Launch.Provider -eq 'codex') { Update-ChatqCodexState $st $l } else { Update-ChatqClaudeState $st $l }
-            if ($st.Init -and -not $st.Started) { $st.Started = $true; Send-ChatqRunStarted $Plan $st.Mode }
+            switch ($Plan.Launch.Provider) {
+                'codex' { Update-ChatqCodexState $st $l; break }
+                'antigravity' { Update-ChatqAgyState $st $l; break }
+                default { Update-ChatqClaudeState $st $l }
+            }
+            if ($st.Init -and -not $st.Started) {
+                $st.Started = $true
+                # a new Antigravity chat: its id is known now, and kept on the
+                # job at once, so a run cut from here on is resumed, not made
+                # again - before the alert, which may wait on a push or a hook
+                if ($Plan.Launch.Provider -eq 'antigravity') { Save-ChatqAgyChat $Plan.Job $st.Session }
+                Send-ChatqRunStarted $Plan $st.Mode
+            }
         }
     }
     finally {
@@ -1144,6 +1246,9 @@ function Invoke-ChatqJobProcess {
         # afresh by the job's next run
         if ($launch.OwnSet) { Remove-Item -LiteralPath $launch.OwnSet -Force -EA SilentlyContinue }
     }
+    # as the init line did, for a run whose init write failed or whose id came
+    # only with its result: a chat agy made is resumed from now on
+    if ($launch.Provider -eq 'antigravity') { Save-ChatqAgyChat $Plan.Job $st.Session }
     return [pscustomobject]@{ St = $st; Proc = $proc; ByStop = [bool]$byStop.Hit }
 }
 
@@ -1166,6 +1271,7 @@ function Complete-ChatqJobRun {
     $runStart = $ps.RunStart
     $runLen = $ps.RunLen
     $prompt = $ps.Prompt
+    $was = $ps.Was
     $byStop = $Ran.ByStop
     $out = if ($Plan.Launch.Out) { $Plan.Launch.Out } else { Get-ChatqRunOutcome $Job $Plan.Launch $Ran.St $Ran.Proc $permitRun }
     $W.current = $null
@@ -1241,7 +1347,7 @@ function Complete-ChatqJobRun {
     # A chatqrun -Stop, a cancel otherwise, still shows it: what the run
     # wrote before it stopped is in the chat all the same.
     $shown = $null
-    if ($wasLive -and ($byStop -or -not $wasCancelled) -and $out.kind -notin 'limited', 'overloaded') {
+    if ($wasLive -and ($byStop -or -not $wasCancelled) -and $out.kind -notin 'limited', 'overloaded', 'held') {
         $cfg = Get-ChatqConfig
         $recent = [int][Math]::Max(60, (Get-ChatqQuietMinutes $cfg) * 60)
         $asked = if ($run.HandoverId) { [int[]]@($run.HostPids) } else { [int[]]@() }
@@ -1253,8 +1359,9 @@ function Complete-ChatqJobRun {
     # shows it only after a reload - the same offer, in words of its own. On
     # the first run that finishes rather than the first run: one the limit
     # cut goes back in the queue, and its continue is no longer fresh.
-    elseif ($Job.kind -eq 'new' -and -not ($Job.PSObject.Properties['newOffered'] -and $Job.newOffered) -and -not $wasCancelled -and
-        $out.kind -notin 'limited', 'overloaded', 'network', 'auth' -and $Job.path -and (Test-Path -LiteralPath $Job.path)) {
+    # Not an Antigravity chat: the reload is for a VS Code window's Claude list.
+    elseif ($Job.kind -eq 'new' -and $Job.provider -ne 'antigravity' -and -not ($Job.PSObject.Properties['newOffered'] -and $Job.newOffered) -and -not $wasCancelled -and
+        $out.kind -notin 'limited', 'overloaded', 'held', 'network', 'auth' -and $Job.path -and (Test-Path -LiteralPath $Job.path)) {
         Write-ChatReloadRequest -Title $Job.title -Cwd $Job.cwd -Kind 'new'
         Set-ChatqProp $Job 'newOffered' $true
     }
@@ -1304,7 +1411,9 @@ function Complete-ChatqJobRun {
             return
         }
     }
-    elseif (-not $wasCancelled) { Set-ChatqProp $Job 'noProgress' 0 }
+    # a held run is not a try: it failed before any turn, and noProgress is
+    # left as it was
+    elseif (-not $wasCancelled -and $out.kind -ne 'held') { Set-ChatqProp $Job 'noProgress' 0 }
     if ($out.kind -ne 'network') { Set-ChatqProp $Job 'netRetries' 0 }
     switch ($out.kind) {
         'network' {
@@ -1328,6 +1437,27 @@ function Complete-ChatqJobRun {
             if ($wasCancelled) { Complete-ChatqJob $Job 'failed' $out 'cancelled'; break }
             Block-ChatqLogin $W $Job $out.reason $out.detail
             Set-ChatqJobState $Job 'queued' 'waiting for the login to work again'
+        }
+        'held' {
+            if ($wasCancelled) { Complete-ChatqJob $Job 'failed' $out 'cancelled'; break }
+            # VS Code's Codex extension has the thread: the run never began,
+            # so the start is put back as at a handover that found the tab in
+            # use (Undo-ChatqJobStart), and the job waits for the window to be
+            # reloaded. Its 'running' history entry stays - the run did
+            # happen. The prompt never landed, so retryAs and autoContinue
+            # stand; no try is counted (noProgress above).
+            Undo-ChatqJobStart $Job $was
+            # ...but not quietly: the start wrote 'running' to the history and
+            # jobs.log, so each look says it is queued again, even when the
+            # hold goes on unchanged (Set-ChatqJobDeferred writes it only for
+            # a job not queued)
+            Set-ChatqProp $Job 'state' 'running'
+            $alreadyHeld = [string](Get-ChatField $Job 'deferWhy') -eq 'codex-held'
+            Set-ChatqProp $Job 'result' $out
+            $gaveUp = Set-ChatqJobDeferred $Job @{ Action = 'defer'; Why = 'codex-held' }
+            # said once, as the hold begins - not at each look after, and not
+            # when the 24 h mark (counted from an earlier wait) gave it up
+            if (-not $alreadyHeld -and -not $gaveUp) { [void](Send-ChatqAlert 'waiting' "$($Job.title) $($script:ChatqDot) VS Code's Codex extension has this chat open - reload its window; chatq tries again" 0 -Job $Job) }
         }
         'overloaded' {
             if ($wasCancelled) { Complete-ChatqJob $Job 'failed' $out 'cancelled'; break }
@@ -1922,7 +2052,7 @@ function Get-ChatqWatcherLaunch {
     }
     $q = { param($s) "'" + [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent([string]$s) + "'" }
     $pre = '$env:CHATQ_WATCHER=''1''; '
-    foreach ($n in 'CHATQ_CLAUDE', 'CHATQ_CODEX') {
+    foreach ($n in 'CHATQ_CLAUDE', 'CHATQ_CODEX', 'CHATQ_ANTIGRAVITY') {
         $v = [Environment]::GetEnvironmentVariable($n)
         if ($v) { $pre += "`$env:$n=$(& $q $v); " }
     }
@@ -2312,7 +2442,7 @@ function Select-ChatqNativeBinary {
     not answer, is no strike - else bin/<version>/ (Get-ChatqNativePath),
     whose failed preflight records a strike (Struck says so) unless
     -NoStrike: the hooks' call, which a preflight must never be able to
-    count toward the watcher's fuse (docs/m8-spec.md 6.2). CHATQ_CHATQD,
+    count toward the watcher's fuse (native/SPEC.md 5.5.4). CHATQ_CHATQD,
     when set, is the binary and the stable copy is not looked at.
     #>
     param([string]$Ver, [switch]$NoStrike)
@@ -2353,7 +2483,7 @@ function Select-ChatqNativeBinary {
 
 function Get-ChatqHookEngine {
     <#
-    Which engine the two hooks run on (docs/m8-spec.md 6.2), the question
+    Which engine the two hooks run on (native/SPEC.md 5.5.4), the question
     hook the plugin's command names and the permit bridge mcp.json names:
     @{ Engine; Exe; Why }, Engine native only when all of these hold, else ps:
       - CHATQ_ENGINE_HOOKS, or else config's hooks, is not ps (each says
@@ -2574,7 +2704,10 @@ $script:ChatqStepCaches = [ordered]@{
 # rows carried, ~3 s for 2000 on 5.1.
 $script:ChatqStepCarry = 'ChatqBoardCutCache', 'ChatqCliVersions', 'ChatqAskAliveCache', 'ChatqBoardCache', 'ChatqPermitAsked', 'ChatqAutoCache', 'ChatAgentDoneCache',
 'ChatHostFilesSeen', 'ChatOverlayLogSeen', 'ChatqAskCache', 'ChatqAutoSaid', 'ChatqBoardBgCache', 'ChatqBoardRegCache',
-'ChatqPhoneMetaCache', 'ChatShellChildList', 'ChatqDownErrAt', 'ChatqPhoneWakeAt', 'ChatqAskTidiedAt'
+'ChatqPhoneMetaCache', 'ChatShellChildList', 'ChatqDownErrAt', 'ChatqPhoneWakeAt', 'ChatqAskTidiedAt',
+# Antigravity's summaries (Get-AgySummaries): carried, as without them each
+# step that syncs the index would compile the SQLite binding and copy the db
+'ChatAgySums', 'ChatAgySumsAt'
 
 function Test-ChatqStepScalar {
     # a value JSON holds as itself: a string, a bool or a number
@@ -2973,10 +3106,10 @@ function Invoke-ChatqNativeStep {
             }
             'run-exe' {
                 # the run's CLI, found as PowerShell finds it (D18): the path,
-                # and Claude's version (a Codex run reads none)
+                # and Claude's version (a Codex or an Antigravity run reads none)
                 $prov = [string](& $arg 'provider')
                 $exe = Find-ChatqExe $prov
-                $ver = if ($exe -and $prov -ne 'codex') { Get-ChatqCliVersion $exe } else { $null }
+                $ver = if ($exe -and $prov -eq 'claude') { Get-ChatqCliVersion $exe } else { $null }
                 $res = [ordered]@{ exe = $(if ($exe) { [string]$exe } else { $null }); version = $(if ($ver) { [string]$ver } else { $null }) }
             }
             'gate' {

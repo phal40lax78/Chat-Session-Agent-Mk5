@@ -103,7 +103,6 @@ $script:ChatStopSeam = $null
 $script:ChatCodeSeam = $null
 $script:ChatCodeExesSeam = $null
 $script:ChatWindowTitlesSeam = $null
-$script:ChatCodeWindowListSeam = $null
 $script:ChatCodeProfilesSeam = $null
 $script:ChatShowSpawnSeam = $null
 # a helper step of chatqd (native/SPEC.md 3.6), set by src/native-step.ps1:
@@ -311,7 +310,7 @@ function Resolve-ChatqTarget {
         # Copilot chats are searched so that naming one says why it cannot be
         # queued, rather than quietly resolving to some other chat instead
         if ($Row.Provider -eq 'copilot') {
-            return [pscustomobject]@{ Error = "'$($Row.Title)' is a Copilot chat - Copilot has no CLI that can resume a chat, so nothing can deliver a prompt to it. Type more of the title to pick a Claude or Codex chat." }
+            return [pscustomobject]@{ Error = "'$($Row.Title)' is a Copilot chat - Copilot has no CLI that can resume a chat, so nothing can deliver a prompt to it. Type more of the title to pick a Claude, Codex or Antigravity chat." }
         }
         [pscustomobject]@{
             Error = $null; Row = $Row; When = $when[$Row.Path]; Rule = $Rule; Tier = $Tier
@@ -367,9 +366,10 @@ function Resolve-ChatqTarget {
         if ($noProject -and -not $AllProjects) {
             return [pscustomobject]@{ Error = "no chat title matches '$typed', and this folder is not a project - cd into the project, type more of the title, or add -AllProjects to guess across all of them" }
         }
-        # a guess is never a Copilot chat - it could only end in a refusal
-        $cands = @($mine | Where-Object { $_.Provider -ne 'copilot' }); $tier = 'nomatch'
-        if (-not $cands.Count) { return [pscustomobject]@{ Error = "no chat title matches '$typed', and this project has no Claude or Codex chat to guess from" } }
+        # a guess is only a chat a prompt can be queued into: any other
+        # (Copilot, Gemini CLI...) could only end in a refusal
+        $cands = @($mine | Where-Object { $_.Provider -in 'claude', 'codex', 'antigravity' }); $tier = 'nomatch'
+        if (-not $cands.Count) { return [pscustomobject]@{ Error = "no chat title matches '$typed', and this project has no Claude, Codex or Antigravity chat to guess from" } }
     }
 
     $sorted = @($cands | Sort-Object { $when[$_.Path] } -Descending)
@@ -480,6 +480,9 @@ function Get-ChatqLastTurn {
             $line = $t.Substring($s, $e - $s).TrimStart([char]0xFEFF).Trim()
             $o = try { $line | ConvertFrom-Json } catch { $null }
             if (-not $o -or -not $o.message -or $o.isSidechain) { continue }
+            # a line Claude Code writes itself when a tab opens or a background
+            # task ends (origin.kind task-notification): not the chat going on
+            if ($o.origin.kind -eq 'task-notification') { continue }
             $text = ''
             $c = $o.message.content
             if ($c -is [string]) { $text = $c }
@@ -1685,7 +1688,9 @@ function Invoke-ChatCompile {
         $dir = [System.IO.Path]::GetFullPath((Join-Path (Join-Path $script:ChatqData 'tmp') $name))
         $ansi = [System.Text.Encoding]::Default
         if ($dir.Length -le 200 -and $ansi.GetString($ansi.GetBytes($dir)) -ceq $dir) {
-            foreach ($old in @(try { [System.IO.Directory]::GetDirectories([System.IO.Path]::GetDirectoryName($dir)) } catch {})) {
+            # looked for first: a caught throw still lands in the caller's $Error
+            $tmp = [System.IO.Path]::GetDirectoryName($dir)
+            foreach ($old in @(if ([System.IO.Directory]::Exists($tmp)) { try { [System.IO.Directory]::GetDirectories($tmp) } catch {} })) {
                 try { if ([System.IO.Directory]::GetCreationTimeUtc($old) -lt [datetime]::UtcNow.AddDays(-1)) { [System.IO.Directory]::Delete($old, $true) } } catch {}
             }
             $null = [System.IO.Directory]::CreateDirectory($dir)
@@ -2350,13 +2355,26 @@ function Find-ChatqExe {
 
 function Get-ChatqExePick {
     <#
-    The claude or codex chatq runs, and where it was found: {Path, From},
-    From one of CHATQ_CLAUDE / CHATQ_CODEX (the override), 'PATH', 'local'
-    (Claude Code's own installer) or 'bundled' (an editor extension's copy),
-    tried in that order. $null when there is none. Find-ChatqExe is this,
-    path only; the doctor lines (Get-ChatqCliReport) need to know which.
+    The claude, codex or agy chatq runs, and where it was found: {Path, From},
+    From one of CHATQ_CLAUDE / CHATQ_CODEX / CHATQ_ANTIGRAVITY (the override),
+    'PATH', 'local' (Claude Code's own installer, or agy's own folder) or
+    'bundled' (an editor extension's copy), tried in that order. $null when
+    there is none. Find-ChatqExe is this, path only; the doctor lines
+    (Get-ChatqCliReport) need to know which.
+    agy is the override, then ~/.gemini/bin/agy.exe - no PATH lookup, and
+    never the extension's own copy, which drives the sidebar's hub store
+    rather than the CLI's. Any other provider has no CLI: $null, never the
+    claude that this once fell to - a job of a provider chatq cannot run
+    must fail as "no <provider> CLI found", not run claude.
     #>
     param([string]$Provider)
+    if ($Provider -eq 'antigravity') {
+        if ($env:CHATQ_ANTIGRAVITY) { return [pscustomobject]@{ Path = $env:CHATQ_ANTIGRAVITY; From = 'CHATQ_ANTIGRAVITY' } }
+        $own = Join-Path (Join-Path (Join-Path $HOME '.gemini') 'bin') $(if ($script:ChatqIsWindows) { 'agy.exe' } else { 'agy' })
+        if (Test-Path -LiteralPath $own) { return [pscustomobject]@{ Path = $own; From = 'local' } }
+        return $null
+    }
+    if ($Provider -notin 'claude', 'codex') { return $null }
     $name = if ($Provider -eq 'codex') { 'codex' } else { 'claude' }
     $envName = if ($name -eq 'codex') { 'CHATQ_CODEX' } else { 'CHATQ_CLAUDE' }
     $override = if ($name -eq 'codex') { $env:CHATQ_CODEX } else { $env:CHATQ_CLAUDE }
@@ -2384,8 +2402,9 @@ function Find-ChatqBundledExe {
     # Both VS Code extensions ship their own copy and put none on PATH - on a
     # machine that only ever used the panel this is the only one there is.
     # The newest extension folder's, across VS Code and its forks; $null if
-    # there is none.
+    # there is none. agy's extension copy is never taken (Get-ChatqExePick).
     param([string]$Provider)
+    if ($Provider -notin 'claude', 'codex') { return $null }
     $name = if ($Provider -eq 'codex') { 'codex' } else { 'claude' }
     $exe = if ($script:ChatqIsWindows) { "$name.exe" } else { $name }
     $homeDir = if ($script:ChatqExtHomeSeam) { $script:ChatqExtHomeSeam } else { $HOME }
@@ -2435,7 +2454,7 @@ function Get-ChatqCliVersion {
 
 function Get-ChatqCliReport {
     <#
-    The doctor's view of one CLI: which claude or codex chatq runs, its
+    The doctor's view of one CLI: which claude, codex or agy chatq runs, its
     version, where it was found, and a warning when that is stale. A
     codex installed by npm and left on PATH wins over the one the VS Code
     extension keeps current, so every job would run on whatever the old
@@ -2445,10 +2464,11 @@ function Get-ChatqCliReport {
     side will not give is no warning.
     {Provider, Path, From, Where, Version, Bundled, BundledVersion, Older,
     Say, Warn} - Where is From in words, Say the one line chatinstall prints.
-    Path $null when there is no CLI.
+    Path $null when there is no CLI. agy is said by where it was found and
+    never compared: it has no extension copy chatq would run instead.
     #>
     param([string]$Provider)
-    $name = if ($Provider -eq 'codex') { 'codex' } else { 'claude' }
+    $name = if ($Provider -in 'codex', 'antigravity') { $Provider } else { 'claude' }
     $r = [pscustomobject]@{ Provider = $name; Path = $null; From = $null; Where = $null; Version = $null
         Bundled = $null; BundledVersion = $null; Older = $false; Say = $null; Warn = $null
     }
@@ -2460,11 +2480,11 @@ function Get-ChatqCliReport {
     $r.Where = switch ($pick.From) {
         'PATH' { 'on PATH' }
         'bundled' { "the VS Code extension's copy" }
-        'local' { "Claude Code's own install" }
+        'local' { if ($name -eq 'antigravity') { "agy's own install" } else { "Claude Code's own install" } }
         default { "from $($pick.From)" }
     }
-    $r.Say = "$name $(if ($r.Version) { $r.Version } else { '(version unknown)' }) - $($r.Where)"
-    if ($pick.From -ne 'PATH') { return $r }
+    $r.Say = "$(if ($name -eq 'antigravity') { 'agy' } else { $name }) $(if ($r.Version) { $r.Version } else { '(version unknown)' }) - $($r.Where)"
+    if ($pick.From -ne 'PATH' -or $name -eq 'antigravity') { return $r }
     $b = Find-ChatqBundledExe $name
     # PATH can lead into the extension's own folder: then it is the same one
     if (-not $b -or [string]::Equals($b, $pick.Path, [StringComparison]::OrdinalIgnoreCase)) { return $r }
@@ -2717,6 +2737,10 @@ $script:ChatqOverloadRx = '(?i)API Error:\s*5\d\d|\boverloaded(_error)?\b'
 # taken for an outage would loop. Not one of these was seen in a real run
 # yet - a wording that misses still fails the job, as before.
 $script:ChatqCodexOverloadRx = '(?i)at capacity|high demand|Flex capacity unavailable|(unexpected status|last status:?)\s*5\d\d|\boverloaded\b|server_error'
+# "thread/resume failed: thread <id> already has an active writer": the
+# Codex extension's app-server holds the thread, and codex exec resume
+# cannot take it until that VS Code window is reloaded.
+$script:ChatqCodexWriterRx = '(?i)already has an active writer'
 # A dropped connection is worth another try; a refused login is not - every
 # retry would fail the same way until someone logs in again, or renews the
 # subscription, which is refused with the same 401 or 403. Both are only
@@ -3083,6 +3107,108 @@ function Update-ChatqCodexState {
     }
 }
 
+# Each St's fragments of the agent_response steps still being written, kept
+# beside St, not in it: St's keys are the 23 SPEC 3.8 carries, and a half-
+# written step means nothing once the run is over.
+$script:ChatqAgyPending = [System.Runtime.CompilerServices.ConditionalWeakTable[object, object]]::new()
+
+function Get-ChatqAgyPending {
+    param($St)
+    $p = $null
+    if (-not $script:ChatqAgyPending.TryGetValue($St, [ref]$p)) { $p = @{}; $script:ChatqAgyPending.Add($St, $p) }
+    return $p
+}
+
+function Get-ChatqAgyStepText {
+    <#
+    One agent_response step_update of agy's stream, into $Pending (step_index
+    to the fragments so far): an ACTIVE line adds its text_delta, a DONE line
+    adds its own and ends the step, whose whole text - '' for a thinking step
+    that had none - is returned and forgotten. $null for any other line. The
+    step_index is how a step's lines are told from another's; Update-
+    ChatqAgyState and Get-ChatqLogEntries both read a step this way.
+    #>
+    param($Pending, $U)
+    $state = [string](Get-ChatField $U 'state')
+    if ($state -ne 'DONE' -and $state -ne 'ACTIVE') { return $null }
+    $key = [string](Get-ChatField $U 'step_index')
+    $delta = Get-ChatField $U 'text_delta'
+    if ($delta) { $Pending[$key] = [string]$Pending[$key] + [string]$delta }
+    if ($state -ne 'DONE') { return $null }
+    $whole = [string]$Pending[$key]
+    $Pending.Remove($key)
+    return $whole
+}
+
+function Get-ChatqAgyDenied {
+    # what agy refused itself in a result ({action, display_name}, e.g.
+    # write_file / Edit): each name once, the first three
+    param($Res)
+    return @(@(Get-ChatField $Res 'denied_actions') | Where-Object { $null -ne $_ } | ForEach-Object {
+            $d = [string](Get-ChatField $_ 'display_name')
+            if (-not $d) { $d = [string](Get-ChatField $_ 'action') }
+            $d
+        } | Where-Object { $_ } | Select-Object -Unique -First 3)
+}
+
+function Update-ChatqAgyState {
+    <#
+    One stdout line of agy -p --output-format stream-json, into the St keys the
+    other CLIs fill: {"event":"init","conversation_id",...}, then
+    {"event":"step_update","step_update":{step_index, state ACTIVE|DONE,
+    step_type user_input|agent_response|tool, text_delta, tool_name, ...}}, then
+    {"event":"result","result":{status, response, error?, finished_reason?,
+    num_turns, duration_seconds}}. A step is counted, and its text kept, only
+    when it is DONE, and a run cut off mid-step has no finished reply. An
+    agent_response's text_delta is a fragment, not the text: several ACTIVE
+    lines each carry one and the DONE line only the last, so the fragments
+    of a step_index are joined (Get-ChatqAgyStepText) and LastText is the
+    whole text of the last finished step that had any. The result's own
+    response, which is the whole final reply, is what Get-ChatqAgyOutcome
+    reads when there is one. Fields
+    are read with Get-ChatField throughout: the shapes are agy's, and an
+    event or a field not seen yet must not throw under a caller's StrictMode.
+    #>
+    param($St, [string]$Line)
+    if ($Line.Length -gt 1048576 -or $Line.IndexOf('"event"', [StringComparison]::Ordinal) -lt 0) { return }
+    $o = try { $Line | ConvertFrom-Json } catch { return }
+    switch ([string](Get-ChatField $o 'event')) {
+        'init' {
+            $St.Init = $true
+            # a chat's step_index runs on from its last prompt: fragments left
+            # by a run cut off belong to no step of this one
+            (Get-ChatqAgyPending $St).Clear()
+            $id = Get-ChatField $o 'conversation_id'
+            if ($id) { $St.Session = [string]$id }
+        }
+        'step_update' {
+            $u = Get-ChatField $o 'step_update'
+            switch ([string](Get-ChatField $u 'step_type')) {
+                'agent_response' {
+                    $whole = Get-ChatqAgyStepText (Get-ChatqAgyPending $St) $u
+                    if ($null -ne $whole) {
+                        $St.Assistant++
+                        if ($whole) { $St.LastText = $whole }
+                    }
+                }
+                'tool' {
+                    if ([string](Get-ChatField $u 'state') -eq 'DONE') {
+                        $tool = Get-ChatField $u 'tool_name'
+                        if ($tool) { $St.Tools.Add([string]$tool) }
+                    }
+                }
+            }
+        }
+        'result' {
+            $r = Get-ChatField $o 'result'
+            $St.Result = $r
+            if (-not $St.Session -and (Get-ChatField $r 'conversation_id')) { $St.Session = [string](Get-ChatField $r 'conversation_id') }
+            $err = Get-ChatField $r 'error'
+            if ($err) { $St.Failed = [string]$err }
+        }
+    }
+}
+
 function ConvertFrom-ChatqLimitText {
     # Codex puts its reset time in prose only - "try again at Sep 21st, 2026
     # 8:37 AM" - with no field for it, so the prose is all there is to parse
@@ -3124,6 +3250,14 @@ function Get-ChatqCodexOutcome {
         return [pscustomobject]$o
     }
     if (-not $Proc.Stopped) {
+        # VS Code's Codex extension (its app-server) has this thread loaded:
+        # codex exits 1 at once, before any turn. Not a failure of the job -
+        # the lock lasts until that window is reloaded - so it is held and
+        # tried again (Complete-ChatqJobRun).
+        if ($fail -match $script:ChatqCodexWriterRx) {
+            $o.kind = 'held'; $o.reason = "VS Code's Codex extension has this chat open"
+            return [pscustomobject]$o
+        }
         if ($fail -match $script:ChatqAuthRx) {
             $o.kind = 'auth'; $o.reason = "login refused: $(Get-ChatqAuthWords $fail)"; $o.detail = Get-ChatqAuthDetail $fail
             return [pscustomobject]$o
@@ -3162,11 +3296,78 @@ function Get-ChatqCodexOutcome {
     return [pscustomobject]$o
 }
 
+function Get-ChatqAgyOutcome {
+    <#
+    What an agy -p run left, as the outcome Complete-ChatqJobRun reads. Done is
+    a result of SUCCESS and exit 0, both; needs-input where that result lists
+    denied_actions. Everything else is failed, or a
+    network drop: with the result's error for the reason, else the stderr's
+    AGY_ERROR line (a JSON {short_error, status, reason}, the one structured
+    channel agy has), else the first line stderr said, else the exit code.
+    A --print-timeout is its own "timed out", whatever words came with it.
+    No limited, auth or overloaded kind: agy's own texts for those have not
+    been seen yet, so such a run ends failed with what it said, and one
+    that is told apart later joins here (docs/antigravity-spec.md).
+    #>
+    param($St, $Proc)
+    $res = $St.Result
+    $text = if ($res -and (Get-ChatField $res 'response')) { [string](Get-ChatField $res 'response') } else { [string]$St.LastText }
+    $o = [ordered]@{
+        kind = $null; reason = $null; excerpt = (Get-ChatqExcerpt $text); asks = $false
+        denied = @(); turns = $null; durationMs = $null; costUsd = $null; model = $null; resetsAt = $null; limitType = $null
+        assistant = $St.Assistant; detail = $null
+    }
+    # durationMs stays null: agy's duration_seconds on a resumed chat counts
+    # from the chat's previous turn (45209 s for a 12 s run, seen 2026-12-18)
+    if ($res) {
+        $n = Get-ChatField $res 'num_turns'
+        if ($null -ne $n) { $o.turns = [int]$n }
+    }
+    if ($res -and [string](Get-ChatField $res 'status') -eq 'SUCCESS' -and $Proc.ExitCode -eq 0 -and -not $Proc.Stopped) {
+        # what agy refused itself ({action, display_name}, e.g. write_file /
+        # Edit on a file outside what it may write): the work was not done,
+        # as a Claude run's permission_denials - seen 2026-12-18, agy 1.6.0,
+        # a SUCCESS with an empty response
+        $names = @(Get-ChatqAgyDenied $res)
+        if ($names.Count) {
+            $o.kind = 'needs-input'; $o.reason = 'denied ' + ($names -join ', '); $o.denied = $names
+            return [pscustomobject]$o
+        }
+        $o.kind = 'done'
+        $o.asks = Test-ChatqAsks $text
+        return [pscustomobject]$o
+    }
+    if ($Proc.Stopped) { $o.kind = 'failed'; $o.reason = $Proc.Stopped; return [pscustomobject]$o }
+    $short = $null; $why = $null
+    $m = [regex]::Match([string]$Proc.StdErr, '(?m)^AGY_ERROR:\s*(\{.*\})\s*$')
+    if ($m.Success) {
+        $ae = try { $m.Groups[1].Value | ConvertFrom-Json } catch { $null }
+        $short = [string](Get-ChatField $ae 'short_error')
+        if ([string](Get-ChatField $ae 'reason') -eq 'print_timeout') { $why = 'timed out' }
+    }
+    if ($res -and [string](Get-ChatField $res 'finished_reason') -eq 'print_timeout') { $why = 'timed out' }
+    if (-not $why) {
+        $why = if ($St.Failed) { [string]$St.Failed }
+        elseif ($short) { $short }
+        else {
+            $first = @(([string]$Proc.StdErr) -split '\r?\n' | Where-Object { $_.Trim() })
+            if ($first.Count) { $first[0].Trim() } else { "no result (exit $($Proc.ExitCode))" }
+        }
+        $why = ($why -replace '\s+', ' ').Trim()
+        if ($why.Length -gt 200) { $why = $why.Substring(0, 199) + $script:ChatqEllipsis }
+        if ($why -match $script:ChatqNetworkRx) { $o.kind = 'network'; $o.reason = "network: $($Matches[0])"; return [pscustomobject]$o }
+    }
+    $o.kind = 'failed'; $o.reason = $why
+    return [pscustomobject]$o
+}
+
 function Test-ChatqPromptLanded {
     # Did the prompt reach the chat before the limit stopped it? If it did,
     # sending it again would put it in the chat twice and redo half-done work,
     # so the retry is a "continue" instead. Codex records the user turn when the
     # turn starts, so a run cut off before any reply has still landed there.
+    # Antigravity writes a USER_INPUT step, "created_at" its time, the prompt
+    # inside <USER_REQUEST> (Read-AgyPrompt unwraps it, and a plan run's "/plan ").
     param([string]$Path, [string]$Prompt, $SinceUtc, [string]$Provider = 'claude')
     if (-not $Path -or -not (Test-Path -LiteralPath $Path) -or -not $Prompt) { return $false }
     $since = ConvertTo-ChatqDate $SinceUtc
@@ -3175,12 +3376,16 @@ function Test-ChatqPromptLanded {
     $text = Read-ChatqTail $Path 4194304
     # assigned, never @()-wrapped: Get-ChatJsonLines returns its array behind a
     # comma, and @(...) around that makes an array holding one array
-    $marker = if ($Provider -eq 'codex') { @('"role":"user"', '"role": "user"') } else { @('"type":"user"') }
+    $marker = if ($Provider -eq 'codex') { @('"role":"user"', '"role": "user"') }
+    elseif ($Provider -eq 'antigravity') { @('"type":"USER_INPUT"', '"type": "USER_INPUT"') }
+    else { @('"type":"user"') }
     $lines = Get-ChatJsonLines $text $marker 40 -FromEnd -Skip @('"tool_result"')
     foreach ($line in $lines) {
         $o = try { $line | ConvertFrom-Json } catch { continue }
-        if ($since -and (ConvertTo-ChatqDate $o.timestamp) -lt $since.AddSeconds(-5)) { continue }
-        $t = if ($Provider -eq 'codex') {
+        $stamp = if ($Provider -eq 'antigravity') { Get-ChatField $o 'created_at' } else { $o.timestamp }
+        if ($since -and (ConvertTo-ChatqDate $stamp) -lt $since.AddSeconds(-5)) { continue }
+        $t = if ($Provider -eq 'antigravity') { Read-AgyPrompt $line }
+        elseif ($Provider -eq 'codex') {
             (@($o.payload.content) | Where-Object { $_.type -eq 'input_text' } | ForEach-Object { $_.text }) -join ' '
         }
         else {
@@ -3190,6 +3395,17 @@ function Test-ChatqPromptLanded {
         $t = (([string]$t) -replace '\s+', ' ').Trim()
         # contains, not starts-with: the IDE wraps a Codex prompt in context
         if ($t.StartsWith($want, [StringComparison]::Ordinal) -or ($Provider -eq 'codex' -and $t.Contains($want))) { return $true }
+        # Claude Code records a slash command not as the words sent but as
+        # <command-message>/<command-name>/<command-args> tags (either order):
+        # rebuild "/name args" and compare that
+        if ($Provider -notin 'codex', 'antigravity' -and $t -match '<command-name>\s*(/[^<\s]+)\s*</command-name>') {
+            $sent = $Matches[1]
+            if ($t -match '(?s)<command-args>(.*?)</command-args>') {
+                $a = ($Matches[1] -replace '\s+', ' ').Trim()
+                if ($a) { $sent = "$sent $a" }
+            }
+            if ($sent.StartsWith($want, [StringComparison]::Ordinal)) { return $true }
+        }
     }
     return $false
 }
@@ -3205,7 +3421,10 @@ function Get-ChatqHomeDir {
     param([string]$Provider, [string]$Override)
     if ($Override) { return $Override }
     if ($Provider -eq 'codex') { return (Join-Path $HOME '.codex') }
-    return (Join-Path $HOME '.claude')
+    if ($Provider -eq 'claude') { return (Join-Path $HOME '.claude') }
+    # agy has no config-dir env, and any other provider no home chatq knows:
+    # $null, never the claude one it once fell to
+    return $null
 }
 
 # Limits that stop every chat. Others - seven_day_opus, a weekly_scoped model
@@ -3504,8 +3723,14 @@ function Invoke-ChatqProbe {
     and haiku would sail through it.
     #>
     param([string]$Provider, $Job, [switch]$NoModel)
+    # agy has no cheaper question than a turn (about 11k input tokens) and no
+    # limit chatq knows how to read, so there is nothing to ask first: it is
+    # allowed, and a run that fails says why itself (Get-ChatqAgyOutcome)
+    if ($Provider -eq 'antigravity') {
+        return [pscustomobject]@{ Allowed = $true; Limited = $false; Overloaded = $false; Auth = $false; Error = $null; Until = $null; Type = $null; Detail = $null }
+    }
     $exe = Find-ChatqExe $Provider
-    if (-not $exe) { return [pscustomobject]@{ Allowed = $false; Limited = $false; Overloaded = $false; Auth = $false; Error = "no $Provider CLI found"; Until = $null; Type = $null; Detail = $null } }
+    if (-not $exe -or $Provider -notin 'claude', 'codex') { return [pscustomobject]@{ Allowed = $false; Limited = $false; Overloaded = $false; Auth = $false; Error = "no $Provider CLI found"; Until = $null; Type = $null; Detail = $null } }
     $dir = if ($Job.cwd -and (Test-Path -LiteralPath $Job.cwd)) { $Job.cwd } else { $script:ChatqData }
     $st = New-ChatqRunState
     # the model the run will use: one given with -Model, else the chat's own
@@ -3752,13 +3977,23 @@ function Format-ChatqRunCarry {
     # Ultracode', 'at effort max', both, or ''. A Codex run carries none of
     # it: its words are the model and effort its chat last ran on, as read
     # when it was queued (effortAtQueue) - 'gpt-5.6 at effort medium' - and
-    # '' on a -Model of the job's, which the chat's level may not fit. Pure.
+    # '' on a -Model of the job's, which the chat's level may not fit. An
+    # Antigravity run's are as Codex's, its model alone: the chat's, and '' on
+    # a -Model of the job's. Pure.
     param($Job)
     if ([string](Get-ChatField $Job 'provider') -eq 'codex') {
         if (Get-ChatField $Job 'runModel') { return '' }
         $md = [string](Get-ChatField $Job 'model')
         $ef = [string](Get-ChatField $Job 'effortAtQueue')
         return ((@($md, $(if ($ef) { "at effort $ef" })) | Where-Object { $_ }) -join ' ')
+    }
+    # An Antigravity run says only the model its chat had, as Codex does: on a
+    # -Model of the job's (agy is given it as --model) the words would be the
+    # override, which is not what the chat had, so ''. No effort - Get-
+    # ChatqRunCarry returns none for agy - and Ultracode is Claude's.
+    if ([string](Get-ChatField $Job 'provider') -eq 'antigravity') {
+        if (Get-ChatField $Job 'runModel') { return '' }
+        return [string](Get-ChatField $Job 'model')
     }
     $w = @()
     if (Get-ChatField $Job 'ultracode') { $w += 'with Ultracode' }
@@ -4218,8 +4453,13 @@ function Format-ChatqWorktreeWork {
 
 function Test-ChatqFreshChat {
     # a new chat's job whose chat does not exist yet: nothing to resume, no
-    # transcript to check, and no window can have it open
+    # transcript to check, and no window can have it open.
+    # An Antigravity chat has no id until agy's init line gives one
+    # (Save-ChatqAgyChat writes it to the job at once): fresh is an empty
+    # sessionId, not a missing transcript - a run cut after init left a chat
+    # agy knows, which is resumed with --conversation, never made twice.
     param($Job)
+    if ($Job.provider -eq 'antigravity') { return [bool]($Job.kind -eq 'new' -and -not [string]$Job.sessionId) }
     return [bool]($Job.kind -eq 'new' -and -not ($Job.path -and (Test-Path -LiteralPath $Job.path)))
 }
 
@@ -4244,6 +4484,49 @@ function Update-ChatqNewChatPath {
     if (-not $p) { return }
     Set-ChatqProp $Job 'path' $p
     Set-ChatqProp $Job 'group' (Split-Path (Split-Path $p -Parent) -Leaf)
+}
+
+function Set-ChatqAgyChat {
+    # A new Antigravity chat has neither id nor transcript when it is queued:
+    # agy makes the id and names it in its init line. The job takes it, and
+    # the transcript's path where agy keeps it (<home>\brain\<id>\
+    # .system_generated\logs\transcript.jsonl, the one Sync-ChatIndex reads
+    # the chat from), whether or not agy has written it yet - the id alone
+    # resumes the chat. Each only where the job has none, so a second look at
+    # the run's end changes nothing. Returns whether the job changed. Pure.
+    param($Job, [string]$Session)
+    if ($Job.provider -ne 'antigravity') { return $false }
+    $changed = $false
+    if (-not [string]$Job.sessionId -and $Session -match '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') {
+        Set-ChatqProp $Job 'sessionId' $Session
+        $changed = $true
+    }
+    if ([string]$Job.sessionId -and -not [string]$Job.path) {
+        $logs = Join-Path (Join-Path (Join-Path (Join-Path $script:ChatAgyHome 'brain') ([string]$Job.sessionId)) '.system_generated') 'logs'
+        Set-ChatqProp $Job 'path' (Join-Path $logs 'transcript.jsonl')
+        $changed = $true
+    }
+    return $changed
+}
+
+function Save-ChatqAgyChat {
+    # Set-ChatqAgyChat, and the job saved where it changed - at agy's init line,
+    # so a run cut after it (a kill, a crashed watcher) is resumed on retry and
+    # not made again, and once more as the run ends in case that write failed.
+    # What decides the write is the job file as it is now (Find-ChatqJob), not
+    # the in-memory job, which the first call already filled: a failed write
+    # leaves the file without the id, and only a second look at the file sees
+    # it (the twin is chatqd's keep_agy_chat). Reading it fresh also keeps an
+    # edit made meanwhile. The in-memory job takes the id too: the run's end
+    # saves it whole. A job removed meanwhile stays gone; a throw never ends
+    # the run.
+    param($Job, [string]$Session)
+    try {
+        $null = Set-ChatqAgyChat $Job $Session
+        $disk = Find-ChatqJob ([string]$Job.id) -Exact
+        if ($disk -and (Set-ChatqAgyChat $disk $Session)) { [void](Save-ChatqJob $disk -Existing) }
+    }
+    catch { Write-ChatqWatchLog "#$($Job.seq) could not keep the Antigravity chat's id: $($_.Exception.Message)" }
 }
 
 function Update-ChatqHeldTitle {
@@ -4393,7 +4676,40 @@ function New-ChatqRunLaunch {
         if ($no) { $launch.Out = [pscustomobject]@{ kind = 'failed'; reason = $no }; return $launch }
         $launch.SetEnv = [ordered]@{ CODEX_HOME = $Job.home }
     }
-    else {
+    elseif ($Job.provider -eq 'antigravity') {
+        if (-not $script:ChatqIsWindows) {
+            $launch.Out = [pscustomobject]@{ kind = 'failed'; reason = 'Antigravity runs are Windows-only for now' }
+            return $launch
+        }
+        # The prompt rides in the arguments, with nothing on stdin: agy -p takes
+        # it there (CmdLine's length is held below). No --mode for a chat left
+        # on default - the user's own preset decides then, as it does for a
+        # run from their shell; plan and accept-edits are agy's own words for
+        # what chatq calls plan and acceptEdits. Anything past those is not a
+        # mode agy has, so it fails here rather than run unattended with more
+        # than was asked.
+        $launch.StdIn = ''
+        $a = @('-p', $Prompt, '--output-format', 'stream-json')
+        # a new chat's first run has no id yet: agy makes the chat and names it
+        # in its init line (Save-ChatqAgyChat)
+        if ([string]$Job.sessionId) { $a += @('--conversation', [string]$Job.sessionId) }
+        $agyMode = switch ($mode) { 'plan' { 'plan' } 'acceptEdits' { 'accept-edits' } { $_ -in 'default', '' } { '' } default { $null } }
+        if ($null -eq $agyMode) {
+            $launch.Out = [pscustomobject]@{ kind = 'failed'; reason = "Antigravity has no $mode mode - it runs in default, plan or acceptEdits" }
+            return $launch
+        }
+        if ($agyMode) { $a += @('--mode', $agyMode) }
+        # only a -Model that was asked for: a resume keeps the chat's own
+        if ($Job.runModel) { $a += @('--model', [string]$Job.runModel) }
+        $effort = Get-ChatField $Job 'effort'
+        if ($effort) { $a += @('--effort', [string]$effort) }
+        $no = Get-ChatqCmdArgRefusal $exe $a
+        if ($no) { $launch.Out = [pscustomobject]@{ kind = 'failed'; reason = $no }; return $launch }
+        # agy reads these two as a login of its own: an API key the watcher
+        # inherited must not stand in for the account the chat was made under
+        $launch.SetEnv = [ordered]@{ GEMINI_API_KEY = $null; GOOGLE_API_KEY = $null }
+    }
+    elseif ($Job.provider -eq 'claude') {
         $v = Get-ChatqCliVersion $exe
         if ($v -and ((Compare-ChatVersion $v $script:ChatqClaudeMin) -eq -1)) {
             $launch.Out = [pscustomobject]@{ kind = 'failed'; reason = "Claude Code $v is too old for unattended runs - needs $($script:ChatqClaudeMin)+" }
@@ -4476,9 +4792,19 @@ function New-ChatqRunLaunch {
         }
         $launch.OwnSet = $ownSet
     }
+    else {
+        # a provider chatq has no run for: never claude's, which this once was
+        $launch.Out = [pscustomobject]@{ kind = 'failed'; reason = "no $($Job.provider) CLI found - install it or set CHATQ_$($Job.provider.ToUpper())" }
+        return $launch
+    }
     $launch.Args = [string[]]$a
     $launch.ArgLine = ConvertTo-ChatqArgLine $launch.Args -Exe $exe
     $launch.CmdLine = '"' + $exe + '"' + $(if ($launch.ArgLine) { ' ' + $launch.ArgLine } else { '' })
+    # Windows ends a command line at 32767 characters, and the prompt is on it
+    if ($Job.provider -eq 'antigravity' -and $launch.CmdLine.Length -gt 32000) {
+        $launch.Out = [pscustomobject]@{ kind = 'failed'; reason = 'prompt too long for one Windows command line' }
+        return $launch
+    }
     $launch.RunAt = Get-Date
     return $launch
 }
@@ -4489,6 +4815,7 @@ function Get-ChatqRunOutcome {
     # the run's permit, whose phone answers decide what its denials mean.
     param($Job, $Launch, [hashtable]$St, $Proc, $Permit)
     if ($Launch.Provider -eq 'codex') { return (Get-ChatqCodexOutcome $St $Proc) }
+    if ($Launch.Provider -eq 'antigravity') { return (Get-ChatqAgyOutcome $St $Proc) }
     $hook = if ($St.Result) { @(Find-ChatqHookDenials $St $Launch.LogPath $Job.path $Launch.RunAt) } else { @() }
     if ($Permit) {
         # what the phone answered decides what the denials mean; a run the
@@ -4532,7 +4859,9 @@ function Invoke-ChatqRun {
         $proc = Invoke-ChatqProcess -Exe $launch.Exe -ArgList $launch.Args -WorkDir $Job.cwd -StdIn $Prompt -LogPath $launch.LogPath `
             -SetEnv ([hashtable]$launch.SetEnv) -TimeoutSec $script:ChatqRunTimeoutSec -OnTick $OnTick -OnLine {
             param($l)
-            if ($launch.Provider -eq 'codex') { Update-ChatqCodexState $st $l } else { Update-ChatqClaudeState $st $l }
+            if ($launch.Provider -eq 'codex') { Update-ChatqCodexState $st $l }
+            elseif ($launch.Provider -eq 'antigravity') { Update-ChatqAgyState $st $l }
+            else { Update-ChatqClaudeState $st $l }
             if ($st.Init -and -not $st.Started) { $st.Started = $true; if ($OnStart) { & $OnStart $st } }
         }
     }

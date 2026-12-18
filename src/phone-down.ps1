@@ -524,8 +524,8 @@ function Get-ChatqTurnText {
 function Get-ChatqJobTurnText {
     <#
     The last turn of a job chatq ran, from its own log: the entries after the
-    log's last init - one run - its text and tool lines, Claude and Codex
-    alike (Get-ChatqLogEntries reads both). The whole log, so the run's
+    log's last init - one run - its text and tool lines, Claude, Codex and
+    Antigravity alike (Get-ChatqLogEntries reads all three). The whole log, so the run's
     start is found however long it ran: the reader keeps only the lines it
     turns into entries, and a 10 MB run began before its log's last 8 MB.
     A Claude job with no log falls back on its transcript. The shape of
