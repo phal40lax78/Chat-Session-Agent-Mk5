@@ -490,6 +490,9 @@ function Start-ChatOverlayMacHost {
         Set-Content -LiteralPath $script:ChatOverlayPidPath -Value $PID -Encoding ASCII
         Remove-Item -LiteralPath $script:ChatOverlayCmdPath -Force -EA SilentlyContinue
         Write-ChatOverlayLog "overlay $PID started ($script:ChatVersion, macOS)"
+        # a start shows the panel, a restart's keeps the hide - before the
+        # panel is launched, which reads 'hidden' as it starts
+        [void](Show-ChatOverlayAtStart)
         $js = $script:ChatOverlayJxa
         $old = if (Test-Path -LiteralPath $script:ChatOverlayMacJsPath) { [System.IO.File]::ReadAllText($script:ChatOverlayMacJsPath) } else { '' }
         if ($old -ne $js) { Save-ChatqText $script:ChatOverlayMacJsPath $js }
@@ -542,7 +545,8 @@ function Start-ChatOverlayMacHost {
         Remove-Item -LiteralPath $script:ChatOverlayPidPath -Force -EA SilentlyContinue
         Write-ChatOverlayLog "overlay $PID stopped ($why)"
     }
-    if ($why -eq 'restart') { [void](Start-ChatOverlayProcess) }
+    # the panel killed above: its save of the place does not meet the stamp
+    if ($why -eq 'restart') { Set-ChatOverlayHandoff; [void](Start-ChatOverlayProcess) }
 }
 
 #endregion

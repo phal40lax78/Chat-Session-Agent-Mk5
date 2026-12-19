@@ -1,5 +1,295 @@
 # Changelog
 
+## 1.6.10 — A queued prompt no longer waits for you to leave its chat's tab
+
+- **A queued run takes the chat's tab even when it is in front of you.**
+  Until now a chat's tab in front of a focused VS Code window was never
+  closed: the job waited (`waits for you to leave its tab`) until the
+  tab left the front or you counted as away. A window left focused cannot
+  tell you at the PC from nobody there, and with `quietMinutes` 0 you
+  never count as away, so a prompt sent from the phone sat for over half
+  an hour, until the mouse moved. Now the tab is closed and the run's
+  live view takes its place as for any other tab; a draft typed into the
+  tab is lost with it. **Hand over now** and its notice are gone. A chat
+  in the middle of a turn still waits for the turn to end. A window not
+  yet reloaded to 1.6.10 keeps the old wait.
+- **The phone page says what happens.** "goes into this chat when it is
+  idle" now reads "goes in after its turn - closes its PC tab", and an
+  open chat's line "goes in now, closes its tab".
+- **Asking agy for its usage no longer reads your console.** The
+  Antigravity usage ask (`agy usage --json`) used the shell's own input:
+  an agy that read it, such as one prompting to sign in, sat on the
+  console for good and kept the command that asked from ever ending (a
+  shell's `chatoverlay -Print`, and the self-test, which hung on it). Now
+  agy gets an input of its own, closed at once.
+
+## 1.6.9 — Gauges for usage spent anywhere, a fresh overlay start shows the panel, and VS Code tasks alert when they end
+
+- **A gauge shows for usage spent anywhere on the account, not only for
+  a chat open here.** Until now a provider's gauge was up only while one
+  of its chats was among the overlay's rows, so usage spent on claude.ai
+  in the browser, in the Antigravity sidebar or on another PC (same
+  account) never showed. Now it also shows while usage was spent within
+  the last 5 hours (measured from the snapshot's time, so a figure no
+  longer read or asked for does not hold its gauge up): the overlay
+  stamps each figure with
+  `spentAt` (in `data/overlay.json`'s `header.usage`), the moment a
+  window's percent rose against the figure held before, a window began
+  by use (the same label, a later reset, percent above 0) or a window
+  not there before appeared above 0. A reset dropping the percents to 0
+  is not spending, and a figure that did not move keeps its stamp. With
+  no figure before (the first one after a start with no saved snapshot)
+  a 5h window running and used began 5 hours before its reset, with use;
+  anything else has none. The stamp survives a restart: the saved
+  snapshot's figures are the ones held (Codex's only under its own
+  home; a snapshot of 1.6.8 has none, so the first figure is read as
+  above). A provider with a chat open
+  shows as before.
+- **Fixed: the grey line (EXP) showed the week's share, as if it were
+  the 5h's, right after a 5h reset.** With the 5h not begun (no use
+  yet, so Claude gives it no reset to count to), the line fell to the
+  week's reset and filled by the share of the *week* gone. Now a gauge
+  with a 5h window counts to the 5h reset while one is ahead; otherwise
+  to the week's reset only in the week's last 5 hours, and then on the
+  5h scale (`1 - time left / 5 h`): "week only in the last 5 h, but keep
+  the 5h time window scale". With neither there is no line and no
+  "resets at": the 5h is fully available. Claude and Codex count as
+  having a 5h window whether or not their figure carries one; Antigravity
+  and Copilot (no 5h) keep the week's reset on the week's scale. The
+  badge's level-up follows the same reset.
+- **Antigravity's sidebar chats are now high-priority future work**
+  (FUTURE_WORK.md, "High priority: Antigravity's sidebar chats (the hub
+  store)"): they are not listed, queued into or deleted yet, and the
+  work is to share the CLI half's core so the two stores cannot drift.
+
+- **A fresh overlay start always shows the panel.** The panel kept
+  `hidden` in `data/overlay-state.json` across every start, so after a
+  hide (the tray's Hide, the hotkey) a sign-in, a new shell or a VS Code
+  window brought the overlay up with nothing on screen, and it looked
+  dead (only `chatoverlay` by name cleared it). Now every start shows the
+  panel whatever `hidden` says. A hide still
+  works while the overlay runs, and an update's restart (a code update,
+  `chatinstall`, a memory restart) keeps it, so an update does not pop the
+  panel up: the host that restarts leaves a `handoff` time in the file,
+  and the next host keeps the hide only if that is under 2 minutes old.
+  Every restart the overlay makes by itself keeps it the same way (a
+  memory restart, one after crashes, the watchdog's). macOS does the
+  same: its host shows the panel at a start and stamps the file as it
+  restarts on new code, the two sides held to the same answers by the
+  `overlay-closed` vectors.
+
+- **VS Code tasks alert when they end.** A task from `tasks.json` that
+  ends after running 30 seconds or more alerts like a chat finishing:
+  `done` for exit 0 (`Try finished, 2m 14s · <folder>`), `failed` with the
+  exit code otherwise (`Package failed, exit 1, 41s · <folder>`), through
+  the toast, the phone, your command and `alerts.log`, with the same
+  gates as any alert (the events list, quiet while you are at the PC,
+  quiet hours). A task you stop (or end with Ctrl+C) and a background one
+  never alert; terminal output is not available to an extension, so the
+  text is the task's name, folder, run time and exit code. The 30 seconds
+  is adjustable: `chatnotify -TaskMinSeconds 60` (0 to 86400), `-TaskAlerts
+  off` for none, or the new **VS Code tasks over** *n* **s** row in the
+  Phone alerts window's Alerts tab. The extension leaves a small file in
+  `data/task-alerts/` and the overlay sends it, so the alert of Try, which
+  restarts the overlay, still comes once the overlay is back - up to a
+  minute late on a running one, dropped if it waits 30 minutes. Windows
+  only, and only with the overlay running; a long-open task that only
+  depends on background watchers is never taken for the name or run time
+  of an unrelated task ending meanwhile; a task started before the
+  window loaded the extension, or in a window that then reloaded, has
+  no alert.
+- **The Usage at row takes up to three thresholds.** In the Phone alerts
+  window's Alerts tab, **Usage at** shows one box per threshold, each with
+  an x to remove it (when there are two or more), and a + to add another
+  (hidden at three); Save writes the list, as `-UsageAt 75, 90` did. Each
+  box is checked as before (a whole percent, 1 to 99), and an empty extra
+  box is ignored on Save and is no unsaved change (a + alone does not
+  light the tab's dot or enable Save).
+- **The character's usage lines follow your thresholds.** The lines for
+  the skin events `u75` and `u90` now come when a 5-hour or weekly window
+  passes one of your `usage.at` thresholds: `u90` for the highest, `u75`
+  for any lower one, each once a window, never at a limit, and logged to
+  `data/logs/lines.log` like the character's other lines. With the default
+  `[90]` only `u90` speaks, so the 75% line is silent unless 75 is set;
+  and `usage.alerts` off no longer silences the character (it only stops
+  the phone heads-up). The ids and every skin pack's lines are unchanged.
+
+- **Phone alerts has three tabs: Connections, Replies, Alerts.** The one
+  long scroll is gone; the tab strip under the title shows one group at a
+  time, and the window opens on Connections every time. Connections holds
+  the services you connect once, in four short blocks - JOIN (key,
+  Devices, Send test), NTFY, CLOUDFLARE RELAY (the **Worker** box, once
+  **Reply relay**) and COMMAND - each caption beside its box; Replies the reply tick, the pairing row, **Phone may**, **Pair at
+  once when only Join carries the pairing alert**, **Listen all the time**
+  and **Open in VS Code via tunnel**; Alerts the events, **Read aloud**
+  and the quiet and usage settings. The window is as tall on every tab, so
+  it does not jump when you switch.
+- **Phone may and Also alert on are lists.** **Phone may** holds the four
+  things the phone may do once paired (approve tool calls, answer Claude's
+  questions, show the whole answer, queue to any chat or start one) and
+  **Also alert on** the three more alerts (chats I run myself, a limit
+  resetting with prompts queued, the desktop toast). Each box says what is
+  ticked (`tool calls, questions, whole answer, queue`, or `nothing`);
+  each row keeps its tooltip.
+- **Ctrl+Tab and dots.** Ctrl+Tab and Ctrl+Shift+Tab (or Ctrl+PageDown and
+  Ctrl+PageUp) cycle the tabs. A tab with an unsaved change shows a small
+  dot after its name; one holding a field in error (one a refused Save
+  named, or a warning already on screen: plain http for the ntfy server, a
+  bad reply relay) shows it in the error colour. A refused Save, or
+  anything that points at a field, switches to its tab before putting the
+  cursor there; a refused Save now does that too.
+- **Phone alerts opens in front.** Opened from the tray or the panel it
+  came up behind the window you clicked from, because Windows gives the
+  front only to the process your click went to; the overlay now hands
+  that right to the window's process, as it does for the console, and a
+  second open raises the window already open. Opened by
+  `chatnotify -Setup` (the extension, a terminal) nothing in the chain
+  holds the front to hand on, so its taskbar button flashes instead.
+- **Two settings start ticked on a first setup.** **Pair at once when only
+  Join carries the pairing alert** and **Send even while I use this PC**,
+  when there is no Join key, no ntfy topic and no command yet (and, for
+  Pair at once, replies were never chosen). A config that already has any
+  of them keeps what it has: an absent setting stays off, and `-TrustJoin` and `-WhilePresent` default to off as before.
+- **The character's lines are logged: `data/logs/lines.log`.** One row
+  for each line it says by itself or at a poke: the day and time, the
+  skin and its version, the event (`talk` for small talk) and the words
+  as shown. Past 1 MB the file is erased and begun again.
+  The words can name a chat by its title. A talk you open by a click is
+  not logged.
+- **The side card lets go of a line about a waiting chat after 30 s.**
+  With Show lines in Panel view and folded on, a line about a chat that
+  waits, asks or wants a reload stayed on the card until its chat moved
+  on or you clicked it. It now leaves the card once read (30 s at the
+  most) and goes back to the line in the strip above the panel, which
+  keeps it until the chat moves on. Character view opened out is not
+  changed.
+- **A skin pack's small talk can say the tokens.** A `talk` line may name
+  `{tokens_today}` `{cost_today}` `{tokens_week}` `{cost_week}` `{last}`
+  `{change}` `{trend}` and `{times}`, filled as the token events fill
+  them; one whose figure is missing (the PowerShell host, no tokens yet,
+  no price) is left out of the draw (docs/skin-pack.md, `talk[]`). The
+  built-in character has no small talk, so says none.
+- **The console's Delete and Remove are bins, the panel's own.** The first
+  click turns the bin red with a small **sure?** beside it, as the words
+  did (4 s for a chat, 5 s for a job, a double-click no answer); the bin
+  stays where it was clicked, so the second click lands on it. The status
+  lines say "click the bin again". A staged file's x is the panel's close
+  mark.
+- **Delete in the console's lists.** In the chat list it does what a click
+  on the outlined chat's bin does; in the queue list it picks the outlined
+  job and does what its Remove does. Twice to remove; a held key counts
+  once, and a text box keeps Delete for its text.
+- **The console's header drops its Opacity words.** The slider stays, its
+  tooltip names it.
+- **Phone alerts: Forget phone is a bin and Cancel pairing an x.** Same
+  place, tooltips, keys and Forget question. While
+  **Unsaved changes.** asks, the footer's Save and Close step aside for
+  its three buttons.
+- **Phone alerts: Pair phone and QR code are icons too**, a link and a QR
+  mark, with the same tooltips.
+- **Lists in place of rows of ticks and chips.** In Phone alerts,
+  Devices, Read aloud, the events and Still send are each one
+  box showing what is chosen; it opens a list to tick. In the console,
+  When, Mode and Model (Sandbox for Codex) under the prompt, and a waiting
+  job's Mode and Model, are lists too, Mode and Model on one line. Keys
+  as before: When's arrows still step it; Esc closes only the list.
+- **The reply switches lose their hint lines.** Each hint is now the
+  second sentence of its switch's tooltip; notes that report state stay.
+- **An open whose window stays behind is no warning.** When Windows kept
+  another window in front, the strip above the panel showed `now tracking
+  '<title>' - VS Code's window could not be brought to the front - click
+  it on the taskbar` for 20 s under a warning triangle, which read as the
+  open having failed. The open worked, and the tab is there: it now says
+  `now tracking '<title>'` for 5 s, as any open that worked does.
+- **Publish no longer asks before the tag.** The `Tag v<version> ... and
+  push it, then release ... on the public repo? [y/N]` question is gone:
+  it came after the Marketplace upload, the one step that cannot be taken
+  back, so a "no" only left GitHub a version behind until the next run.
+  Publish now tags, pushes and makes the public release straight after
+  the Marketplace step.
+
+## 1.6.8 — chatrm deletes an Antigravity chat through agy
+
+- **`chatrm` deletes an Antigravity CLI chat.** It runs `agy
+  conversations clean --yes <id>` (no window, 30 seconds at most, the
+  whole process tree ended on a hang), which deletes the chat's `.db` and
+  presence lock and leaves its `brain\<id>` folder; chatq then deletes
+  that folder, drops the chat's row from the index and says `deleted`,
+  where it used to name the command and the folder for you to run. If
+  the folder will not go (a process holds the transcript; a read-only file
+  in it does not count) the chat says
+  `LOCKED` as a Claude chat does, and `chatrm` again finishes it: agy
+  now answers `not found`, which chatq reads as already cleaned.
+- **The chat is kept, and says why, when agy might be using it.** `open
+  in agy - close it there first` while an agy has the chat open (its
+  presence lock is held); `could not tell whether agy has it open` when
+  the lock cannot be looked at, and always off Windows; `no agy CLI
+  found`; `agy did not start`; `agy gave no answer in 30 s`; `agy exited
+  <n>`; `agy still keeps it` when it exited 0 but the `.db` is there; and
+  `not in a folder agy keeps its chats in` for anything but exactly
+  `brain\<id>\.system_generated\logs\transcript.jsonl` with a GUID `<id>`
+  beside a `conversations` folder, so a recursive delete never reaches a
+  wider folder. A chat with a prompt queued for it is kept as before
+  (`-DropJobs` drops it). agy's own words are never printed or logged,
+  only its exit code: they can hold a path, a name or an email.
+- **Fixed: a chat cleaned through agy went on being listed.** Only its
+  `.db` went, and `brain\<id>`, which chatq lists the chat from, stayed;
+  `chatrm <id>` on such a chat now removes the folder.
+- **No VS Code reload advice after deleting only Antigravity chats.**
+  An agy chat is in no VS Code list, so `chatrm` no longer tells you to
+  reload a window to see it go.
+- **`chatarchive` still keeps an Antigravity chat** (agy has no archive)
+  and now says `chatrm deletes one, through agy`.
+- **Not in this round:** the VS Code sidebar's own chats in the hub store
+  (FUTURE_WORK.md, "High priority: Antigravity's sidebar chats (the hub store)"); the
+  overlay's delete chip, which stays Claude's (DEFERRED.md, "The
+  overlay's delete chip: Claude chats only"). Tried on a real agy 1.6.0
+  chat, open and closed (TESTING.md).
+
+## 1.6.7 — Antigravity's weekly usage shows on the overlay, and a job waits when agy's week is used up
+
+- **The overlay shows Antigravity's week.** It asks `agy usage --json`
+  (no model turn, no chat, about 5 seconds) every 15 minutes (three times
+  `usageSeconds`), again once the bucket's reset has passed, and on the
+  refresh button. The usage lines read `Antigravity week 10%`, and the
+  gauge of an open Antigravity chat shows with an `Ag` mark: a week row
+  with its reset, and no 5h one. Only the weekly bucket is kept; it
+  reads no chat name or id of agy's, and logs none. `chatoverlay
+  -AntigravityUsage off` (`overlay.antigravityUsage`, on by default)
+  stops it and ends an ask that is out. No `agy` is quiet: no line,
+  nothing logged, the next look 30 minutes later. A failure holds the
+  next ask for 2, 4, 8, 16, then 30 minutes (Codex's steps) but never
+  asks sooner than the 15 minute cadence, so the gaps are 15, 15, 15,
+  16, then 30 minutes; it logs one line in fixed words (`antigravity usage: agy exited 1`, `agy did not start`, `agy gave
+  no answer in 20 s`, `no usage in its answer`), never agy's own text. A
+  stuck agy is ended with its whole process tree after 20 seconds.
+- **A queued Antigravity job waits while agy's week is used up.** It
+  reads `Antigravity limited until <reset> (weekly)` in `chatqlist`, the
+  board and the ETA, goes a minute after the reset, and the "ending soon"
+  and "reset" alerts work as for any lane. The block is the overlay's
+  figure, so it needs the overlay running and a figure under 30 minutes
+  old, and it can lag by up to a quarter hour (DEFERRED.md, "The
+  Antigravity block reads the overlay's figure"). A bucket 99.6% used is
+  not a block: only a full one is.
+- **The usage reserve covers agy's week.** `chatq -Reserve 'week=15'`
+  holds an Antigravity job once its weekly bucket has used 85%.
+- **Fixed: `-WhenSpare` on a new chat that is not Claude's promised
+  spare quota and then ran at once.**
+  `chatq -New -Provider antigravity -WhenSpare` printed that it would run
+  in the last minutes of the 5h window and then ran at once; it now says
+  `-WhenSpare is for a Claude chat - Antigravity has its own limit;
+  nothing queued`. Spare quota for Antigravity is left out (DEFERRED.md,
+  "Spare quota for an Antigravity job").
+- **Fixed: the console's limit block named every chat that is not
+  Codex's "Claude".** An Antigravity chat's preview showed Claude's
+  limited window as its own; it now names Antigravity's.
+- **Not in this round:** Antigravity in `chatqlist`'s, the phone's and
+  the alerts' usage line, and in the usage heads-ups; a restart does not
+  bring the last figure back (agy is asked again after a second); and a
+  run's own limit, 429 and signed-out texts, none of which has been seen
+  (DEFERRED.md). Whether the gauge's empty 5h track reads as "5h used
+  up" is open (FUTURE_WORK.md).
+
 ## 1.6.6 — the phone is paged when the overlay or the watcher is dying
 
 - **Your phone is paged when the overlay or the watcher is dying, or the

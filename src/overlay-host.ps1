@@ -258,17 +258,18 @@ function Get-ChatOverlayOpenSay {
     -State busy (-Seconds so far), done (-Code, its child's exit), behind
     (opened, but its window could not be brought to the front -
     Invoke-ChatOverlayRaise (removed at C5)), late (no answer in 60 s) or nostart (its
-    child did not start). Pure.
+    child did not start). Behind says what an open that worked says: a
+    window left behind is no warning (its triangle read as the open having
+    failed). Pure.
     #>
     param([string]$Title, [string]$State, [int]$Code = 0, [int]$Seconds = 0)
     $t = "'$(Format-ChatTitle $Title 40)'"
     switch ($State) {
         'busy' { return @{ Kind = 'busy'; Text = "opening $t"; Tone = 'dim'; Keep = 0 } }
-        'behind' { return @{ Kind = 'done'; Text = "now tracking $t - VS Code's window could not be brought to the front - click it on the taskbar"; Tone = 'warn'; Keep = 20 } }
         'late' { return @{ Kind = 'late'; Text = "opening $t - no answer in 60 s; see data/logs/watcher.log"; Tone = 'warn'; Keep = 20 } }
         'nostart' { return @{ Kind = 'nostart'; Text = "could not open $t - its helper did not start; see data/logs/overlay.log"; Tone = 'warn'; Keep = 20 } }
     }
-    if ($Code -eq 0) { return @{ Kind = 'done'; Text = "now tracking $t"; Tone = 'dim'; Keep = 5 } }
+    if ($Code -eq 0 -or $State -eq 'behind') { return @{ Kind = 'done'; Text = "now tracking $t"; Tone = 'dim'; Keep = 5 } }
     # a queued run's live view, which opens in VS Code: no failure either
     # and a chat Claude Code never lists, which its window offers in a
     # terminal (21): asked for as it should be. Not brought forward as well
@@ -532,8 +533,7 @@ function Invoke-ChatOverlayPanelVerb {
                 $words = if ($look -ceq 'front') { (Get-ChatOverlayRaisePlan $code).Words } else { $code }
                 $say = Get-ChatOverlayOpenBalloon $words
                 if ($say) { Show-ChatOverlayBalloon $H $say }
-                $line = if ($look -ceq 'behind' -and $code -eq 0) { Get-ChatOverlayOpenSay $title 'behind' } else { Get-ChatOverlayOpenSay $title 'done' $words }
-                Add-ChatOverlaySaid $H $line $key
+                Add-ChatOverlaySaid $H (Get-ChatOverlayOpenSay $title 'done' $words) $key
                 return $true
             }
             'config' {

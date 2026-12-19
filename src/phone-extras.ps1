@@ -15,6 +15,9 @@
 
 $script:ChatqUsageAlertPath = Join-Path $script:ChatqData 'usage-alerts.json'
 $script:ChatqUsageAlertLockPath = Join-Path $script:ChatqData 'usage-alerts.lock'
+# VS Code tasks that ended: one file each, written by the extension
+# (watchTasks), taken and sent by Update-ChatqTaskAlerts
+$script:ChatqTaskAlertDir = Join-Path $script:ChatqData 'task-alerts'
 $script:ChatqHeldPath = Join-Path $script:ChatqData 'held.jsonl'
 $script:ChatqHeldLockPath = Join-Path $script:ChatqData 'held.lock'
 # 'usage' is an event the phone can be kept from, like the rest: a user whose
@@ -136,6 +139,32 @@ function Get-ChatqUsageAlertConfig {
     [pscustomobject]@{ Alerts = [bool]$alerts; At = @($at); Reset = [bool]$reset; SoonMinutes = $soon }
 }
 
+function ConvertTo-ChatqTaskSeconds {
+    # a whole number of seconds from 0 to 86400, as a number or as digits
+    # text; $null for anything else
+    param($Value)
+    $s = ([string]$Value).Trim()
+    if ($s -notmatch '^\d{1,5}$') { return $null }
+    $n = [int]$s
+    if ($n -gt 86400) { return $null }
+    return $n
+}
+
+function Get-ChatqTaskAlertConfig {
+    # config tasks, defaults filled in and bad values dropped:
+    # @{ Alerts; MinSeconds }. A missing block is every default (on, 30 s).
+    param($Cfg)
+    $t = if ($Cfg -and $Cfg.PSObject.Properties['tasks'] -and $Cfg.tasks) { $Cfg.tasks } else { $null }
+    $alerts = $true
+    if ($t -and $t.PSObject.Properties['alerts'] -and $t.alerts -is [bool]) { $alerts = $t.alerts }
+    $min = 30
+    if ($t -and $t.PSObject.Properties['minSeconds']) {
+        $n = ConvertTo-ChatqTaskSeconds $t.minSeconds
+        if ($null -ne $n) { $min = $n }
+    }
+    [pscustomobject]@{ Alerts = [bool]$alerts; MinSeconds = [int]$min }
+}
+
 function Get-ChatqEpochMinutes {
     # a time as whole minutes since 1970: what names one window, one reset
     param([datetime]$When)
@@ -210,6 +239,7 @@ function Use-ChatqUsageAlertState {
 }
 
 # Deferred: DEFERRED.md "Usage heads-ups without the overlay"
+# Deferred: DEFERRED.md "Antigravity in the usage line and the usage heads-ups"
 function Update-ChatqUsageAlerts {
     <#
     Threshold heads-ups, from the overlay's pass (Invoke-ChatOverlayCycle,
@@ -292,6 +322,89 @@ function Update-ChatqUsageAlerts {
     }
     catch {
         try { Write-ChatOverlayLog "phone: usage heads-up: $($_.Exception.Message)" } catch {}
+    }
+}
+
+function Format-ChatqTaskTime {
+    # 41s, 2m 14s, 1h 5m
+    param([int]$Seconds)
+    if ($Seconds -lt 60) { return "${Seconds}s" }
+    if ($Seconds -lt 3600) { return "$([int][Math]::Floor($Seconds / 60))m $($Seconds % 60)s" }
+    return "$([int][Math]::Floor($Seconds / 3600))h $([int][Math]::Floor(($Seconds % 3600) / 60))m"
+}
+
+function Format-ChatqTaskAlertText {
+    # "Try finished, 2m 14s - folder", or "Package failed, exit 1, 41s - folder"
+    # for a non-zero exit code; no folder, no tail
+    param($A)
+    $d = $script:ChatqDot
+    $name = ([string]$A.name -replace '\s+', ' ').Trim()
+    $when = Format-ChatqTaskTime ([int]$A.seconds)
+    $text = if ([int64]$A.exitCode -eq 0) { "$name finished, $when" } else { "$name failed, exit $([int64]$A.exitCode), $when" }
+    $folder = if ($A.PSObject.Properties['folder']) { ([string]$A.folder -replace '\s+', ' ').Trim() } else { '' }
+    if ($folder) { $text += " $d $folder" }
+    return $text
+}
+
+function Update-ChatqTaskAlerts {
+    <#
+    The alerts of VS Code tasks that ended. The extension (watchTasks) leaves
+    one file in data/task-alerts for each: a file, not a signal, because Try
+    restarts the overlay and the alert must outlive that. Here, from the
+    overlay's pass (Update-ChatqPhoneExtras), each is taken oldest first -
+    taking is deleting it, so of two passes or hosts only the one whose
+    delete went through goes on - and then, unless tasks.alerts is off or the
+    task ran under tasks.minSeconds (both read here, so a change applies at
+    once), handed to the outbox like a live alert: done for exit 0, failed
+    for any other, about no chat. Send-ChatqAlert applies the rest - the
+    toast, the phone, the command, alerts.log, quiet while you are at the PC,
+    quiet hours. A file that is not one or is over 30 minutes old is dropped
+    and logged; a .tmp is the extension mid-write and is left alone. The file
+    goes before the alert does, so a crash between loses one and never sends
+    two. -Now is for the tests. Never throws.
+    #>
+    param($Ctx, [datetime]$Now = (Get-Date))
+    try {
+        if (-not (Test-Path -LiteralPath $script:ChatqTaskAlertDir -PathType Container)) { return }
+        $files = [System.Collections.Generic.List[object]]::new()
+        foreach ($x in @(Get-ChildItem -LiteralPath $script:ChatqTaskAlertDir -Filter *.json -File -ErrorAction SilentlyContinue)) {
+            # -Filter matches 8.3 short names too: only a real .json
+            if ($x.Name.EndsWith('.json', [StringComparison]::OrdinalIgnoreCase)) { $files.Add($x) }
+        }
+        if (-not $files.Count) { return }
+        $files.Sort([Comparison[object]] { param($a, $b) [string]::CompareOrdinal($a.Name, $b.Name) })
+        $tc = Get-ChatqTaskAlertConfig (Get-ChatqLiveAlertConfig $Ctx $Now)
+        $nowMs = [DateTimeOffset]::new($Now).ToUnixTimeMilliseconds()
+        $isInt = { param($v) ($v -is [int] -or $v -is [long] -or ($v -is [double] -and $v -eq [Math]::Floor($v))) }
+        foreach ($f in $files) {
+            try {
+                $raw = [System.IO.File]::ReadAllText($f.FullName, (New-Object System.Text.UTF8Encoding $false))
+                Remove-Item -LiteralPath $f.FullName -ErrorAction Stop
+            }
+            catch { continue }
+            $a = $null
+            try { $a = $raw | ConvertFrom-Json } catch {}
+            $ok = $a -and $a.PSObject.Properties['kind'] -and [string]$a.kind -eq 'task' -and
+            $a.PSObject.Properties['name'] -and [string]$a.name -and
+            $a.PSObject.Properties['seconds'] -and (& $isInt $a.seconds) -and [double]$a.seconds -ge 0 -and
+            $a.PSObject.Properties['exitCode'] -and (& $isInt $a.exitCode) -and
+            $a.PSObject.Properties['endedAt'] -and (& $isInt $a.endedAt)
+            if (-not $ok) {
+                Write-ChatOverlayLog "phone: a VS Code task's file did not read - dropped ($($f.Name))" -Always
+                continue
+            }
+            $text = Format-ChatqTaskAlertText $a
+            if (($nowMs - [int64]$a.endedAt) -gt 30 * 60000) {
+                Write-ChatOverlayLog "phone: a VS Code task's alert over 30 min old - dropped - $text" -Always
+                continue
+            }
+            if (-not $tc.Alerts -or [int]$a.seconds -lt $tc.MinSeconds) { continue }
+            $null = Send-ChatqLiveAlert ([ordered]@{ event = $(if ([int64]$a.exitCode -eq 0) { 'done' } else { 'failed' }); text = $text; priority = 1 })
+            Write-ChatOverlayLog "phone: VS Code task handed to the outbox - $text" -Always
+        }
+    }
+    catch {
+        try { Write-ChatOverlayLog "phone: VS Code task alerts: $($_.Exception.Message)" } catch {}
     }
 }
 
@@ -690,10 +803,11 @@ function Update-ChatqHeldKick {
 $script:ChatqHeldKickSeam = $null
 
 function Update-ChatqPhoneExtras {
-    # the overlay's pass, for these features: threshold heads-ups, and the
-    # held summary's once-a-minute look. Never throws.
+    # the overlay's pass, for these features: threshold heads-ups, VS Code
+    # tasks' alerts, and the held summary's once-a-minute look. Never throws.
     param($Ctx, [object[]]$Usage, [object[]]$Jobs, [datetime]$Now = (Get-Date))
     Update-ChatqUsageAlerts $Ctx $Usage $Jobs $Now
+    Update-ChatqTaskAlerts $Ctx $Now
     Update-ChatqHeldKick $Ctx $Now
 }
 
@@ -801,28 +915,33 @@ function Get-ChatqJoinSay {
 
 #region phone extras: settings --------------------------------------------------
 # What chatnotify and the setup window change, through Set-ChatqNotifyConfig:
-# its keys UsageAlerts, UsageAt, UsageReset, QuietHours, Urgent, Say and
-# SayLanguage are read here with every other check - so a bad value saves
+# its keys UsageAlerts, UsageAt, UsageReset, TaskAlerts, TaskMinSeconds,
+# QuietHours, Urgent, Say and SayLanguage are read here with every other check - so a bad value saves
 # nothing at all - and put into the config just before it is saved.
 
 function Read-ChatqNotifyExtras {
     <#
     The extras' keys of a Set-ChatqNotifyConfig call, checked: @{ Error;
-    UsageAlerts; UsageAt; UsageReset; QuietHours; Urgent; Say; SayLanguage },
-    each $null when not asked for. QuietHours is 'off' or @{ From; To } as
+    UsageAlerts; UsageAt; UsageReset; TaskAlerts; TaskMinSeconds; QuietHours;
+    Urgent; Say; SayLanguage }, each $null when not asked for. QuietHours is 'off' or @{ From; To } as
     HH:mm; Urgent and Say an array, empty for none. $Msgs is the caller's
     list of @{ Text; Color }.
     #>
     param([hashtable]$Ch, $Msgs, $Cfg)
-    $r = [pscustomobject]@{ Error = $null; UsageAlerts = $null; UsageAt = $null; UsageReset = $null; QuietHours = $null; Urgent = $null; Say = $null; SayLanguage = $null }
+    $r = [pscustomobject]@{ Error = $null; UsageAlerts = $null; UsageAt = $null; UsageReset = $null; TaskAlerts = $null; TaskMinSeconds = $null; QuietHours = $null; Urgent = $null; Say = $null; SayLanguage = $null }
     $bad = { param($t, $e, $k) $Msgs.Add([pscustomobject]@{ Text = $t; Color = 'Yellow'; Code = $k }); $r.Error = $e; $r }
     $has = { param($n) $Ch.ContainsKey($n) -and $null -ne $Ch[$n] -and '' -ne $Ch[$n] }
-    foreach ($n in 'UsageAlerts', 'UsageReset') {
+    foreach ($n in 'UsageAlerts', 'UsageReset', 'TaskAlerts') {
         if (& $has $n) {
             $v = ConvertFrom-ChatqOnOff $Ch[$n]
             if ($null -eq $v) { return (& $bad "-$n takes on or off, not '$($Ch[$n])'" "bad $n value") }
             $r.$n = $v
         }
+    }
+    if (& $has 'TaskMinSeconds') {
+        $n = ConvertTo-ChatqTaskSeconds $Ch['TaskMinSeconds']
+        if ($null -eq $n) { return (& $bad "-TaskMinSeconds takes a whole number of seconds from 0 to 86400, not '$($Ch['TaskMinSeconds'])'" 'bad TaskMinSeconds value') }
+        $r.TaskMinSeconds = $n
     }
     if (& $has 'UsageAt') {
         $p = ConvertTo-ChatqUsageThresholds $Ch['UsageAt']
@@ -900,6 +1019,16 @@ function Set-ChatqNotifyExtras {
             else { & $say 'resets: no alerts' 'Green' }
         }
         if ($uc.Alerts -and -not (Test-ChatqPhoneEvent $Cfg 'usage')) { & $say "usage heads-ups are on, but 'usage' is not among the phone's events" 'Yellow' }
+    }
+    if ($null -ne $X.TaskAlerts -or $null -ne $X.TaskMinSeconds) {
+        $t = if ($Cfg.PSObject.Properties['tasks'] -and $Cfg.tasks) { $Cfg.tasks } else { [pscustomobject]@{} }
+        if ($null -ne $X.TaskAlerts) { Set-ChatqProp $t 'alerts' ([bool]$X.TaskAlerts) }
+        if ($null -ne $X.TaskMinSeconds) { Set-ChatqProp $t 'minSeconds' ([int]$X.TaskMinSeconds) }
+        Set-ChatqProp $Cfg 'tasks' $t
+        $changed = $true
+        $tc = Get-ChatqTaskAlertConfig $Cfg
+        if ($tc.Alerts) { & $say "VS Code task alerts on: a task that ran $($tc.MinSeconds) s or more" 'Green' }
+        else { & $say 'VS Code task alerts off' 'Green' }
     }
     if ($null -ne $X.QuietHours -or $null -ne $X.Urgent) {
         $q = if ($Cfg.PSObject.Properties['quietHours'] -and $Cfg.quietHours) { $Cfg.quietHours } else { $null }
@@ -982,6 +1111,13 @@ function Get-ChatqNotifyExtrasStatus {
     }
     & $add "usage    $ut $d resets $(if ($uc.Reset) { 'on' } else { 'off' })"
     if (($uc.Alerts -or $uc.Reset) -and -not (Test-ChatqPhoneEvent $Cfg 'usage')) { & $add "    usage heads-ups are on, but 'usage' is not among the phone's events" 'Yellow' }
+    $tc = Get-ChatqTaskAlertConfig $Cfg
+    $tt = if ($tc.Alerts) { "over $($tc.MinSeconds) s (the overlay sends)" } else { 'off' }
+    if ($tc.Alerts) {
+        if (-not $script:ChatqIsWindows) { $tt += ' - only the Windows overlay checks' }
+        elseif (-not (Test-ChatqLockHeld $script:ChatOverlayLockPath)) { $tt += ' - the overlay is not running, so none go now (chatoverlay)' }
+    }
+    & $add "tasks    $tt"
     $qh = Get-ChatqQuietHours $Cfg
     $held = @()
     try { $held = @(Get-ChatqHeldItems $script:ChatqHeldPath) } catch {}
@@ -1024,7 +1160,7 @@ function Add-ChatqExtrasChangeSet {
     What a save hands Set-ChatqNotifyConfig for these controls, added to $C -
     only what differs from the file, on plain values, no window:
     $F the controls now, $W what the file had (both hashtables: usage,
-    usageAt, reset, quietHours, from, to, urgent, say - the ticked events -
+    usageAt, reset, tasks, taskMin, quietHours, from, to, urgent, say - the ticked events -
     and, in $F, urgentUsable and sayUsable, the ones that can be ticked now,
     and sayEnabled, the read-aloud panel in use). Returns @{ Code; Error }
     for the refusal that blocks Save - a threshold that is not one to three
@@ -1042,6 +1178,17 @@ function Add-ChatqExtrasChangeSet {
     }
     $reset = [bool]$F.reset
     if ($reset -ne [bool]$W.reset) { $C.UsageReset = $reset }
+    if ($null -ne $F.tasks) {
+        $tasks = [bool]$F.tasks
+        if ($tasks -ne [bool]$W.tasks) { $C.TaskAlerts = $tasks }
+        # a bad number only refuses while the box is in use
+        $min = ([string]$F.taskMin).Trim()
+        if ($tasks -or $min -ne [string]$W.taskMin) {
+            $n = ConvertTo-ChatqTaskSeconds $min
+            if ($null -eq $n) { if ($tasks) { return @{ Code = 'bad-task-min'; Error = 'VS Code tasks: a whole number of seconds from 0 to 86400.' } } }
+            elseif ([string]$n -ne [string]$W.taskMin) { $C.TaskMinSeconds = $n }
+        }
+    }
     if ([bool]$F.quietHours) {
         $from = ConvertTo-ChatqClock ([string]$F.from).Trim() -Loose
         $to = ConvertTo-ChatqClock ([string]$F.to).Trim() -Loose

@@ -510,6 +510,8 @@ function chatoverlay {
     off: no Copilot line, and gh is never run for it.
     .PARAMETER CodexUsage
     off: Codex's line only from what Codex wrote on its last run, and codex app-server is never started for it.
+    .PARAMETER AntigravityUsage
+    off: no Antigravity line, and agy is never run for usage.
     .PARAMETER HostCheck
     on: on Windows, a PowerShell checker runs beside the Rust host, about 130 MB while it does, and data/logs/overlay-check.log says what differs. off (the default): none. A running overlay starts again on the one chosen.
     .PARAMETER ServiceStatus
@@ -547,6 +549,7 @@ function chatoverlay {
         [ValidateSet('lines', 'bars')][string]$UsageView,
         [ValidateSet('on', 'off')][string]$CopilotUsage,
         [ValidateSet('on', 'off')][string]$CodexUsage,
+        [ValidateSet('on', 'off')][string]$AntigravityUsage,
         [ValidateSet('on', 'off')][string]$HostCheck,
         [ValidateSet('on', 'off')][string]$ServiceStatus
     )
@@ -581,6 +584,7 @@ function chatoverlay {
     if ($UsageView) { $set.usageView = $UsageView.ToLowerInvariant() }
     if ($CopilotUsage) { $set.copilotUsage = ($CopilotUsage -eq 'on') }
     if ($CodexUsage) { $set.codexUsage = ($CodexUsage -eq 'on') }
+    if ($AntigravityUsage) { $set.antigravityUsage = ($AntigravityUsage -eq 'on') }
     # read raw by the Rust host (service.rs), at its start and again whenever
     # config.json changes - so a reload, never a restart
     if ($ServiceStatus) { $set.serviceStatus = ($ServiceStatus -eq 'on') }
@@ -645,6 +649,7 @@ function chatoverlay {
         if ($set.ContainsKey('usageView')) { Write-Host "  usage as $($set.usageView)$(if ($script:ChatqIsWindows) { ' - for -Print; the panel draws a thin bar a window' })" -ForegroundColor Green }
         if ($set.ContainsKey('copilotUsage')) { Write-Host "  Copilot usage: $CopilotUsage$(if ($CopilotUsage -eq 'on') { ' - through the GitHub CLI, gh, when it is logged in' })" -ForegroundColor Green }
         if ($set.ContainsKey('codexUsage')) { Write-Host "  Codex usage asked live: $CodexUsage$(if ($CodexUsage -eq 'on') { ' - through codex app-server, no turn spent' } else { ' - from what Codex wrote on its last run only' })" -ForegroundColor Green }
+        if ($set.ContainsKey('antigravityUsage')) { Write-Host "  Antigravity usage: $AntigravityUsage$(if ($AntigravityUsage -eq 'on') { ' - through agy usage --json, no turn spent' } else { ' - agy is never run for usage' })" -ForegroundColor Green }
         if ($set.ContainsKey('serviceStatus')) {
             Write-Host "  service status: $ServiceStatus$(if ($ServiceStatus -eq 'on') { ' - status.claude.com, and status.openai.com with Codex installed, about every 2 minutes' } else { ' - nothing asked' })" -ForegroundColor Green
             if (-not $script:ChatqIsWindows) { Write-Host '  for the Rust host - Windows only' -ForegroundColor Yellow }

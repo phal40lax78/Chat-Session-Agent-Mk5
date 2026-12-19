@@ -474,7 +474,8 @@ function Set-ChatqNotifyConfig {
                     own; '' or $null the default again
       LiveAlerts    $true/$false or 'on'/'off': alerts about the chats you run
                     yourself, sent while you are away (Update-ChatqLiveAlerts)
-      UsageAlerts, UsageAt, UsageReset   usage heads-ups; QuietHours ('00:00-07:00'
+      UsageAlerts, UsageAt, UsageReset   usage heads-ups; TaskAlerts, TaskMinSeconds
+                    VS Code tasks' alerts; QuietHours ('00:00-07:00'
                     or 'off') and Urgent; Say and SayLanguage, read aloud by
                     Join - all src/phone-extras.ps1's (Read-ChatqNotifyExtras)
       Permit        $true/$false or 'on'/'off': a queued run's permission

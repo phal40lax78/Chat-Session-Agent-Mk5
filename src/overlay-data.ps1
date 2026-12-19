@@ -59,6 +59,8 @@ $script:ChatOverlayCopilotSeam = $null
 # tests: a stand-in for codex app-server's answer about Codex's windows,
 # given the Codex home it was asked under (Start-ChatqCodexUsageFetch)
 $script:ChatOverlayCodexUsageSeam = $null
+# tests: a stand-in for agy usage --json's answer (Start-ChatqAgyUsageFetch)
+$script:ChatOverlayAgyUsageSeam = $null
 # tests: the pid whose window is in front (Get-ChatForegroundPid)
 $script:ChatForegroundSeam = $null
 # tests: the processes the unread rule walks chats' parents in, shaped as
@@ -138,6 +140,8 @@ function Get-ChatOverlayConfig {
         # Codex's windows asked of codex app-server, no turn spent; off, the
         # figure only from what Codex wrote in its rollouts
         codexUsage   = [bool](& $get 'codexUsage' $true)
+        # Antigravity's weekly bucket asked of agy usage --json, no turn spent
+        antigravityUsage = [bool](& $get 'antigravityUsage' $true)
         # chats the limit or a 529 stopped, marked, and a row for one not open
         cutOff       = [bool](& $get 'cutOff' $true)
         # how many of the newest chats not open go under the open ones; 0 is
@@ -181,6 +185,10 @@ function Get-ChatOverlayConfig {
         # PowerShell's, ignored there too. Anything else reads as the
         # default.
         host         = $(if ($hostWord -in 'ps', 'shadow', 'rust') { $hostWord } else { $hostDef })
+        # config usage.at, as the usage heads-ups read it (Get-ChatqUsageAlertConfig:
+        # one to three whole percents, ascending, else 90): the character's
+        # u75 and u90 lines follow it (events.rs), a list even for one
+        usageAt      = @((Get-ChatqUsageAlertConfig $Cfg).At)
     }
 }
 
@@ -277,6 +285,49 @@ function Clear-ChatOverlayClosed {
     if ($null -eq (Get-ChatField $State 'closedSignIn')) { return }
     Set-ChatqProp $State 'closedSignIn' $null
     Save-ChatOverlayState $State
+}
+
+function Set-ChatOverlayHandoff {
+    <#
+    A host about to restart: the epoch ms as 'handoff' in overlay-state.json,
+    every other key kept, so the next host keeps a hide
+    (Show-ChatOverlayAtStart) - the macOS host's twin of the Rust host's
+    close::hand_off. A file that is missing or no object is left.
+    #>
+    param([int64]$At = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+    $s = Read-ChatqJson $script:ChatOverlayStatePath
+    if ($s -isnot [System.Management.Automation.PSCustomObject]) { return }
+    $was = @($s.PSObject.Properties | Where-Object { $_.Name -ceq 'handoff' })[0]
+    if ($was) { $was.Value = $At } else { $s | Add-Member -NotePropertyName 'handoff' -NotePropertyValue $At }
+    Save-ChatOverlayState $s
+}
+
+function Show-ChatOverlayAtStart {
+    <#
+    A host starting at -Now (epoch ms): 'hidden' set to false unless a
+    'handoff' within 2 minutes (10 s ahead allowed) says this is a restart's,
+    the stamp dropped either way, every other key kept - close::start_shown's
+    twin. The panel reads 'hidden' as it starts, so a hide would outlive
+    every start and show nothing; an update's restart is no start of the
+    user's and must not pop the panel up. $true where the file was written.
+    #>
+    param([int64]$Now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+    $s = Read-ChatqJson $script:ChatOverlayStatePath
+    if ($s -isnot [System.Management.Automation.PSCustomObject]) { return $false }
+    # the names as the panel writes them, in this case only, as the Rust host
+    # reads them; any 'hidden' but null and false is a hide
+    $stamp = @($s.PSObject.Properties | Where-Object { $_.Name -ceq 'handoff' })[0]
+    $fresh = $false
+    if ($stamp) {
+        try { $d = $Now - [int64]$stamp.Value; $fresh = $d -ge -10000 -and $d -le 120000 } catch {}
+        $s.PSObject.Properties.Remove($stamp.Name)
+    }
+    $h = @($s.PSObject.Properties | Where-Object { $_.Name -ceq 'hidden' })[0]
+    $hide = -not $fresh -and $h -and $null -ne $h.Value -and -not ($h.Value -is [bool] -and -not $h.Value)
+    if ($hide) { $h.Value = $false }
+    if (-not $stamp -and -not $hide) { return $false }
+    Save-ChatOverlayState $s
+    return $true
 }
 
 # Deferred: DEFERRED.md "A close on macOS does not hold"
@@ -443,6 +494,37 @@ function ConvertFrom-ChatqCopilotQuota {
     return $out.ToArray()
 }
 
+function ConvertFrom-ChatqAgyUsage {
+    <#
+    agy usage --json: command.data.groups[].buckets[], each with a window
+    (weekly), remaining_fraction (0..1) and reset_time (UTC). Only the weekly
+    buckets are kept, as week. name, description and conversation_id are
+    never read: free text, and they can carry a name or an email. An answer
+    whose status is not SUCCESS has no usage in it.
+    #>
+    param($U)
+    $out = [System.Collections.Generic.List[object]]::new()
+    if (-not $U) { return $out.ToArray() }
+    if ($U.PSObject.Properties['status'] -and [string]$U.status -cne 'SUCCESS') { return $out.ToArray() }
+    if (-not $U.PSObject.Properties['command'] -or -not $U.command -or -not $U.command.PSObject.Properties['data'] -or -not $U.command.data) { return $out.ToArray() }
+    if (-not $U.command.data.PSObject.Properties['groups']) { return $out.ToArray() }
+    foreach ($g in @($U.command.data.groups)) {
+        if (-not $g -or -not $g.PSObject.Properties['buckets']) { continue }
+        foreach ($b in @($g.buckets)) {
+            if (-not $b -or [string]$b.window -cne 'weekly' -or $null -eq $b.remaining_fraction) { continue }
+            # through its text: 5.1 reads 0.9072815775871277 as a decimal,
+            # whose [double] is a few ulps off the double pwsh 7 and Rust read
+            $inv = [System.Globalization.CultureInfo]::InvariantCulture
+            $left = [double]::Parse($b.remaining_fraction.ToString($inv), $inv)
+            # "NaN" and "Infinity" parse, and Max(0.0, NaN) is NaN: no figure, like text
+            if ([double]::IsNaN($left) -or [double]::IsInfinity($left)) { throw 'remaining_fraction is not a number' }
+            # 0.0, not 0: Max(0, 0.1) is the integer one
+            $out.Add([pscustomobject]@{ Label = 'week'; Percent = [Math]::Max(0.0, 100 - 100 * $left); ResetsAt = (ConvertTo-ChatqResetDate $b.reset_time); Severity = '' })
+        }
+    }
+    return $out.ToArray()
+}
+
 function Start-ChatqCopilotFetch {
     <#
     Ask GitHub for Copilot's quota through the GitHub CLI: gh api
@@ -498,6 +580,66 @@ function Complete-ChatqCopilotFetch {
         }
     }
     catch { $res = @{ Ok = $false; Status = 0; Why = "gh: $($_.Exception.Message)" } }
+    finally { try { $p.Dispose() } catch {} }
+    return $res
+}
+
+function Start-ChatqAgyUsageFetch {
+    <#
+    Ask agy for its usage buckets: agy usage --json, about a second, no model
+    turn and no chat. Not waited on, as the Copilot ask is not. No agy
+    (CHATQ_ANTIGRAVITY names another) means no Antigravity line. Every Why
+    it or Complete-ChatqAgyUsageFetch gives is a fixed word: agy's own text
+    and an exception's message can hold a path, a name or an email.
+    #>
+    if ($script:ChatOverlayAgyUsageSeam) { return @{ Done = (& $script:ChatOverlayAgyUsageSeam) } }   # tests
+    $agy = Find-ChatqExe 'antigravity'
+    if (-not $agy -or -not (Test-Path -LiteralPath $agy)) { return @{ Done = @{ Ok = $false; Status = 0; Why = 'no agy CLI'; Quiet = $true } } }
+    try {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new($agy, 'usage --json')
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        # stdin its own, closed at once: left to inherit, agy - or anything that
+        # reads it - waits on the shell's console for good, and with the
+        # handles it inherits holds the caller's output pipe open after the
+        # caller is gone (the self-test's StrictMode probe hung on it)
+        $psi.RedirectStandardInput = $true
+        $psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $p.StandardInput.Close()
+        # stderr is read only so that agy never blocks on a full pipe: its text goes nowhere
+        return @{ Proc = $p; Out = $p.StandardOutput.ReadToEndAsync(); Err = $p.StandardError.ReadToEndAsync(); At = (Get-Date) }
+    }
+    catch { return @{ Done = @{ Ok = $false; Status = 0; Why = 'agy did not start' } } }
+}
+
+function Complete-ChatqAgyUsageFetch {
+    # $null while agy is still at it; else @{ Ok; Windows | Why; Quiet }. -WaitMs
+    # waits up to that long first. One stuck for 20 s is ended.
+    param($Fetch, [int]$WaitMs = 0)
+    if ($Fetch.Done) { return $Fetch.Done }
+    $p = $Fetch.Proc
+    if (-not $p.HasExited -and $WaitMs -gt 0) { [void]$p.WaitForExit($WaitMs) }
+    if (-not $p.HasExited) {
+        if (((Get-Date) - $Fetch.At).TotalSeconds -lt 20) { return $null }
+        Stop-ChatqTree $p   # the whole tree, as the Rust host ends it: agy may start a helper
+        try { $p.Dispose() } catch {}
+        return @{ Ok = $false; Status = 0; Why = 'agy gave no answer in 20 s' }
+    }
+    $res = $null
+    try {
+        [void]$p.WaitForExit()
+        $text = [string]$Fetch.Out.Result
+        if ($p.ExitCode -ne 0) { $res = @{ Ok = $false; Status = $p.ExitCode; Why = "agy exited $($p.ExitCode)" } }
+        else {
+            $u = try { $text | ConvertFrom-Json } catch { $null }
+            $w = @(ConvertFrom-ChatqAgyUsage $u)
+            $res = if ($w) { @{ Ok = $true; Windows = $w } } else { @{ Ok = $false; Status = 0; Why = 'no usage in its answer' } }
+        }
+    }
+    catch { $res = @{ Ok = $false; Status = 0; Why = 'no usage in its answer' } }
     finally { try { $p.Dispose() } catch {} }
     return $res
 }
@@ -727,6 +869,58 @@ function ConvertTo-ChatOverlayUsage {
     }
 }
 
+function Get-ChatOverlayUsageSpentAt {
+    <#
+    When usage was last spent on an entry's account, epoch ms or $null (the
+    native twin is chatq-overlay-collect's usage::spent_at). $Prev is the
+    entry held before, $New the one just taken. Spent now when a window's
+    percent rose, a window of a label held before has a later reset (more
+    than a minute later: the answers round to the minute) and percent above
+    0 - a new window begun by use - or a window not there before is above 0.
+    A reset dropping percents to 0 is not spending. Not spent, $Prev's
+    spentAt stays. With no entry before, a 5h window running (a reset ahead
+    of the figure, percent above 0) began 5 h before that reset, with use;
+    anything else has none. Pure.
+    #>
+    param($Prev, $New)
+    $five = 5 * 3600000
+    $ws = @(@($New.windows) | Where-Object { $_ })
+    if (-not $Prev) {
+        $w = @($ws | Where-Object { $_.label -eq '5h' })[0]
+        if ($w -and $w.resetsAt -and [int64]$w.resetsAt -gt [int64]$New.at -and [double]$w.percent -gt 0) { return [int64]$w.resetsAt - $five }
+        return $null
+    }
+    $was = @(@($Prev.windows) | Where-Object { $_ })
+    foreach ($w in $ws) {
+        $b = @($was | Where-Object { $_.label -eq $w.label })[0]
+        if (-not $b) {
+            if ([double]$w.percent -gt 0) { return [int64]$New.at }
+            continue
+        }
+        $later = $w.resetsAt -and (-not $b.resetsAt -or [int64]$w.resetsAt -gt [int64]$b.resetsAt + 60000)
+        if ([double]$w.percent -gt [double]$b.percent -or ($later -and [double]$w.percent -gt 0)) { return [int64]$New.at }
+    }
+    $sp = Get-ChatField $Prev 'spentAt'
+    if ($null -ne $sp) { return [int64]$sp }
+    return $null
+}
+
+function Set-ChatOverlayUsageSpent {
+    # Stamps the pass's entries with spentAt (Get-ChatOverlayUsageSpentAt)
+    # against the figure held before for the provider, held in $Ctx.Spent:
+    # a figure not held yet is stamped and held, one held already keeps its
+    # stamp. $Ctx.Spent starts from the last snapshot (Restore-ChatOverlayUsage).
+    param($Ctx, $Usage)
+    if (-not $Ctx.Spent) { $Ctx.Spent = @{} }
+    foreach ($u in @($Usage)) {
+        $held = $Ctx.Spent[[string]$u.provider]
+        $same = $held -and [int64]$held.at -eq [int64]$u.at
+        $v = if ($same) { Get-ChatField $held 'spentAt' } else { Get-ChatOverlayUsageSpentAt $held $u }
+        $u | Add-Member -NotePropertyName spentAt -NotePropertyValue $v -Force
+        if (-not $same) { $Ctx.Spent[[string]$u.provider] = $u }
+    }
+}
+
 function Update-ChatOverlayUsage {
     <#
     Keeps $Ctx's usage current and returns it for the snapshot. Claude is
@@ -739,7 +933,7 @@ function Update-ChatOverlayUsage {
     one; a refusal for the login waits for Claude Code to renew it.
     Codex is asked as its own: -CodexBusy is a Codex job of chatq's at work.
     A context with NoFetch - the native panel's console, in a process of its
-    own beside the host that asks - asks none of the three: it reads what the
+    own beside the host that asks - asks none of the four: it reads what the
     host last had (Restore-ChatOverlayUsage) and the files below.
     #>
     param($Ctx, [bool]$Busy, [int]$WaitMs = 0, [hashtable]$Blocks, [bool]$CodexBusy)
@@ -894,6 +1088,45 @@ function Update-ChatOverlayUsage {
             }
         }
     }
+    # Antigravity: a weekly bucket, so every 3 x usageSeconds (15 minutes), again
+    # once its reset passes, and on the refresh button. A failure backs off as
+    # Codex's does; no agy at all waits 30 minutes, says nothing, logs nothing.
+    # The log line is the fixed Why alone (Complete-ChatqAgyUsageFetch).
+    if ($cfg.antigravityUsage) {
+        $agHold = if ($Ctx.AgyHoldUntil -is [datetime]) { $Ctx.AgyHoldUntil } else { [datetime]::MinValue }
+        if (-not $Ctx.AgyFetch -and -not $Ctx.NoFetch -and $now -ge $agHold) {
+            $due = -not $Ctx.AgyTriedAt -or ($now - $Ctx.AgyTriedAt).TotalSeconds -ge 3 * $cfg.usageSeconds
+            if (-not $due -and $Ctx.AgyLive) { $due = & $resetPassed $Ctx.AgyLive }
+            if ($due) {
+                $Ctx.AgyTriedAt = $now
+                $Ctx.AgyFetch = Start-ChatqAgyUsageFetch
+            }
+        }
+        if ($Ctx.AgyFetch) {
+            $res = Complete-ChatqAgyUsageFetch $Ctx.AgyFetch $WaitMs
+            if ($res) {
+                $Ctx.AgyFetch = $null
+                if ($res.Ok) {
+                    $Ctx.AgyLive = [pscustomobject]@{ Windows = @($res.Windows); At = (Get-Date) }
+                    $Ctx.AgyWhy = $null
+                    $Ctx.AgyFails = 0
+                }
+                else {
+                    $Ctx.AgyFails = [int]$Ctx.AgyFails + 1
+                    $wait = if ($res.Quiet) { 1800 } else { [Math]::Min(1800, 120 * [Math]::Pow(2, [Math]::Min(4, $Ctx.AgyFails - 1))) }
+                    $Ctx.AgyHoldUntil = (Get-Date).AddSeconds($wait)
+                    $Ctx.AgyWhy = if ($res.Quiet) { $null } else { [string]$res.Why }
+                    if (-not $res.Quiet) { Write-ChatOverlayLog "antigravity usage: $($res.Why)" }
+                }
+            }
+        }
+    }
+    elseif ($Ctx.AgyFetch) {
+        # turned off with an ask out: nothing above takes it in any more, so
+        # it is ended here, as Codex's is
+        if ($Ctx.AgyFetch.Proc) { Stop-ChatqTree $Ctx.AgyFetch.Proc; try { $Ctx.AgyFetch.Proc.Dispose() } catch {} }
+        $Ctx.AgyFetch = $null
+    }
     $out = [System.Collections.Generic.List[object]]::new()
     $why = if ($cfg.liveUsage -and $Ctx.LiveWhy) { $Ctx.LiveWhy } else { $null }
     # the newer of the two readings wins - a /usage opened in a window can be
@@ -910,6 +1143,10 @@ function Update-ChatOverlayUsage {
     if ($cxLive -and (-not $Ctx.Codex -or $cxLive.At -ge $Ctx.Codex.At)) { $out.Add((ConvertTo-ChatOverlayUsage 'Codex' 'live' $cxLive $now $Ctx.CodexWhy $Blocks $liveStale)) }
     elseif ($Ctx.Codex) { $out.Add((ConvertTo-ChatOverlayUsage 'Codex' 'rollout' $Ctx.Codex $now $null $Blocks)) }
     if ($cfg.copilotUsage -and $Ctx.Copilot) { $out.Add((ConvertTo-ChatOverlayUsage 'Copilot' 'live' $Ctx.Copilot $now $Ctx.CopilotWhy @{} $liveStale)) }
+    if ($cfg.antigravityUsage -and $Ctx.AgyLive) { $out.Add((ConvertTo-ChatOverlayUsage 'Antigravity' 'live' $Ctx.AgyLive $now $Ctx.AgyWhy @{} $liveStale)) }
+    # where usage was last spent: what lets the panel show a gauge for usage
+    # spent elsewhere (Select-ChatOverlayActiveUsage)
+    Set-ChatOverlayUsageSpent $Ctx $out
     return $out.ToArray()
 }
 
@@ -935,6 +1172,12 @@ function Request-ChatOverlayUsageRefresh {
     if (-not $Ctx.CodexFetch -and -not ($Ctx.CodexTriedAt -and ($now - $Ctx.CodexTriedAt).TotalSeconds -lt 20)) {
         $Ctx.CodexTriedAt = $null
         $Ctx.CodexHoldUntil = [datetime]::MinValue
+    }
+    # Antigravity's too: a click is the way to say "try now" after agy was
+    # installed or signed in
+    if (-not $Ctx.AgyFetch -and -not ($Ctx.AgyTriedAt -and ($now - $Ctx.AgyTriedAt).TotalSeconds -lt 20)) {
+        $Ctx.AgyTriedAt = $null
+        $Ctx.AgyHoldUntil = [datetime]::MinValue
     }
     $kind = if (-not $Ctx.Config.liveUsage) { 'off' }
     elseif ($Ctx.Fetch) { 'asked' }
@@ -999,6 +1242,7 @@ function Get-ChatOverlayUsageStatus {
     return "$base, ask failed"
 }
 
+# Deferred: DEFERRED.md "An Antigravity usage figure after a restart"
 function Restore-ChatOverlayUsage {
     # A restart - an update, chatinstall - would forget the last live figure
     # and any wait the endpoint named, and ask again at once: refused again
@@ -1009,13 +1253,25 @@ function Restore-ChatOverlayUsage {
     # context's own home: a start from a shell with another CODEX_HOME would
     # show that account's windows as this one's, as live, for 15 minutes.
     param($Ctx)
-    if (-not $Ctx.Config.liveUsage -and -not $Ctx.Config.codexUsage) { return }
     $s = Read-ChatqJson $script:ChatOverlayPath
     if (-not $s -or -not $s.PSObject.Properties['header'] -or -not $s.header) { return }
-    $local = { param($ms) [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$ms).LocalDateTime }
-    $cx = if ($Ctx.Config.codexUsage) { @($s.header.usage | Where-Object { $_ -and $_.provider -eq 'Codex' -and $_.source -eq 'live' -and $_.at })[0] } else { $null }
+    # the figures held then, each provider's first, whatever is asked here:
+    # the next figure is compared with them for where usage was spent
+    # (an entry with no spentAt - a snapshot of 1.6.8 - is no figure held;
+    # Codex's only where asked under this context's own home, as below)
     $cxHome = [string](Get-ChatField $Ctx 'CodexHome')
     $cxHome = Get-ChatqHomeDir 'codex' $(if ($cxHome) { $cxHome } else { $script:ChatCodexHome })
+    if (-not $Ctx.Spent) { $Ctx.Spent = @{} }
+    foreach ($e in @((Get-ChatField $s.header 'usage') | Where-Object { $_ -and (Get-ChatField $_ 'provider') -and (Get-ChatField $_ 'at') -and $_.PSObject.Properties['spentAt'] })) {
+        if ($e.provider -eq 'Codex') {
+            $eh = [string](Get-ChatField $e 'home')
+            if (-not $eh -or (Get-ChatqFolderKey $eh) -ne (Get-ChatqFolderKey $cxHome)) { continue }
+        }
+        if (-not $Ctx.Spent.ContainsKey([string]$e.provider)) { $Ctx.Spent[[string]$e.provider] = $e }
+    }
+    if (-not $Ctx.Config.liveUsage -and -not $Ctx.Config.codexUsage) { return }
+    $local = { param($ms) [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$ms).LocalDateTime }
+    $cx = if ($Ctx.Config.codexUsage) { @($s.header.usage | Where-Object { $_ -and $_.provider -eq 'Codex' -and $_.source -eq 'live' -and $_.at })[0] } else { $null }
     $was = if ($cx) { [string](Get-ChatField $cx 'home') } else { '' }
     if ($cx -and $was -and (Get-ChatqFolderKey $was) -eq (Get-ChatqFolderKey $cxHome)) {
         $ws = @($cx.windows | Where-Object { $_ } | ForEach-Object {
@@ -2860,13 +3116,17 @@ function New-ChatOverlayContext {
         Watcher = $false; WatcherAt = $never
         Fetch = $null; Live = $null; LiveWhy = $null; LiveFails = 0; LiveTriedAt = $null; HoldUntil = $never; HoldKind = $null; AuthStamp = $null; Refresh = $null
         CopilotFetch = $null; Copilot = $null; CopilotWhy = $null; CopilotTriedAt = $null
-        # NoFetch: none of the three asked live here (Update-ChatOverlayUsage)
+        # NoFetch: none of the four asked live here (Update-ChatOverlayUsage)
         NoFetch = $false
         Cache = $null; CacheStamp = $null; CacheAt = $never
+        # each provider's last held usage entry (Set-ChatOverlayUsageSpent)
+        Spent = @{}
         Codex = $null; CodexFiles = @(); CodexListAt = $never; CodexStamp = $null; CodexAt = $never
         # Codex asked live (Update-ChatOverlayUsage): the ask out, its last
         # answer, why the last one failed, how many in a row, and the wait
         CodexFetch = $null; CodexLive = $null; CodexWhy = $null; CodexFails = 0; CodexTriedAt = $null; CodexHoldUntil = $never
+        # Antigravity asked live the same way (agy usage --json)
+        AgyFetch = $null; AgyLive = $null; AgyWhy = $null; AgyFails = 0; AgyTriedAt = $null; AgyHoldUntil = $never
         Commands = [System.Collections.Generic.List[object]]::new(); CommandId = 0
         # CutAgain: a cut-off look due before CutAt's minute is up
         CutOff = @(); CutCache = @{}; CutAt = $never; CutAgain = $null; CutSig = $null
@@ -3330,6 +3590,7 @@ function Invoke-ChatOverlayCycle {
             'Claude' { Get-ChatOverlayUsageStatus $u ([bool]$Ctx.Fetch) $short $(if ($Ctx.HoldKind) { $Ctx.HoldUntil } else { $null }) $now }
             'Copilot' { Get-ChatOverlayUsageStatus $u ([bool]$Ctx.CopilotFetch) $null $null $now }
             'Codex' { Get-ChatOverlayUsageStatus $u ([bool]$Ctx.CodexFetch) $null $(if ($Ctx.CodexWhy) { $Ctx.CodexHoldUntil } else { $null }) $now }
+            'Antigravity' { Get-ChatOverlayUsageStatus $u ([bool]$Ctx.AgyFetch) $null $(if ($Ctx.AgyWhy) { $Ctx.AgyHoldUntil } else { $null }) $now }
             default { Get-ChatOverlayUsageStatus $u $false $null $null $now }
         }
     }
@@ -3415,7 +3676,7 @@ function Invoke-ChatOverlayCycle {
         # every folder a window has open, chat or no chat (Read-ChatOpenWindows)
         $windows = @(@($Ctx.Windows) | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ window = [string](Get-ChatField $_ 'Window'); cwd = [string](Get-ChatField $_ 'Cwd') } })
         $snap | Add-Member -NotePropertyName ui -NotePropertyValue ([pscustomobject]@{
-                spin = [bool]($Ctx.Fetch -or $Ctx.CopilotFetch -or $Ctx.CodexFetch); console = [bool]$Ctx.PanelConsole; closing = [bool]$Ctx.PanelClosing
+                spin = [bool]($Ctx.Fetch -or $Ctx.CopilotFetch -or $Ctx.CodexFetch -or $Ctx.AgyFetch); console = [bool]$Ctx.PanelConsole; closing = [bool]$Ctx.PanelClosing
                 script = [string]$script:ChatqScriptPath; claudeHome = $(if ($Ctx.ClaudeHome) { [string]$Ctx.ClaudeHome } else { [string]$script:ChatClaudeHome }); tabs = $tabs; windows = $windows
             })
         $snap | Add-Member -NotePropertyName events -NotePropertyValue @($Ctx.Events)

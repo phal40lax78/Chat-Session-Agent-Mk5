@@ -20,7 +20,7 @@ Then type chat for the cheat sheet. Everything else is in README.md.
 # handing back what you already had. extension/package.json carries the same
 # version: the extension installs this copy by it, and extension/build.js
 # refuses to pack the two apart.
-$script:ChatVersion = '1.6.6'
+$script:ChatVersion = '1.6.10'
 
 # The tool's folder and this file, read here once and never inside a function:
 # data/ sits in that folder, and the profile line, the watcher and the overlay
@@ -112,7 +112,9 @@ if ($MyInvocation.InvocationName -eq '.' -and -not $env:CHATQ_WATCHER -and -not 
 # measured again beside it on the same PC that hour, so these alone compare:
 # under 5.1, 120 MB against 123 and 125, 184 ms against 251 and 444; under
 # pwsh 7, 46 MB against 49 and 75, 210 ms against 244 and 431. 5.1's own
-# floor is most of its figure.
+# floor is most of its figure. Since 1.6.9 it also takes phone and
+# phone-extras: Get-ChatOverlayConfig reads the usage alert thresholds
+# (Get-ChatqUsageAlertConfig), so it is 11 parts, not measured again.
 # The Rust host's acting steps (ostep-act, SPEC 3.10) reach the headless
 # host's panel verbs (Invoke-ChatOverlayPanelVerb), whose auto-chip alone
 # brings in most of the rest: all but the phone's setup, the
@@ -120,7 +122,7 @@ if ($MyInvocation.InvocationName -eq '.' -and -not $env:CHATQ_WATCHER -and -not 
 $chatRoles = @{
     permit      = 'core', 'shell', 'queue', 'live-chats', 'alerts', 'phone', 'phone-extras', 'permit', 'phone-down', 'overlay-data'
     ask         = 'core', 'shell', 'providers', 'chatrm', 'discoverability', 'queue', 'live-chats', 'alerts', 'phone', 'phone-extras', 'permit', 'ask', 'phone-down', 'phone-board', 'watcher', 'commands', 'overlay-data'
-    ostep       = 'core', 'providers', 'chatrm', 'queue', 'live-chats', 'alerts', 'watcher', 'overlay-data', 'host-work'
+    ostep       = 'core', 'providers', 'chatrm', 'queue', 'live-chats', 'alerts', 'phone', 'phone-extras', 'watcher', 'overlay-data', 'host-work'
     'ostep-act' = 'core', 'shell', 'providers', 'chatrm', 'discoverability', 'queue', 'codex-appserver', 'live-chats', 'alerts', 'phone', 'phone-extras', 'permit', 'ask', 'phone-down', 'phone-board', 'watcher', 'commands', 'overlay-data', 'overlay-host', 'auto-continue', 'host-work'
 }
 $chatRole = [string]$env:CHATQ_ROLE

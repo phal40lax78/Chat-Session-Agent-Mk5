@@ -525,6 +525,7 @@ function Get-ChatqPhoneSetupRead {
     $pmc = Get-ChatqPermitConfig $Cfg
     $ntfy = if (& $has $Cfg 'ntfy') { $Cfg.ntfy } else { $null }
     $uc = Get-ChatqUsageAlertConfig $Cfg
+    $tc = Get-ChatqTaskAlertConfig $Cfg
     $qh = Get-ChatqQuietHours $Cfg
     $urgent = if ($Cfg.PSObject.Properties['quietHours'] -and $Cfg.quietHours -and $Cfg.quietHours.PSObject.Properties['urgent'] -and $null -ne $Cfg.quietHours.urgent) { @(@($Cfg.quietHours.urgent) | ForEach-Object { [string]$_ }) } else { @('failed') }
     $say = if ($join -and $join.PSObject.Properties['say'] -and $null -ne $join.say) { @(@($join.say) | ForEach-Object { [string]$_ }) } else { @() }
@@ -549,6 +550,7 @@ function Get-ChatqPhoneSetupRead {
         command = $(if (& $has $Cfg 'command') { [string]$Cfg.command } else { '' })
         commandLinks = [bool]((& $has $Cfg 'commandLinks') -and $Cfg.commandLinks -eq $true)
         usage = [bool]$uc.Alerts; usageAt = (@($uc.At) -join ', '); reset = [bool]$uc.Reset
+        tasks = [bool]$tc.Alerts; taskMin = [string]$tc.MinSeconds
         quietHours = [bool]$qh
         from = $(if ($qh) { $qh.Text.Split('-')[0] } else { '00:00' })
         to = $(if ($qh) { $qh.Text.Split('-')[1] } else { '07:00' })

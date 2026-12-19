@@ -184,6 +184,7 @@ function Write-ChatqWatchLog {
     catch {}
 }
 
+# Deferred: DEFERRED.md "The Antigravity block reads the overlay's figure"
 function Update-ChatqBlock {
     # re-read when a lane is free again - at most every 10 minutes while
     # waiting, since it means reading the tails of 30 transcripts
@@ -191,10 +192,12 @@ function Update-ChatqBlock {
     $lane = Get-ChatqLane $Job
     $at = $W.scannedAt[$lane]
     if (-not $Force -and $at -and ((Get-Date) - $at).TotalMinutes -lt 10) { return }
-    # Antigravity has no limit to read - its wait is the open session's, not a
-    # block - so it only notes the look, and never reads Claude's transcripts
-    if ($Job.provider -eq 'antigravity') { $W.scannedAt[$lane] = Get-Date; return }
-    $b = if ($Job.provider -eq 'codex') { Get-ChatqCodexBlock $Job.home } else { Get-ChatqClaudeBlock $Job.home }
+    # Antigravity leaves no transcript or rollout with a limit in it: its block
+    # is the weekly figure the overlay asked of agy (Get-ChatqAgyBlock), so
+    # none while the overlay is not running - and never Claude's transcripts
+    $b = if ($Job.provider -eq 'codex') { Get-ChatqCodexBlock $Job.home }
+    elseif ($Job.provider -eq 'antigravity') { Get-ChatqAgyBlock (Read-ChatqOverlayUsage) (Get-Date) }
+    else { Get-ChatqClaudeBlock $Job.home }
     # a record written before a probe that said "allowed" is history, not a
     # wall - the limit was lifted early, or extra usage carries the account
     $ok = $W.lastAllowed[$lane]
@@ -273,6 +276,7 @@ function Test-ChatqOutageOver {
     return $false
 }
 
+# Deferred: DEFERRED.md "The Antigravity block reads the overlay's figure"
 function Confirm-ChatqAllowed {
     # A probe, unless one with this job's model and account said "allowed" in
     # the last three minutes. The model is part of the key: a weekly limit can
@@ -329,7 +333,9 @@ function Confirm-ChatqAllowed {
     if ($r.Limited) {
         $until = $r.Until
         if (-not $until) {
-            $b = if ($Job.provider -eq 'codex') { Get-ChatqCodexBlock $Job.home } else { Get-ChatqClaudeBlock $Job.home }
+            $b = if ($Job.provider -eq 'codex') { Get-ChatqCodexBlock $Job.home }
+            elseif ($Job.provider -eq 'antigravity') { Get-ChatqAgyBlock (Read-ChatqOverlayUsage) (Get-Date) }
+            else { Get-ChatqClaudeBlock $Job.home }
             if ($b) { $until = $b.Until }
         }
         if (-not $until -or $until -le (Get-Date)) { $until = (Get-Date).AddMinutes(15) }

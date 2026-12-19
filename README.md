@@ -324,12 +324,21 @@ checked for: delete one after its turn ends.
 
 The chats of Antigravity's CLI, `agy` (`~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`),
 are found by `chatfind`, listed by `chatproviders` and `chatdigest`, with
-`-Provider antigravity` to narrow any of them. They are not deleted or
-archived: `chatrm` and `chatarchive` keep one and say "delete
-it in agy: `agy conversations clean <id>`", then name the chat's
-`brain\<id>` folder to delete after it: agy's clean leaves that folder, and
-chatq goes on listing the chat from it. A chat's title is the one agy
-gave it, else its first prompt (a `--mode plan` chat's `/plan ` is left off);
+`-Provider antigravity` to narrow any of them. `chatrm` deletes one through
+agy, and `chatarchive` keeps one (an Antigravity chat is never archived).
+`chatrm` runs `agy conversations clean --yes <id>`, which deletes the chat's
+`.db` but leaves its `brain\<id>` folder, the one chatq lists the chat from;
+chatq then deletes that folder too, and says `deleted`. It keeps the chat,
+with its reason, where agy has it open (`open in agy - close it there
+first`), where chatq cannot tell whether it does, where there is no `agy`,
+where agy exits with an error (chatq says only the exit code, never agy's own
+words, which can hold a path or a name), where agy answers but leaves the
+`.db`, and where the folder is not exactly the one agy lays out
+(`brain\<id>` with a GUID name, beside a `conversations` folder). A chat agy
+has already cleaned ("not found") loses only its folder, so `chatrm` again
+finishes one that said `LOCKED` because a process held its transcript. A
+chat with a prompt queued for it is kept as any chat is (`-DropJobs`). A
+chat's title is the one agy gave it, else its first prompt (a `--mode plan` chat's `/plan ` is left off);
 its folder is the first one `conversation_summaries.db` names, else the one
 `cache/last_conversations.json` says it was last in. That db is read through
 Windows' own `winsqlite3.dll`, from a copy under `data/` that is deleted at
@@ -389,10 +398,27 @@ once chatq has the id`). As for a Claude one: the editor without
 alone, and not one `-New` for two providers. The console's and the
 phone's **+ New chat** stay Claude's.
 
-**Not yet:** usage and limits, deleting through agy, and the sidebar's
-own chats (docs/antigravity-spec.md rounds R4
-and R5). The phone lists no Antigravity chat to open; a queued
-Antigravity job shows in its queue.
+**Usage and its limit.** The overlay asks `agy usage --json` for the
+week's figure: no model turn, no chat, about 5 seconds. It shows as
+`Antigravity week 10%` among the usage lines, and as a gauge with an `Ag`
+mark while an Antigravity chat is open or its week was spent within the
+last 5 hours, in the sidebar too ([the overlay](#the-overlay)). A
+queued Antigravity job waits while that week is used up: `chatqlist` and
+the board read `Antigravity limited until Thu 18:00 (weekly)`, and it goes
+a minute after the reset. The [usage reserve](#a-usage-reserve) holds it
+too, on the `week` share. This needs the overlay running and its figure
+under 30 minutes old: with the overlay closed nothing is held, and a run
+that hits agy's limit fails as before, with agy's own words. agy's limit,
+sign-in and 429 texts have not been seen yet, so a run that ends that way
+is not read as limited.
+
+**Not yet:** the sidebar's own chats, which keep their conversations in the
+hub store (`~/.gemini/antigravity/`) and are not listed, queued or
+deleted (docs/antigravity-spec.md round R5, its
+other half); the overlay's delete chip for an Antigravity chat; and
+Antigravity in `chatqlist`'s, the phone's and the alerts' usage line (the
+overlay's gauge and the block only). The phone lists no Antigravity chat to
+open; a queued Antigravity job shows in its queue.
 
 ### Ghosts
 
@@ -786,7 +812,8 @@ queued jobs, auto-continues among them, wait while a window has used
 its share: with `5h=20`, a job waits once the 5-hour window is at 80% or
 more, until a minute after that window resets. `chatqlist` says why:
 `17:01 (keeps 20% of 5h)`. Only the 5-hour and the weekly window count,
-not a model's own week. A job sent now from the console or the panel
+not a model's own week; for an Antigravity job, `week` is agy's weekly
+bucket. A job sent now from the console or the panel
 still goes; `chatqrun -Now` does not lift the reserve, but
 `chatq -Reserve off` does.
 
@@ -816,7 +843,9 @@ reserve lets a job go with no figure and this does not: with the overlay
 closed, or its figure stale or over 30 minutes old, or no 5-hour window
 ahead, the job waits, `chatqlist` says why, and chatq looks again every
 5 minutes. It never runs blind. Claude chats only: a Codex job is
-refused, as Codex's limit is not read here. The minutes are read from
+refused, as Codex's limit is not read here, and so is an Antigravity one
+(`-New -Provider antigravity -WhenSpare` says "nothing queued"; before
+1.6.7 it ran at once instead). The minutes are read from
 the line as typed, so a call from a splat or a wrapper has none to read
 and gets 30, and says so. Both watchers hold it alike
 ([Get-ChatqSpareHold](src/queue.ps1),
@@ -1267,7 +1296,7 @@ card, **Don't continue** in the console, **Don't continue** on the phone, or
   minutes past the reset, and its card says so all the time. Anything you
   send first makes it skip. Then the run takes the chat's tab's place, as
   any queued prompt's does ([the handover](#a-queued-run-takes-the-tabs-place)) -
-  and waits while that tab is in front of you.
+  and waits only while that chat's turn is under way.
 - **Plan mode, or bypassPermissions:** it continues in the mode the chat was
   in. `reply.maxMode` does not apply - no reply is involved.
 - **Two that fail in a row** - each giving up after `maxRetries` tries that
@@ -1478,27 +1507,69 @@ you can answer an alert from the phone.
 
 **The setup window.** `chatnotify -Setup` opens all of it in one window -
 also **Phone alerts...** in the overlay's tray menu, and **Chat Manager:
-Phone alerts...** in VS Code's command palette:
-- **Join:** paste the API key from <https://joinjoaomgcd.appspot.com> (the
+Phone alerts...** in VS Code's command palette. Three tabs under the title,
+**Connections | Replies | Alerts**, show one group at a time; it opens on
+Connections every time:
+- **Connections:** the services you connect once, in four short blocks
+  (JOIN, NTFY, CLOUDFLARE RELAY, COMMAND), each caption beside its box.
+  **JOIN:** paste the API key from <https://joinjoaomgcd.appspot.com> (the
   **Join API** button) - the key alone, or the whole push URL that page
   shows, whose key and device are taken out of it. **Find devices** (or
   Enter in the key box) asks Join which devices the key has, with Join's
-  groups after them - all phones, all Android, every device. Pick one, then
-  **Send test**.
+  groups after them - all phones, all Android, every device, in the
+  **Devices** list beside it. Pick one, then **Send test**. **NTFY:** a
+  topic, server and token. **CLOUDFLARE RELAY:** the **Worker** box
+  (the relay for the phone's sends, set up under Pairing). **COMMAND:** your own PowerShell command,
+  run for every alert, and whether it is given the reply link too.
 - **Replies:** **Reply from the phone** - ticked on a first setup, so
   **Save** also sends the pairing alert once Join is set; untick it for
-  alerts only, and it stays off - **Pair phone**, a line saying which phone
-  is paired (or that taps on alerts open nothing until one is) and how long
-  the watcher listens, and the answers to a pairing, each with **Confirm**
-  ([Pairing](#pairing)).
-- **What reaches the phone:** a box per event; **Quiet while I use this PC
-  for** *n* minutes; **Chats I run myself, when I'm away**
-  ([below](#chats-you-run-yourself)); **Desktop toast**.
-- **Other channels**, folded away: an ntfy topic, server and token, and
-  your own command.
-- **Read aloud** under Send test, **Quiet hours** with what still comes
-  through, **Usage at** *n* % and **When a limit resets** - the four
-  features below.
+  alerts only, and it stays off. Under it the pairing row: a line saying
+  which phone is paired (or that taps on alerts open nothing until one is)
+  and how long the watcher listens, with **Pair**, **QR** and **Forget**
+  icons, and the answers to a pairing, each with **Confirm**
+  ([Pairing](#pairing)). Then a **Phone may** list - **Approve tool calls
+  from the phone**, **Answer Claude's questions from the phone**, **Show
+  Claude's whole answer on the phone**, **Let the phone queue to any chat,
+  or start one** - then **Pair at once when only Join carries the pairing
+  alert** and **Listen all the time**, and last **Open in VS Code via
+  tunnel**, the name of this PC's VS Code tunnel.
+- **Alerts:** one list of the events, then **Read aloud**
+  ([below](#read-aloud)); **Quiet while I use this PC for** *n*
+  minutes; **Send even while I use this PC**; **Quiet hours** with what
+  **Still send**; **Usage at** *n* % - one box per threshold, up to three,
+  each with an x to remove it (once there are two) and a + to add one
+  ([usage heads-ups](#usage-heads-ups)); **VS Code tasks over** *n* **s**
+  ([VS Code tasks](#vs-code-tasks)); and an **Also alert on** list -
+  **Chats I run myself, when I'm away** ([below](#chats-you-run-yourself)),
+  **When a limit resets with prompts queued**, **Desktop toast**.
+
+**Devices**, **Read aloud**, the events, **Still send**, **Phone may** and
+**Also alert on** are lists: the box shows what is chosen (`none`, the
+names, or `all`; `nothing` for the last two, and short words such as `tool
+calls, questions` for Phone may) and a click, or Space, Enter or Down on
+it, opens the list, where a click or Space ticks a line and Esc or a click
+outside closes it. A switch's longer explanation is in its tooltip, a
+Phone may or Also alert on row's in the row's.
+
+**Tabs and dots.** A tab with a change not yet saved shows a small dot after
+its name; a tab holding a field in error (one a refused Save named, or a
+warning already on screen: plain http for the ntfy server, a bad reply
+relay) shows the dot in the error colour.
+Ctrl+Tab and Ctrl+Shift+Tab (or Ctrl+PageDown and Ctrl+PageUp) cycle the
+tabs from anywhere; the strip is one Tab stop, Left and Right move between
+the tabs, and Tab then walks only the shown tab, then the footer. The window
+is as tall for every tab, so it does not jump. A refused Save, or anything
+that sends you to a field, first shows the tab that holds it, then puts the
+cursor in it.
+
+**Two settings start ticked on a first setup:** **Pair at once when only
+Join carries the pairing alert** and **Send even while I use this PC**.
+"First setup" means no Join key, no ntfy topic and no command yet (Pair at
+once also needs that replies were never chosen); a config with any of the
+three keeps what it has - an absent setting stays off - and `-TrustJoin` and `-WhilePresent` themselves still default to off.
+They reach `data/config.json` with the first Save that writes anything.
+With no channel set, a box you untick and save alone is ticked again when
+the window next opens.
 
 **Save** (Ctrl+S) writes `data/config.json` through the same code as the
 switches below, so the two never disagree. **Send test** saves first, and
@@ -1510,12 +1581,14 @@ switches that do the same.
 **The window.** The window is drawn by `chatq-overlay.exe`
 (`chatq-overlay.exe --phone <data>`), with every control above and four
 things more (it replaced an older WPF window, removed in 1.5.7):
-- **QR code**, beside **Pair phone**: saves, then draws the pairing link
+- **QR code**, beside **Pair phone** (a QR mark and a link, their
+  tooltips naming them): saves, then draws the pairing link
   for the phone's camera under the Pair row, with `scan it with the
   phone's camera by 14:32, then Pair on the page that opens` ([By QR
   code](#by-qr-code));
-- **Forget phone** (with a **Forget** / **Keep** question first) and
-  **Cancel pairing**, in the same row ([Forget and cancel](#forget-and-cancel));
+- **Forget phone**, a bin (with a **Forget** / **Keep** question first),
+  and **Cancel pairing**, an x, in the same row; their tooltips name them
+  ([Forget and cancel](#forget-and-cancel));
 - a countdown, `14:59 left to answer`, while a pairing waits, and after
   it `the pairing ran out at 14:32 - nobody confirmed`;
 - a check, 20 seconds after a pairing starts, that something on this PC
@@ -1583,7 +1656,8 @@ still works and does the same.
 | `-CancelPair` | end a pairing that waits: its alert or QR code stops working now; a phone that is paired stays |
 | `-TrustJoin on\|off` | pair at once, no code, when Join alone carries the pairing alert - trusts Join's servers with control of the PC ([why](#pairing)); off by default |
 | `-ReplyPage <https URL>` | serve the reply page from a copy of your own; `''` for the default again |
-| `-UsageAt 75, 90` `-UsageAlerts on\|off` `-UsageReset on\|off` | [usage heads-ups](#usage-heads-ups): the thresholds, and the alerts around a reset |
+| `-UsageAt 75, 90` `-UsageAlerts on\|off` `-UsageReset on\|off` | [usage heads-ups](#usage-heads-ups): the thresholds (up to three), and the alerts around a reset |
+| `-TaskAlerts on\|off` `-TaskMinSeconds <n>` | [VS Code tasks](#vs-code-tasks): an alert when a task ends; on by default, for a task that ran 30 seconds or more (0 to 86400) |
 | `-QuietHours 00:00-07:00\|off` `-Urgent failed, 'needs input'` | [quiet hours](#quiet-hours), and what still comes through; `-Urgent none` for nothing |
 | `-Reping <min>\|off` | [a second alert](#a-second-alert-for-a-question-left-waiting) for a queued job left needing your answer, 15 to 720 minutes after it stopped, and a last one as long after that; `off` by default |
 | `-Say 'needs input', failed` `-SayLanguage auto\|en\|ko\|<code>` | [read aloud](#read-aloud) on the phone, through Join; `-Say none` for nothing |
@@ -1635,11 +1709,11 @@ than before.
 |---|---|---|---|
 | `started` | ▶️ | 0 | chat, mode, first line of the prompt; `open in VS Code: do not type in it until done` when a view of the chat is still open beside the run, `open in a terminal too: do not type there until done` for a terminal's ([the handover](#a-queued-run-takes-the-tabs-place)) |
 | `needs input` | ❓ | 2 | chat, what was denied, the end of the reply; for a chat you run yourself, what it waits for and its folder |
-| `done` | ✅ | 1 | chat, how long, the end of the reply (`asks:` when it ends on a question) |
-| `failed` | ❌ | 2 | chat, why — including a refused login, in the CLI's own words, or giving up. `folder gone - moved or renamed? queue it again` is always sent, even at the PC or in quiet hours: the job never runs in another folder, and the job's reason names the one the chat works in now |
+| `done` | ✅ | 1 | chat, how long, the end of the reply (`asks:` when it ends on a question). Or [a VS Code task](#vs-code-tasks) that exited 0: `Try finished, 2m 14s · folder` |
+| `failed` | ❌ | 2 | chat, why — including a refused login, in the CLI's own words, or giving up. `folder gone - moved or renamed? queue it again` is always sent, even at the PC or in quiet hours: the job never runs in another folder, and the job's reason names the one the chat works in now. Or [a VS Code task](#vs-code-tasks) that exited with another code: `Package failed, exit 1, 41s · folder` |
 | `limited` | ⏸️ | 0 | the limit came back mid-run; when it continues. Or a chat you run yourself the limit cut off, and when [auto-continue](#auto-continue) continues it - in place of its `done` |
 | `overloaded` | ⚠️ | 0 | a 529, or a Codex 5xx or "at capacity"; what status.claude.com says, for Claude; a reminder after 6 h |
-| `waiting` | ⏳ | 0 | a queued prompt's chat has been busy for 2 h - or held by an agent or workflow it started, or by its tab in front of you; chatq waits until it is free |
+| `waiting` | ⏳ | 0 | a queued prompt's chat has been busy for 2 h - or held by an agent or workflow it started, or by its tab in front of you in a window older than 1.6.10; chatq waits until it is free |
 | `test` | 🔔 | 1 | `chatnotify -Test` or the window's **Send test** |
 | `reply` | 💬 | 1 | the PC's answer to a reply from the phone, or to a pairing |
 | `pair` | 🔗 | 2 | the pairing push |
@@ -1941,7 +2015,7 @@ resets 13:00 · auto-continue queues it` - with the overlay running or not.
 **The PC has to be listening.** It reads the phone while an alert is out,
 as for a reply - usually the case while you are away and chats finish. For
 any time, `chatnotify -Listen always`, or **Listen all the time** in the
-setup window: while a phone is paired, one hidden PowerShell stays running
+setup window (Replies tab): while a phone is paired, one hidden PowerShell stays running
 (about 60-120 MB) and asks ntfy.sh every 20 s - every 6 s for two minutes
 after the phone asked for something. It never keeps the PC awake: a
 sleeping PC answers when it wakes, if the board's ask is under 10 minutes
@@ -2012,8 +2086,8 @@ listens on the PC, which suits a locked-down workplace PC.
    tools/relay/worker.js, and Deploy.
 4. Open the Worker's address, `https://chatq-relay.<sub>.workers.dev`:
    it answers `{"error":"not found"}`, which is right.
-5. Put that address in the setup window's **Reply relay** box (under
-   the VS Code tunnel box) and Save, or run
+5. Put that address in the setup window's **Worker** box (Connections tab,
+   under CLOUDFLARE RELAY) and Save, or run
    `chatnotify -Relay https://chatq-relay.<sub>.workers.dev`. Then pair
    the phone again (`chatnotify -Pair` says "the phone talks to the
    relay"); while a phone is paired, the window and `-Relay` both say
@@ -2031,6 +2105,15 @@ keeps nothing and holds no secret, and sees the same sealed text ntfy.sh
 does. A login in front of it (Cloudflare Access) would stop the page,
 which sends none. Its worst case is someone spending the day's free
 requests, which stops replies until the next day.
+
+To update it (a new chatq may change `worker.js`; the changelog says
+so): Workers & Pages, your Worker, **Edit code**, paste the new file,
+Deploy; its **Deployments** list shows the new version's time. ntfy.sh
+limits requests by address, and every Worker calls it from addresses
+Cloudflare shares among its customers, so other people's traffic could
+slow yours. The page then says "<host> is rate limiting - wait a minute
+and try again", and the Worker's **Metrics** count its answers by
+status: a 429 there is ntfy.sh's limit. Nothing on the PC sees it.
 
 ### The whole PC in VS Code, through a tunnel
 
@@ -2056,8 +2139,8 @@ on this PC, tell chatq its name:
 chatnotify -Tunnel my-pc      # the name code tunnel gave this PC; -Tunnel off takes it away
 ```
 
-The setup window has it too: **VS Code tunnel on this PC**, under
-Replies; emptied, it is off.
+The setup window has it too: **Open in VS Code via tunnel**, last on the
+Replies tab; emptied, it is off.
 
 The board's foot then has **Open in VS Code**, which opens
 `https://vscode.dev/tunnel/my-pc` in a new tab. Each project's header
@@ -2097,7 +2180,7 @@ does the quick thing, and the link is one tap to the rest.
 A queued Claude run that meets a permission prompt - a `git push`, an edit
 outside what its mode allows - used to be told no, and the job parked as
 `needs input` until you were back. With `chatnotify -Permit on`, or
-**Approve tool calls from the phone** under Replies in the setup window,
+**Approve tool calls from the phone** in the Replies tab's **Phone may** list,
 the run asks the phone instead and waits:
 
 1. A 🔐 `permission` push, titled with the chat: `permission · #12 asks
@@ -2194,8 +2277,8 @@ transcript, as the overlay already does:
   whenever you look.
 
 **Answering it** is on by default (since 1.2.3; `chatnotify -Ask off`, or
-**Answer Claude's questions from the phone** under Replies in the setup
-window, turns it off). It needs replies on, a phone paired, and Join, ntfy
+**Answer Claude's questions from the phone** in the Replies tab's **Phone may**
+list, turns it off). It needs replies on, a phone paired, and Join, ntfy
 over https or a command given the link (`-CommandLinks on`) to carry it.
 Answer in the question's card, not in the Send box below it: that box
 queues a new prompt, and one sent behind a question asks again before it
@@ -2312,7 +2395,8 @@ show is someone else's. `-Confirm` refuses a code two answers share - pair
 again then.
 
 **Skipping the code: `-TrustJoin on`.** `chatnotify -TrustJoin on` (or the
-window's **Pair at once when only Join carries the pairing alert**) skips
+window's **Pair at once when only Join carries the pairing alert** on its
+Replies tab, ticked on a first setup) skips
 the code, only when the pairing alert went through Join alone: no ntfy topic
 and no command carried it. The first answer to it is then paired at once,
 with nothing to compare or type. The trade: you trust Join's servers, and
@@ -2353,7 +2437,7 @@ before still works - and `chatnotify -Pair` sends the push instead. A window
 shorter than the code draws it anyway, with a line to zoom out. The camera
 opens the phone's default browser: if the key lives in another browser,
 open the page in that one, or taps on alerts there say `unpaired`. The
-setup window has a **QR code** button that
+setup window has a **QR code** button (the QR mark) that
 draws the same code in the window, with no console needed.
 
 #### Forget and cancel
@@ -2371,7 +2455,8 @@ stop working now, and the answers waiting for confirmation go. A phone that
 is paired stays; one that was replaced when the pairing started is not
 brought back, so with no phone paired replies are closed until you pair
 again. It prints `pairing cancelled` or `no pairing was waiting`. In the
-setup window these are **Forget phone** and **Cancel pairing**.
+setup window these are **Forget phone**, the bin, and **Cancel pairing**,
+the x, in the Pair row.
 
 **Pairing again replaces this PC's pairing.** Each `-Pair` makes a new reply
 topic and drops the old phone's key at once, so the pairing the phone had
@@ -2447,7 +2532,7 @@ chat's own VS Code window included. A `done` that finished while you were
 still at the PC is not news by then, and is dropped; one that finished after
 you left goes as soon as you count as away. With `quietMinutes` 0 you never
 count as away, so none go - unless `phoneWhilePresent` is on. `"phoneWhilePresent": true` in `config.json`
-- or **Send even while I use this PC** in `chatnotify -Setup`, or
+- or **Send even while I use this PC** in `chatnotify -Setup` (Alerts tab; ticked on a first setup), or
 `chatnotify -WhilePresent on` - sends them at the PC too, as soon as they
 happen - being at the PC is not watching that chat. It opens the phone gates only (these, the reset ask,
 and chatq's own job alerts); a window still reloads only once you are
@@ -2487,7 +2572,7 @@ then `chatoverlay`, once. The alert is written to `data/outbox/` and a
 hidden process sends it, so the panel waits on no network; `data/logs/outbox.log` says what became of each,
 and one not sent within 30 minutes is dropped.
 `chatnotify -LiveAlerts off`, or **Chats I run myself, when I'm away** in
-the window, keeps the phone to what chatq runs.
+the window's **Also alert on** list, keeps the phone to what chatq runs.
 
 ### Usage heads-ups
 
@@ -2502,8 +2587,17 @@ Three alerts under one event, `📊 Mk.5 · usage`:
 - **Threshold** comes from [the overlay](#the-overlay), which already asks
   for the usage every few minutes - so Windows, with the overlay running;
   `chatnotify` says when it is not. Up to three thresholds (`-UsageAt 75,
-  90`); at 95% with both new, one alert says 95%. A figure that is stale,
-  over 30 minutes old, or of a window already limited never alerts.
+  90`, or the **Usage at** boxes in the Phone alerts window's Alerts tab:
+  a + adds a box, the x on a box removes it, at three the + goes); at 95%
+  with both new, one alert says 95%. A figure that is stale, over 30
+  minutes old, or of a window already limited never alerts.
+- **The character** says a line at the same thresholds, with or without
+  the phone: the skin event `u90` when a window passes the highest
+  threshold set, `u75` when it passes a lower one, each once a window and
+  only the highest crossed in one look (docs/skin-pack.md). It follows
+  `usage.at` alone, so `-UsageAlerts off` does not silence it, and with
+  the default `[90]` there is no 75% line: it comes only where 75 is set.
+  Like the character's other lines it is written to `data/logs/lines.log`.
 - **Soon** and **reset** come from the watcher, on every OS. Soon goes only
   for a wait that was 30 minutes or more: the 15 minutes the watcher
   guesses when a check gives no reset time is not a reset. **Send now** on
@@ -2516,6 +2610,44 @@ Three alerts under one event, `📊 Mk.5 · usage`:
 - A `phoneEvents` list gets them only once `usage` is in it (`-Events`, or
   the window's **usage** box). `-UsageAlerts off` stops the thresholds,
   `-UsageReset off` the other two.
+
+### VS Code tasks
+
+A task from `tasks.json` (this repo's Try, Package, Publish) that ends
+alerts like a chat finishing: exit 0 is `done` (`Try finished, 2m 14s ·
+Chat-Session-Agent-Mk5`), any other code `failed` (`Package failed, exit 1,
+41s · Chat-Session-Agent-Mk5`). It goes the way every alert does - toast,
+phone, your command, `alerts.log` - and meets the same gates: the events
+list (`done` and `failed`), quiet while you are at the PC, quiet hours
+(`failed` is urgent by default).
+
+- **Nothing for** a task you stopped (or ended with Ctrl+C), a background
+  task (`isBackground`), or one that ran under the minimum: **30 seconds**,
+  `chatnotify -TaskMinSeconds 60` (0 to 86400), or the **VS Code tasks over**
+  *n* **s** row in the Phone alerts window's Alerts tab. `-TaskAlerts off`,
+  or untick the row, stops them all. The minimum and the switch are read
+  when the alert is sent, so a change needs no reload.
+- **The text** is the task's name (its codicon, as in `$(beaker) Try`, is
+  left out), its workspace folder, the run time and the exit code. A task's
+  terminal output is not available to an extension, so none of it is in the
+  alert. A task that only depends on others (Try runs `Try build`) alerts
+  under its own name. VS Code does not say which task depends on which, so
+  when background tasks have started since such a task began (a `Dev` over
+  two watchers, open for hours), it is not taken as the name of whatever
+  ends meanwhile: that task alerts under its own name and run time (but a
+  `Try` run while a watcher that started after it is open then alerts as
+  `Try build`).
+- **How it gets there.** The extension writes a small file in
+  `data/task-alerts/` when a task ends, and the overlay's once-a-minute
+  extras pass sends it (so up to a minute late) and deletes it first, so it
+  goes once. It is a file because Try restarts the overlay: the alert is
+  sent when the overlay is back. One that waits over 30 minutes is dropped
+  (`data/logs/overlay.log` says so), and turning the alerts on later sends
+  no old ones.
+- **Limits.** Windows only, with the overlay running (`chatnotify` says when
+  it is not) and a chatq `data/` folder; a task that started before the
+  window's extension loaded, or in a window that then reloaded (as Install
+  does), has no alert. The run time is wall-clock, so a sleeping PC counts.
 
 ### Quiet hours
 
@@ -2668,15 +2800,22 @@ Windows no wider than a chat's tile, about 150 units:
   its percent, amber or red as Claude's own usage view would colour it -
   red at the limit, faint for a figure gone stale - and no words. Over
   them a thinner line fills as the time to the next
-  reset (the 5h window's or the week's, whichever comes first) runs out,
-  in Character view's EXP colour. Rest the
+  reset runs out (the 5h window's while one is ahead, else the week's in its
+  last 5 hours, on the 5h's scale - none, no line, with the 5h fully
+  available; a provider with no 5h window counts to the week's), in
+  Character view's EXP colour. Rest the
   pointer on it and its card comes up: the usage line, numbers alone -
   each window's percent, when one resets (the latest of a window at its
   limit, else the 5h one) and when the figure is from. With two providers
-  open, a mark at the left says whose: `Cl`, `Cx`, `Cp`. The panel shows
-  only the providers with a chat or job open now: Claude's while any chat
-  is, Codex's while a Codex job is queued or runs, and Copilot's, which has
-  no rows, not at all - collapsed too. On macOS and in `chatoverlay -Print` it
+  open, a mark at the left says whose: `Cl`, `Cx`, `Cp`, `Ag`. The panel shows
+  the providers with a chat or job open now - Claude's while any chat
+  is, Codex's while a Codex job is queued or runs, Antigravity's while an
+  Antigravity chat is open (a week row and no 5h one) - and any provider
+  whose usage was spent within the last 5 hours, wherever:
+  claude.ai in the browser, the Antigravity sidebar, another PC on the same
+  account (the overlay notes when a window's percent rose, in
+  `data/overlay.json`'s `header.usage[].spentAt`). Copilot's has no rows,
+  so it shows only when its usage was spent lately - collapsed too. On macOS and in `chatoverlay -Print` it
   is a line each, `Claude  5h 41% · week 74% · Fable week 2%   22:22`,
   ending with when its figure is from; the window you wait on says when it
   resets - `5h 100% resets 13:00` - the latest reset of those at their
@@ -2903,6 +3042,14 @@ console shows, the settings box is open, a slider or a drag has not come
 to rest, an open is under way, or a full screen holds it off: it waits for
 those to end.
 
+**A hide lasts until the overlay starts again.** The tray's Hide and the
+hotkey keep the panel away while the overlay runs. A fresh start - a
+sign-in, `chatoverlay`, a restart of the PC - always shows it, whatever
+was hidden before. An update's restart, which is no start of yours, keeps
+the hide: the overlay that restarts leaves a `handoff` time in
+`data/overlay-state.json`, and the next one keeps the hide only if that is
+under 2 minutes old.
+
 **It steps aside for a full screen** on Windows: while a full screen app,
 a game or a presentation has the screen - what Windows holds its own
 notifications back for - the panel hides, and comes back once it ends.
@@ -3101,7 +3248,8 @@ clicked.) From the click on, till the open ends, the row's mark (a
 Recent line's dot) is a turning wheel in Panel view, hovered or not, and a
 line in the strip above the panel says on its card - and
 the chat's own card says too -
-`opening '<title>'`, then `now tracking '<title>'` for 5 s, or
+`opening '<title>'`, then `now tracking '<title>'` for 5 s (its window
+left behind others too: that is no warning), or
 why not, in amber, for 20 s - held, a terminal's, no `code`, a crash of the
 open's own PowerShell (its exit code), no answer in 60 s. Under every
 row, no row moves as it comes and goes - a second click lands where the
@@ -3302,7 +3450,10 @@ without the typing. The first
 click only asks: the bin turns red and **sure?** shows beside it for 4
 seconds, and a second click on it deletes the chat and what it leaves
 behind, as `chatrm` does. The second half of a double-click is no answer.
-On a chat at work, waiting on you, open in a terminal, or with a queued
+In the console the bin stays where it was clicked: **sure?** shows on its
+side away from the row's edge, and **Delete** on the chat the keys stand
+on does what a click on its bin does, twice to delete (a held key is one
+press). On a chat at work, waiting on you, open in a terminal, or with a queued
 prompt running in it, the bin is faint and takes no click - it stays in
 its place, so it never moves. It is asked
 again as the click lands: a chat that started working since, or that a
@@ -3723,7 +3874,9 @@ lines in Panel view and folded is on; then the line shows in a card
 beside the panel, toward the screen's middle, in the panel's frame with
 its words only, every turn at once, one under the other, the card as tall
 as they take (a click puts it away), and the strip's line steps aside
-while it shows.
+while it shows. The card keeps a line for its reading time, 30 s at the
+most: one about a chat that waits goes back to the strip's line after
+that, and stays there until the chat moves on.
 The words are
 your picked skin's voice, though everything else in Panel view stays the
 built-in's, and they can name your chats.
@@ -3765,8 +3918,10 @@ the rest. **The gauges** are at the top left: one
 card per provider with usage, Claude's first, stacked edge to edge. A
 card has a bar per window, its words at its right: a grey line on top,
 the **EXP** line, lit cyan by the share of the 5 h window gone
-(`resets at 10:53`; when the week resets first, it counts to the
-week's). When that reset comes the badge levels up as the game's does: it punches, its
+(`resets at 10:53`; the 5 h reset while one is ahead, else the week's
+only in the week's last 5 h, still on the 5 h scale, and no line - the
+5 h fully available - otherwise; with no 5 h window, Antigravity's, the
+week's reset on the week's scale). When that reset comes the badge levels up as the game's does: it punches, its
 letters give way to a rising white chevron, then it floods cyan with
 its letters dark, and after about 7 s fades back; a red bar with a cut corner,
 **health**, the 5 h window's share left (`5H 70%`); a row of 36 teal pips,
@@ -3958,7 +4113,15 @@ data folder (the shape is in docs/skin-pack.md, `tokens`). A model with no
 price leaves its period's cost unsaid, and a prices.json that does not
 parse leaves every cost unsaid until it is fixed. Unasked, the character
 also says the day's first figure, a heavy day (twice the rest of the week's
-mean day) and the day's end, each at most once a day.
+mean day) and the day's end, each at most once a day. A skin pack's small
+talk can name the same figures at random moments (docs/skin-pack.md,
+`talk[]`).
+
+Every line the character says by itself or at a poke is written to
+`data/logs/lines.log`: the day and time, the skin and its version, the
+event (`talk` for small talk) and the words as shown. Past 1 MB it is
+erased and begun again. The words can name a chat by its title; a talk opened by a click
+is not logged.
 
 **How live "live" is.** Claude Code caches its usage in `~/.claude.json`, but
 only when a window opens its usage view. So that copy can be hours old: on the
@@ -4021,6 +4184,25 @@ sees a token. With no `gh`, or one not logged in (`gh auth login`), there is
 simply no Copilot line; `chatoverlay -CopilotUsage off` stops asking. That
 endpoint is GitHub's own, not a documented one, so it may change under it.
 
+Antigravity's comes from its CLI: `agy usage --json`, every 15 minutes
+(three times `usageSeconds`, which is 300), again once the bucket's reset
+has passed, and on refresh. It starts no model turn and no chat, and agy
+uses its own login, so the overlay never sees a token. Only the weekly
+bucket is kept, as `week`; the figure is the percent used (100 less the
+percent left) and the reset, to the nearest minute. The overlay reads
+nothing else of agy's answer (no chat names or ids) and logs only a fixed
+word: with no `agy` there is no line and nothing logged, and the next look
+is 30 minutes away; a failure holds the next ask for 2, 4, 8, 16, then
+30 minutes (Codex's steps) but never asks sooner than the 15 minute
+cadence, so the gaps are 15, 15, 15, 16, then 30 minutes. It logs
+`antigravity usage: agy did not start`, `agy gave no answer in 20 s`,
+`agy exited <n>` or `no usage in its answer`, never agy's own text. A stuck agy is ended with its whole process tree after 20
+seconds. The agy is the one in `CHATQ_ANTIGRAVITY`, else
+`~/.gemini/bin/agy.exe`. `chatoverlay -AntigravityUsage off` never starts
+it, and ends an ask already out. The same figure is what holds a queued
+Antigravity job when the week is used up ([Antigravity CLI
+chats](#antigravity-cli-chats)).
+
 **What it costs.** One process, `chatq-overlay.exe`, which starts itself
 again at 100 MB unless `overlay.restartMB` says otherwise (the PowerShell
 host's 250 to 290 MB and 5% of a core, on macOS still, are the old figure).
@@ -4030,8 +4212,8 @@ where it last stopped. The first look at a 20 MB chat reads the last 256 KB.
 Settings live in `data/config.json` under `overlay`. `chatoverlay -Theme`,
 `-Opacity`, `-Width`, `-Rows`, `-Compact`, `-ChipDelay`, `-Recent`,
 `-UsageView`, `-Hotkey`, `-ConsoleHotkey`, `-AutoStart`, `-LiveUsage`,
-`-CopilotUsage` and `-CodexUsage` set theirs and apply them at once; after editing the file
-by hand, `chatoverlay -Stop` and start it again. `-Width`, `-Rows`,
+`-CopilotUsage`, `-CodexUsage` and `-AntigravityUsage` set theirs and apply
+them at once; after editing the file by hand, `chatoverlay -Stop` and start it again. `-Width`, `-Rows`,
 `-ChipDelay` and `-Recent` refuse a value out of range and save nothing
 from that line, as `-Opacity` does; one out of range in the file is held
 to the range.
@@ -4154,12 +4336,13 @@ chatoverlay -Recent 10            # ten chats not open under the rest; 0 for non
 | `liveUsage` | `true`, `false` on macOS | `chatoverlay -LiveUsage off` |
 | `copilotUsage` | `true` | `chatoverlay -CopilotUsage off`: no Copilot line, and `gh` never run for it |
 | `codexUsage` | `true` | `chatoverlay -CodexUsage off`: Codex's line only from its rollouts, and `codex app-server` never started for it |
+| `antigravityUsage` | `true` | `chatoverlay -AntigravityUsage off`: no Antigravity line, and `agy` never run for usage; a queued Antigravity job is then never held for a used-up week |
 | `serviceStatus` | `true` | Windows: the overlay asks status.claude.com (and status.openai.com with Codex installed) about every 2 minutes and shows a badge when a component chatq runs is not operational ([the badge](#a-service-incident-badge)). `chatoverlay -ServiceStatus off`: nothing is asked. Read from the file at start and whenever it changes, so the switch needs no restart |
 | `panel` | `native` | Ignored on Windows since 0.12.0, where the panel is `chatq-overlay.exe` alone ([the panel and host in Rust](#the-overlay)); macOS has no choice either. Still read from the file as before: `ps` is logged once a version as ignored |
 | `host` | `rust` on Windows, `ps` elsewhere | Windows: always the Rust host, `chatq-overlay.exe --host`; `ps` and `shadow` in the file are ignored there, with one line in `data/logs/overlay.log` a version. macOS: `ps`, PowerShell's host, the only one; anything else reads as the default |
 | `hostCheck` | `false` | With the Rust host: a PowerShell checker runs beside it (about 130 MB) and its look is compared with the host's, logged to `data/logs/overlay-check.log`. Read at start. `chatoverlay -HostCheck on` |
 | `stepPowerShell` | none | the full path to a `pwsh.exe` not on the PATH, for the host's one-minute PowerShell steps; without it, pwsh on the PATH or in its standard install, else Windows PowerShell 5.1 |
-| `usageSeconds` | 300 | how often usage is asked while a chat works - Codex's while Codex works (three times that while idle, and for Copilot); 60 at least |
+| `usageSeconds` | 300 | how often usage is asked while a chat works - Codex's while Codex works (three times that while idle, and for Copilot and Antigravity); 60 at least |
 | `memoryWarn` | 95 | 0–99; the percent of Windows' commit limit in use at which the panel and the tray say memory runs short ([it says so](#the-overlay)); 0 for never (the status box's percent is still read, and shows above 85) |
 | `leakGB` | 2 | 0–64, parts of a GB too; how much one process grows in 10 minutes before the panel and the tray say it keeps growing, memory low or not ([it says so](#the-overlay)); 0 for never |
 | `restartMB` | 300 (macOS's PowerShell host; the Rust host's, Windows, is 100 unless set) | 0–4096; the overlay's own private MB (after a compaction, for PowerShell's host) at which it starts again, given 50 MB over where the run settled and an hour up, and held 10 minutes at most by something under way ([it says so](#the-overlay)); 0 for never |
@@ -4220,8 +4403,8 @@ header moves it - press anywhere on it but its controls and drag - and the
 grip at its bottom-right corner resizes it; its size stays as it is
 until you drag its border - there is no Maximize and a double-click on the
 header does nothing. The button that goes back to the panel carries a
-restore mark, two squares stacked. The header has the panel's **Opacity**
-too, the same setting as the panel's box, and the console follows the
+restore mark, two squares stacked. The header has the panel's opacity
+slider too, with no words beside it (its tooltip names it), the same setting as the panel's box, and the console follows the
 panel's **Theme** (Dark, Light or System, chosen in the panel's menu: the
 console has no picker of its own), so it opens at the panel's opacity and
 look, and a change made in either is the other's. A console state saved
@@ -4282,8 +4465,10 @@ in Explorer with **Ctrl+V** - each becomes a chip you can × out, copied into
   or once a slot frees - a job runs beside other chats' jobs, never beside
   one on its own chat. **In turn** behind what is queued; **At**
   13:00 or **In** 2h. When is for Send alone: **Continue** and **Continue
-  all** always go ahead of the prompts waiting.
-- **Mode** and **Model** - as the chat last ran, or one of chatq's modes and
+  all** always go ahead of the prompts waiting. It is a list; with its box
+  focused, the arrow keys step it without opening it.
+- **Mode** and **Model** (**Sandbox** for a Codex chat), two lists on one
+  line - as the chat last ran, or one of chatq's modes and
   opus, sonnet, haiku for this one prompt. The line under them says what the
   mode means with nobody there to answer.
 - A line saying what **Send** will do - within seconds; once the job running
@@ -4314,14 +4499,15 @@ day, each saying where it stands (`sends 13:01`, `after #9`, `running since
 background command (since 14:02)`, `needs you - Edit denied`, `done
 12:10`). Pick one for its outcome, the reply, its last states, and what can
 be done to it now:
-- waiting - **Try now** (stop waiting for a reset), **First**, **Remove**
-  (twice, to be sure: the first click turns it into a red **Remove -
-  sure?** for 5 s, and the status line says so; a click in that time
+- waiting - **Try now** (stop waiting for a reset), **First**, **Remove**,
+  the bin (twice, to be sure: the first click turns it red with **sure?**
+  beside it for 5 s, and the status line says so; a click in that time
   removes the job - its prompt and files, never the chat - and after it,
-  it is back to **Remove**. The second half of a double-click is no
-  answer, and says so), and its prompt, editable until it sends; for a
-  Claude chat, its **Mode** and **Model** as chips, the same as under the
-  prompt box - a click changes them for this job before it sends;
+  it is back to the bin. The second half of a double-click is no
+  answer, and says so. **Delete** in the queue list does the same to the
+  job the keys stand on, picking it first), and its prompt, editable until it sends; for a
+  Claude chat, its **Mode** and **Model** as lists, the same as under the
+  prompt box - a pick changes them for this job before it sends;
 - running - **Cancel**, and for a Claude chat **Watch in VS Code**, which
   opens the run's [live view](#a-queued-run-takes-the-tabs-place) in its
   window as the overlay's chip does;
@@ -4807,19 +4993,18 @@ window asks. Away is judged as the run ends, not as it starts: a prompt
 queued for the night opens its chat again by itself only if nobody has
 come back by the time it is done.
 
-- **Never the tab in front of you.** A chat's tab in front of a focused
-  window, with you at the PC, may hold a draft or an answer you are
-  reading: the job waits, `waits for you to leave its tab`, and looks
-  again after a minute, then 2, then every 5. One notice says so, with
-  **Hand over now**, which sends that one job at once - no other wait
-  changes. It counts toward the 2-hour alert and the 24-hour give-up as a
-  busy chat does.
+- **The tab in front of you too.** Since 1.6.10 a chat's tab in front of
+  a focused window is closed like any other: a window left focused cannot
+  tell you at the PC from nobody there, and a prompt queued from the phone
+  waited behind it until someone moved the mouse. A draft typed into the
+  tab goes with it. A window not yet reloaded to this version still
+  waits for you to leave the tab, and its job reads `waits for you to
+  leave its tab`.
 - **Never a chat mid-turn.** A job whose chat is working in its tab as
-  the run would start waits the same way and reads `waits for its chat's
-  turn to end`; the window asks the watcher to look again as
-  the turn ends. A window not yet reloaded to this version cannot say
-  which of the two it is, and its job reads `waits for you to leave its
-  tab`.
+  the run would start waits, reads `waits for its chat's turn to end`,
+  and looks again after a minute, then 2, then every 5; the window asks
+  the watcher to look again as the turn ends. It counts toward the 2-hour
+  alert and the 24-hour give-up as a busy chat does.
 - **A Codex chat VS Code's Codex extension holds.** Once you open a Codex
   chat in the Codex sidebar, the extension keeps it until that window is
   reloaded, and codex refuses a run on it at once. The job goes back in
@@ -4948,7 +5133,7 @@ chat a run has gone into.
   panel shows.
 - It is resumed with `codex exec resume <id>` in its own folder and sandbox
   mode, or the one `chatq -Sandbox` / `chatqrun -Sandbox` (the console's
-  **Sandbox** chips) gave the job: `read-only`, `workspace-write` or
+  **Sandbox** list) gave the job: `read-only`, `workspace-write` or
   `danger-full-access`. The network flag goes only with `workspace-write`.
 - A chat whose last turn recorded a sandbox no `codex exec` takes - the
   desktop app's `managed`, say - runs in `workspace-write`, and the job's
@@ -4996,7 +5181,7 @@ first), `queue_list` (open and failed jobs; `all` adds finished ones),
 | Copilot Chat | `<Code user>/workspaceStorage/<hash>/chatSessions/<uuid>.json` |
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` (`CODEX_HOME` honoured, as it was when chatq loaded: the index, the Codex usage and the archive all read that one home) |
 | Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` (`GEMINI_CLI_HOME` honoured as the folder that holds `.gemini`, as the CLI does); the project's folder is read from `~/.gemini/projects.json`, else the `.project_root` file in its tmp folder. Read-only: found, searched, listed and deleted, not archived or queued ([Gemini CLI chats](#gemini-cli-chats)) |
-| Antigravity CLI | `~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl` (`GEMINI_CLI_HOME` honoured by chatq's reads, as the folder that holds `.gemini`); title and folder from `conversation_summaries.db` (read through `winsqlite3.dll`, from a copy), else the first prompt and `cache/last_conversations.json`. Found, searched and listed, and queued into (a run is `agy -p ... --conversation <id>`, held while another agy has the chat open); never deleted or archived ([Antigravity CLI chats](#antigravity-cli-chats)) |
+| Antigravity CLI | `~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl` (`GEMINI_CLI_HOME` honoured by chatq's reads, as the folder that holds `.gemini`); title and folder from `conversation_summaries.db` (read through `winsqlite3.dll`, from a copy), else the first prompt and `cache/last_conversations.json`. Found, searched and listed, queued into (a run is `agy -p ... --conversation <id>`, held while another agy has the chat open) and deleted by `chatrm` through `agy conversations clean`; never archived ([Antigravity CLI chats](#antigravity-cli-chats)) |
 | the CLIs | `claude` / `codex` on PATH, else the copy bundled in the VS Code extension; `CHATQ_CLAUDE` / `CHATQ_CODEX` override. PATH wins even when the copy there is older than the extension's - an npm install left behind, say - so `chatinstall` and `chatproviders` name the one picked, its version and where it came from, and warn when a PATH one is older than the extension's |
 | running chats (overlay) | `~/.claude/sessions/<pid>.json`, the list Claude Code keeps of what runs; the `<pid>.<hash>.key` beside each is never opened |
 | usage (overlay) | Claude's usage endpoint, with the login in `~/.claude/.credentials.json` (the keychain on macOS); the `cachedUsageUtilization` block of `~/.claude.json` as the fallback. Copilot's through `gh api copilot_internal/user` - `gh` with its own login (`CHATQ_GH` names another `gh`) |

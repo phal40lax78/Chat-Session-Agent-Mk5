@@ -609,9 +609,10 @@ $script:ChatProviders = [ordered]@{
         Extras   = { param($File, $Record) @() }
     }
 
-    # Found, listed, searched and, since 1.6.2, queued into (an agy -p run,
-    # New-ChatqRunLaunch); never deleted or archived. Its files are agy's,
-    # and agy deletes a chat itself (agy conversations clean <id>).
+    # Found, listed, searched, since 1.6.2 queued into (an agy -p run,
+    # New-ChatqRunLaunch) and, since 1.6.8, deleted by chatrm through agy
+    # (Remove-ChatAgySession: agy conversations clean --yes <id>, then the
+    # brain folder agy leaves); never archived. Its files are agy's.
     # Only the CLI's store, antigravity-cli\brain: the VS Code sidebar's hub keeps
     # its own, ~/.gemini/antigravity, which is not read.
     # Deferred: DEFERRED.md "OpenCode chats: no SQLite reader"

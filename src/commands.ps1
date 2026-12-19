@@ -1387,6 +1387,7 @@ function chatq {
     if ($res.Row.Provider -eq 'codex' -and $Mode) { Write-Host "  a Codex chat runs in a sandbox, not a mode - -Sandbox read-only, workspace-write or danger-full-access; nothing queued" -ForegroundColor Yellow; return }
     if ($res.Row.Provider -ne 'codex' -and $Sandbox) { Write-Host "  -Sandbox is for a Codex chat - $(if ($res.Row.Provider -eq 'antigravity') { 'an Antigravity' } else { 'a Claude' }) chat takes -Mode; nothing queued" -ForegroundColor Yellow; return }
     # Codex has its own limit, which the spare-quota wait does not read
+    # Deferred: DEFERRED.md "Spare quota for an Antigravity job"
     if ($spareMin -and $res.Row.Provider -ne 'claude') { Write-Host "  -WhenSpare is for a Claude chat - $(Format-ChatqProvider $res.Row.Provider) has its own limit; nothing queued" -ForegroundColor Yellow; return }
     Write-ChatqPromptHint $t $res -HasPrompt:$given -Continue:$Continue
     $info = Get-ChatqJobInfo $res.Row
@@ -1671,6 +1672,9 @@ function Invoke-ChatqNewChat {
     if ($provs.Count -and $provs[0] -notin 'claude', 'antigravity') { Write-Host '  a new chat is a Claude chat - start a Codex one in Codex' -ForegroundColor Yellow; return }
     $prov = if ($provs.Count) { $provs[0] } else { 'claude' }
     if ($Worktree -and $prov -ne 'claude') { Write-Host '  -Worktree is for a Claude chat - nothing queued' -ForegroundColor Yellow; return }
+    # Get-ChatqSpareHold waits only a Claude job, so an agy one would run at once
+    # Deferred: DEFERRED.md "Spare quota for an Antigravity job"
+    if ($WhenSpare -and $prov -ne 'claude') { Write-Host "  -WhenSpare is for a Claude chat - $(Format-ChatqProvider $prov) has its own limit; nothing queued" -ForegroundColor Yellow; return }
     $no = Get-ChatqModeRefusal $prov $Mode
     if ($no) { Write-Host "  $no - nothing queued" -ForegroundColor Yellow; return }
     if (-not ([string]$Folder).Trim()) { Write-Host "  -New takes the new chat's folder - chatq -New . for the one you are in" -ForegroundColor Yellow; return }
@@ -2277,6 +2281,10 @@ function chatnotify {
     phone's page offers Send now - and when it has. -UsageAlerts off,
     -UsageReset off.
 
+    VS Code tasks: an alert when a task ends - 'done', or 'failed' with
+    its exit code - from the overlay; not for one you stop, a background
+    one, or one that ran under -TaskMinSeconds (30). -TaskAlerts off.
+
     Quiet hours: -QuietHours 00:00-07:00 (this PC's clock) holds the
     phone's alerts, except -Urgent (failed, unless named otherwise; none
     for nothing), and sends them as one summary when the window ends. The
@@ -2403,6 +2411,8 @@ function chatnotify {
     .EXAMPLE
     chatnotify -UsageAt 75, 90
     .EXAMPLE
+    chatnotify -TaskMinSeconds 60
+    .EXAMPLE
     chatnotify -QuietHours 00:00-07:00 -Urgent failed, 'needs input'
     .EXAMPLE
     chatnotify -Say 'needs input', failed
@@ -2421,6 +2431,7 @@ function chatnotify {
         [string]$Confirm, [string]$ReplyPage, [ValidateSet('on', 'off')][string]$LiveAlerts,
         [ValidateSet('on', 'off')][string]$WhilePresent, [ValidateSet('on', 'off')][string]$TrustJoin,
         [ValidateSet('on', 'off')][string]$UsageAlerts, [string[]]$UsageAt, [ValidateSet('on', 'off')][string]$UsageReset,
+        [ValidateSet('on', 'off')][string]$TaskAlerts, [string]$TaskMinSeconds,
         [string]$QuietHours, [string[]]$Urgent, [string[]]$Say, [string]$SayLanguage,
         [ValidateSet('on', 'off')][string]$Permit, [string]$PermitWait, [string[]]$PermitTools,
         [ValidateSet('on', 'off')][string]$Ask, [string]$AskWait, [switch]$Manual,
@@ -2460,7 +2471,7 @@ function chatnotify {
         Write-Host '      chatnotify -Buttons on|off                                   answers as buttons on the ntfy notification' -ForegroundColor Cyan
         Write-Host '      chatnotify -LiveAlerts on|off / -WhilePresent on|off / -ReplyPage <https URL>' -ForegroundColor Cyan
         Write-Host '      chatnotify -TrustJoin on|off                                 pair at once when Join alone carries the pairing alert' -ForegroundColor Cyan
-        Write-Host '      chatnotify -UsageAt 90 / -UsageReset on|off / -QuietHours 00:00-07:00 / -Say ''needs input''' -ForegroundColor Cyan
+        Write-Host '      chatnotify -UsageAt 90 / -UsageReset on|off / -TaskAlerts on|off / -QuietHours 00:00-07:00 / -Say ''needs input''' -ForegroundColor Cyan
         Write-Host '      chatnotify -Permit on|off [-PermitWait <min>]                 approve tool calls from the phone' -ForegroundColor Cyan
         Write-Host '      chatnotify -Ask on|off [-AskWait <min>] [-Manual]              answer Claude''s questions from the phone' -ForegroundColor Cyan
         Write-Host '      chatnotify -FullText on|off / -Compose on|off / -Listen alerts|always / -NewMode <mode>' -ForegroundColor Cyan
@@ -2490,7 +2501,7 @@ function chatnotify {
     if ($Off) { $ch['Off'] = $true }
     if ($QuietMinutes -ge 0) { $ch['QuietMinutes'] = $QuietMinutes }
     # given at all, empty too: an empty -Command or -ReplyPage takes it away
-    foreach ($xn in 'Command', 'Events', 'ReplyPage', 'UsageAlerts', 'UsageAt', 'UsageReset', 'QuietHours', 'Urgent', 'Say', 'SayLanguage', 'PermitWait', 'PermitTools', 'AskWait', 'Reping') {
+    foreach ($xn in 'Command', 'Events', 'ReplyPage', 'UsageAlerts', 'UsageAt', 'UsageReset', 'TaskAlerts', 'TaskMinSeconds', 'QuietHours', 'Urgent', 'Say', 'SayLanguage', 'PermitWait', 'PermitTools', 'AskWait', 'Reping') {
         if ($PSBoundParameters.ContainsKey($xn)) { $ch[$xn] = $PSBoundParameters[$xn] }
     }
     # given and not empty. Ask: answering Claude's questions from the phone

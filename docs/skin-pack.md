@@ -202,7 +202,7 @@ nothing else; unknown keys are kept for the prototype and the writer.
 | Key | Shape (as lines.js) | Engine use |
 |---|---|---|
 | `events[]` | `n id name trig mood hold pri cd freq s{} extra[] killer[] pacifist[]` (`n` the event's number in the table, `trig` its trigger in words, `s` sample slot values for the writer's preview, optional - an event with no slots, or none worth a preview, leaves it out; the engine keys on `id`, which every event must have); `fail` adds `kinds[] again[] quoted[] streak[] recovery[]` | the event lines, keyed by `id`; `extra[].lb` the coalesced/re-nag pools; `fail.kinds[].key` the fail kinds with `cue readout t4 mood` |
-| `talk[]` | `mode topic when text` | random small talk; `mode` is `killer`, `pacifist` or `both`; `when` is `any`, `morning` (05-12), `afternoon` (12-17), `evening` (17-22), `late-night` (22-05), `many-chats-working` (3 or more) or `long-idle` (none at work for 15 minutes); any other `when` is never said |
+| `talk[]` | `mode topic when text` | random small talk; `mode` is `killer`, `pacifist` or `both`; `when` is `any`, `morning` (05-12), `afternoon` (12-17), `evening` (17-22), `late-night` (22-05), `many-chats-working` (3 or more) or `long-idle` (none at work for 15 minutes); any other `when` is never said. Beside the event slots a talk line may name the token sums, filled as `tokheavy` and `tokfirst` fill them (section 2): `{tokens_today}` `{cost_today}` `{times}` and `{tokens_week}` `{cost_week}` `{last}` `{change}` `{trend}`; a line whose figure is missing is out of the draw, so a cost line wants a twin without the cost |
 | `talkMood` | `{topic: mood}` | the face of a small-talk topic |
 | `hum` | `tune[] announce{} repeat[] cut{}` | the wait song |
 | `pacifist` | `name moods{} enter{} refuse{} protest[] modeNoted` | the takeover register |
@@ -230,6 +230,20 @@ report, below, which also fills `{project}`) and the weekly talk's
 talk's: the roast line said, then its sign-off, which the engine draws from
 `conversations.habit.closes`. A slot the engine cannot fill leaves
 the line out of the draw (it never prints a brace). A pack adds no slots.
+
+The usage events `u75` and `u90` keep their ids but follow the user's
+usage thresholds (config `usage.at`, one to three percents, 90 by default;
+`chatnotify -UsageAt`, the Phone alerts window's "Usage at" boxes), the
+same ones the usage heads-ups use: `u90` is a Claude or Codex 5-hour or
+weekly window passing the highest threshold set, `u75` passing any lower
+one. Each speaks once a window, only the highest threshold crossed in one
+look, and never at a limit; `{percent}` is the window's own figure, not the
+threshold. With the default `[90]` only `u90` speaks; the 75% line now comes
+only where 75 is set, and `usage.alerts` off (the phone heads-up) does not
+silence it. A pack's lines for the two ids need no change: their `name` and
+`trig` say what they now mean ("Usage threshold", "Usage top threshold"),
+and a line should not name a percent of its own (use `{percent}`). The
+overlay reads the thresholds from the snapshot's `config.usageAt`.
 
 #### dialog
 
@@ -784,7 +798,8 @@ Four pieces, each pure where it can be and tested with vectors in
    box; the panel's card shows the whole part at once), each part but the
    last held 1.2 s and 40 ms a character, 4 s at most; a click on it
    finishes the typing (Character view only), then turns, then
-   dismisses. `poke`
+   dismisses. The panel's card shows a line 30 s at the most: a P1
+   held for its chat then goes back to the strip's line. `poke`
    (a 1.5 s rest on the character with no bar, chip, card or menu over it
    there, 15 s apart at most and forced past the gates (0.11.35: a hover
    always gets a line, unless muted or a P1 or host's said is on show;

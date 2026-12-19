@@ -1181,16 +1181,108 @@ function Test-ChatJobsHold {
     return $false
 }
 
-function Write-ChatAgyBrainHint {
-    # An Antigravity chat's brain\<id> folder, which agy conversations clean
-    # leaves behind and chatq goes on listing the chat from: named for the
-    # user to delete after the clean, not before (agy would still hold its .db)
+# How long agy conversations clean may take before it is given up on
+$script:ChatAgyCleanSeconds = 30
+
+function Get-ChatAgyChatDirs {
+    <#
+    Where an Antigravity chat's files are, from its transcript's path: {Home,
+    Brain, Db} - the CLI home, its brain\<id> folder and conversations\<id>.db
+    - or $null where anything is not exactly what agy lays out. Strict on
+    purpose, since the folder is deleted recursively: the id is a GUID (an
+    empty one never gets as far as agy), the transcript is
+    brain\<id>\.system_generated\logs\transcript.jsonl by name and case, the
+    home beside brain holds a conversations folder, and brain\<id> is a plain
+    folder, never a link.
+    #>
+    param([string]$Path, [string]$Id)
+    if ($Id -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z' -or -not $Path) { return $null }
+    $logs = [IO.Path]::GetDirectoryName($Path)
+    $sys = if ($logs) { [IO.Path]::GetDirectoryName($logs) }
+    $dir = if ($sys) { [IO.Path]::GetDirectoryName($sys) }
+    $brain = if ($dir) { [IO.Path]::GetDirectoryName($dir) }
+    $agyHome = if ($brain) { [IO.Path]::GetDirectoryName($brain) }
+    if (-not $agyHome) { return $null }
+    if ([IO.Path]::GetFileName($Path) -cne 'transcript.jsonl' -or [IO.Path]::GetFileName($logs) -cne 'logs' -or
+        [IO.Path]::GetFileName($sys) -cne '.system_generated' -or [IO.Path]::GetFileName($dir) -cne $Id -or
+        [IO.Path]::GetFileName($brain) -cne 'brain') { return $null }
+    if (-not (Test-Path -LiteralPath (Join-Path $agyHome 'conversations') -PathType Container)) { return $null }
+    $item = Get-Item -LiteralPath $dir -Force -EA SilentlyContinue
+    if (-not $item -or -not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
+    return [pscustomobject]@{ Home = $agyHome; Brain = $dir; Db = (Join-Path (Join-Path $agyHome 'conversations') "$Id.db") }
+}
+
+function Clear-ChatReadOnlyTree {
+    # Clears ReadOnly on the files and folders under (and in) a folder, never
+    # entering a link: Remove-ChatAgySession deletes the folder after it
+    param([string]$Dir)
+    try { $entries = @(([IO.DirectoryInfo]$Dir).GetFileSystemInfos()) } catch { return }
+    foreach ($e in $entries) {
+        if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        if ($e.Attributes -band [IO.FileAttributes]::ReadOnly) {
+            try { $e.Attributes = [IO.FileAttributes]($e.Attributes -bxor [IO.FileAttributes]::ReadOnly) } catch {}
+        }
+        if ($e -is [IO.DirectoryInfo]) { Clear-ChatReadOnlyTree $e.FullName }
+    }
+}
+
+function Remove-ChatAgySession {
+    <#
+    chatrm for one Antigravity CLI chat, through agy: agy conversations clean
+    --yes <id> deletes conversations\<id>.db and presence\<id>.lock and leaves
+    brain\<id>, the folder chatq lists the chat from (seen 2026-12-18, agy
+    1.6.0) - so that folder is deleted here once agy has let go of the chat.
+    Kept, with its reason, where agy has the chat open or the look cannot
+    tell, where there is no agy, or where it fails. Never agy's own words: they
+    can hold a path, a name or an email, so only its exit code is said.
+    "not found" is a chat already cleaned in agy, and goes on to the folder.
+    #>
     param($Hit)
-    $p = if ($Hit.File) { $Hit.File.FullName } else { [string]$Hit.Record.Path }
-    if (-not $p) { return }
-    $dir = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $p))
-    if ((Split-Path -Leaf $dir) -ne [string]$Hit.Record.Id) { return }
-    Write-Host "           then its folder, which agy leaves: $dir" -ForegroundColor DarkGray
+    $title = $Hit.Record.Title
+    $id = [string]$Hit.Record.Id
+    $keep = {
+        param([string]$Why)
+        Write-Host "  KEPT     $title" -ForegroundColor Yellow
+        Write-Host "           $Why" -ForegroundColor DarkGray
+        return $false
+    }
+    $path = if ($Hit.File) { $Hit.File.FullName } else { [string]$Hit.Record.Path }
+    $dirs = Get-ChatAgyChatDirs $path $id
+    if (-not $dirs) { return (& $keep 'not in a folder agy keeps its chats in - nothing deleted') }
+    # the presence lock agy holds while it has the chat open (Test-ChatqAgyPresence).
+    # Off Windows a no-sharing open is no lock agy would respect: unsure
+    $lock = Get-ChatqAgyLockPath ([pscustomobject]@{ sessionId = $id; path = $path })
+    $presence = if ($script:ChatqIsWindows) { Test-ChatqAgyPresence $lock } else { 'unsure' }
+    if ($presence -eq 'held') { return (& $keep 'open in agy - close it there first') }
+    if ($presence -ne 'free') { return (& $keep 'could not tell whether agy has it open - nothing deleted') }
+    $exe = Find-ChatqExe 'antigravity'
+    if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { return (& $keep 'no agy CLI found - only agy can delete an Antigravity chat') }
+    $said = [System.Collections.Generic.List[string]]::new()
+    $ran = $null
+    try {
+        # stdin empty and closed, no window; a hang is killed with its children
+        $ran = Invoke-ChatqProcess -Exe $exe -ArgList @('conversations', 'clean', '--yes', $id) -StdIn '' -TimeoutSec $script:ChatAgyCleanSeconds -OnLine { param($l) $said.Add($l) }
+    }
+    catch { return (& $keep 'agy did not start - nothing deleted') }
+    if ($ran.Stopped) { return (& $keep "agy gave no answer in $($script:ChatAgyCleanSeconds) s - nothing deleted") }
+    # exit 1 and "not found": agy has no such chat, so it was cleaned there already
+    $cleaned = $ran.ExitCode -eq 1 -and (($said -join "`n") + "`n" + $ran.StdErr) -match '(?i)not found'
+    if ($ran.ExitCode -ne 0 -and -not $cleaned) { return (& $keep "agy exited $($ran.ExitCode) - nothing deleted") }
+    if (Test-Path -LiteralPath $dirs.Db) { return (& $keep 'agy still keeps it - nothing deleted') }
+    # Directory.Delete does not follow a link inside the folder, which Remove-Item
+    # -Recurse does under 5.1. It does throw on a read-only file under .NET
+    # Framework (5.1), which is no process holding it: the flag is cleared first
+    Clear-ChatReadOnlyTree $dirs.Brain
+    try { [IO.Directory]::Delete($dirs.Brain, $true) } catch {}
+    if (Test-Path -LiteralPath $dirs.Brain) {
+        Write-Host "  LOCKED   $title" -ForegroundColor Yellow
+        Write-Host '           still on disk - another process has it open' -ForegroundColor DarkGray
+        return $false
+    }
+    Add-ChatTombstone $path
+    Remove-ChatIndexRow $path
+    Write-Host "  deleted  $title" -ForegroundColor DarkGray
+    return $true
 }
 
 function Remove-ChatSession {
@@ -1199,15 +1291,8 @@ function Remove-ChatSession {
     # a non-terminating error - so without the check afterwards this printed
     # "deleted" for a chat that was still sitting there.
     param($Hit)
-    # agy owns its chats' files: conversations/<id>.db and the summaries row go
-    # only through agy, which leaves the brain folder chatq reads (seen
-    # 2026-12-18, agy 1.6.0) - so that folder is named to delete after it
-    if ($Hit.Provider -eq 'antigravity') {
-        Write-Host "  KEPT     $($Hit.Record.Title)" -ForegroundColor Yellow
-        Write-Host "           delete it in agy: agy conversations clean $($Hit.Record.Id)" -ForegroundColor DarkGray
-        Write-ChatAgyBrainHint $Hit
-        return $false
-    }
+    # agy owns its chats' files: only agy deletes its .db and its summaries row
+    if ($Hit.Provider -eq 'antigravity') { return (Remove-ChatAgySession $Hit) }
     $path = $Hit.File.FullName
     # What the chat leaves beside it, worked out while the transcript is still
     # there to read (a plan file is found by the slug inside it), and removed
@@ -1360,8 +1445,7 @@ function Save-ChatArchive {
     }
     if ($Hit.Provider -eq 'antigravity') {
         Write-Host "  KEPT     $title" -ForegroundColor Yellow
-        Write-Host "           not archived - delete it in agy: agy conversations clean $($Hit.Record.Id)" -ForegroundColor DarkGray
-        Write-ChatAgyBrainHint $Hit
+        Write-Host '           Antigravity chats are not archived - chatrm deletes one, through agy' -ForegroundColor DarkGray
         return $false
     }
     if ($Hit.Provider -eq 'codex') { return (Save-ChatCodexArchive $Hit) }
@@ -3703,14 +3787,14 @@ function chatrm {
     index that chatfind keeps warm; run chatindex to rebuild it.
     Also removes what the transcript leaves behind - sidecars, file-history and
     session-env for Claude, chatEditingSessions for Copilot. An Antigravity CLI
-    chat is kept, never deleted by chatq: delete it in agy, with
-    agy conversations clean <id>, then the brain\<id> folder agy leaves (it
-    names the folder).
+    chat is deleted through agy: agy conversations clean --yes <id>, then the
+    brain\<id> folder agy leaves. It is kept while agy has it open, or when
+    chatq cannot tell, and when agy fails - chatq says only agy's exit code.
     .PARAMETER Target
     One or more ids (prefixes are fine), or a chat title.
     .PARAMETER Provider
     Limit to claude, copilot, codex, gemini or antigravity. Defaults to all of
-    them; an Antigravity chat is named and kept (delete it in agy).
+    them.
     .PARAMETER Force
     Skip the confirmation prompts in title mode.
     .PARAMETER AllProjects
@@ -3768,8 +3852,8 @@ function chatarchive {
     A Claude chat and its leftovers move to data/archive/, with a manifest of
     where each came from; a Codex thread goes through codex archive. Copilot
     chats have an archive of their own in VS Code, Gemini CLI chats are not
-    archived yet (chatrm deletes one) and Antigravity CLI chats are kept: delete
-    one in agy. A chat at work is kept: a
+    archived yet (chatrm deletes one) and Antigravity CLI chats are kept
+    (chatrm deletes one, through agy). A chat at work is kept: a
     Claude chat working or open in a terminal, a Codex thread written in the
     last minute or with a turn that has not ended. An idle Claude chat open
     in a VS Code window is archived and its tab asked to close, as chatrm
@@ -3895,6 +3979,8 @@ function Invoke-ChatTake {
     }
     $names = if ($Provider) { $Provider } else { @($script:ChatProviders.Keys) }
     $deleted = 0
+    # an Antigravity CLI chat is in no VS Code list: no reload to advise for it
+    $listed = 0
     $lastTitle = ''
     $byId = -not ($Target | Where-Object { $_ -notmatch '^[0-9a-fA-F]{6,}(-[0-9a-fA-F-]*)?$' })
 
@@ -3920,7 +4006,7 @@ function Invoke-ChatTake {
         }
         foreach ($m in $old) {
             if (Test-ChatJobsHold $m -DropJobs:$DropJobs) { continue }
-            if (& $take $m) { $deleted++; $lastTitle = $m.Record.Title }
+            if (& $take $m) { $deleted++; $lastTitle = $m.Record.Title; if ($m.Provider -ne 'antigravity') { $listed++ } }
         }
     }
     # ids are not scoped to the project: an id names exactly one chat, so there
@@ -3946,7 +4032,7 @@ function Invoke-ChatTake {
                     $hit = [pscustomobject]@{ Provider = $name; File = $file; Record = $rec }
                     $found = $true
                     if (Test-ChatJobsHold $hit -DropJobs:$DropJobs) { continue }
-                    if (& $take $hit) { $deleted++; $lastTitle = $hit.Record.Title }
+                    if (& $take $hit) { $deleted++; $lastTitle = $hit.Record.Title; if ($hit.Provider -ne 'antigravity') { $listed++ } }
                 }
             }
             if (-not $found) { Write-Warning "no transcript for $id - already deleted, or wrong id" }
@@ -3983,11 +4069,11 @@ function Invoke-ChatTake {
         foreach ($m in $chosen) {
             # already shown once - by the confirm above, or by the picker list
             if (Test-ChatJobsHold $m -DropJobs:$DropJobs) { continue }
-            if (& $take $m) { $deleted++; $lastTitle = $m.Record.Title }
+            if (& $take $m) { $deleted++; $lastTitle = $m.Record.Title; if ($m.Provider -ne 'antigravity') { $listed++ } }
         }
     }
 
-    if ($deleted) {
+    if ($deleted -and $listed) {
         $what = if ($deleted -eq 1) { $lastTitle } else { "$deleted chats" }
         $kind = if ($Archive) { 'archived' } else { 'deleted' }
         # waiting is the default, -NoWait the way out: a reload taken

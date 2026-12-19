@@ -786,7 +786,9 @@ function Get-ChatqBlocks {
     $lanes = @{ claude = $null; codex = $null }
     foreach ($j in @(Get-ChatqJobs | Where-Object { $_.state -eq 'queued' -and $_.home })) { $lanes[(Get-ChatqLane $j)] = $j.home }
     foreach ($lane in @($lanes.Keys)) {
-        # agy has no limit chatq can read (Update-ChatqBlock leaves it alone too)
+        # an agy job has no home, so it seeds no lane here: its block is the
+        # overlay's figure (Get-ChatqAgyBlock), and reaches a caller through the
+        # watcher's state above, not this scan
         if ($lane -like 'antigravity*') { continue }
         $b = if ($lane -like 'codex*') { Get-ChatqCodexBlock $lanes[$lane] } else { Get-ChatqClaudeBlock $lanes[$lane] }
         if ($b) { $out[$lane] = $b }
@@ -977,6 +979,7 @@ function Get-ChatqUsagePace {
     return $null
 }
 
+# Deferred: DEFERRED.md "Antigravity in the usage line and the usage heads-ups"
 function Get-ChatqUsage {
     # How much of each window is used. Claude's comes from the utilisation it
     # caches in .claude.json, Codex's from the newest rollout's rate_limits -

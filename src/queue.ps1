@@ -1308,6 +1308,7 @@ function Resolve-ChatqWhenSpare {
     return @{ Minutes = $minutes; Target = $words; Error = $err; Note = $note }
 }
 
+# Deferred: DEFERRED.md "Spare quota for an Antigravity job"
 function Get-ChatqSpareHold {
     # Whether -Job, a job for spare quota, waits: $null when it may run now,
     # else @{ Until; Kind; Soft }. Until is when to look again - the start of
@@ -3308,6 +3309,7 @@ function Get-ChatqAgyOutcome {
     No limited, auth or overloaded kind: agy's own texts for those have not
     been seen yet, so such a run ends failed with what it said, and one
     that is told apart later joins here (docs/antigravity-spec.md).
+    Deferred: DEFERRED.md "Antigravity limit, 429 and signed-out outcomes"
     #>
     param($St, $Proc)
     $res = $St.Result
@@ -3690,6 +3692,32 @@ function Get-ChatqCodexBlock {
     return $best
 }
 
+# Deferred: DEFERRED.md "The Antigravity block reads the overlay's figure"
+function Get-ChatqAgyBlock {
+    # The weekly window of the overlay's Antigravity figure (-Usage:
+    # header.usage[] entries) that is full and resets later than -Now, the
+    # latest reset of them: agy leaves no rollout to read, so the block is
+    # the figure the overlay asked of `agy usage` (Get-ChatqUsageFigure's
+    # rule: none that is stale or over 30 minutes old). At is the figure's
+    # own time, which Update-ChatqBlock's history rule reads. Pure.
+    param($Usage, [datetime]$Now)
+    $e = Get-ChatqUsageFigure $Usage 'antigravity' '' $Now
+    if (-not $e) { return $null }
+    $at = [System.DateTimeOffset]::FromUnixTimeMilliseconds([int64]$e.at).LocalDateTime
+    $best = $null
+    foreach ($w in @(Get-ChatField $e 'windows')) {
+        # limited, not percent: the entry's percent is a whole number, so 99.6% used
+        # is written 100 with 0.4% of the bucket left; limited is judged on the
+        # unrounded figure and is clear once the reset has passed
+        if (-not $w -or [string](Get-ChatField $w 'label') -ne 'week' -or -not (Get-ChatField $w 'limited') -or -not (Get-ChatField $w 'resetsAt')) { continue }
+        $rs = [System.DateTimeOffset]::FromUnixTimeMilliseconds([int64]$w.resetsAt).LocalDateTime
+        if ($rs -gt $Now -and (-not $best -or $rs -gt $best.Until)) {
+            $best = [pscustomobject]@{ Until = $rs; Type = 'weekly'; Source = 'usage'; At = $at }
+        }
+    }
+    return $best
+}
+
 function Get-ChatqClaudeStatus {
     # "Claude Code" on status.claude.com: operational, degraded_performance,
     # partial_outage, major_outage or under_maintenance. $null when the page
@@ -3723,9 +3751,10 @@ function Invoke-ChatqProbe {
     and haiku would sail through it.
     #>
     param([string]$Provider, $Job, [switch]$NoModel)
-    # agy has no cheaper question than a turn (about 11k input tokens) and no
-    # limit chatq knows how to read, so there is nothing to ask first: it is
-    # allowed, and a run that fails says why itself (Get-ChatqAgyOutcome)
+    # agy has no cheaper question than a turn (about 11k input tokens), so there
+    # is nothing to ask first: it is allowed. Its weekly bucket at 0% is read
+    # from the overlay's figure (Get-ChatqAgyBlock), and a run that fails says
+    # why itself (Get-ChatqAgyOutcome)
     if ($Provider -eq 'antigravity') {
         return [pscustomobject]@{ Allowed = $true; Limited = $false; Overloaded = $false; Auth = $false; Error = $null; Until = $null; Type = $null; Detail = $null }
     }

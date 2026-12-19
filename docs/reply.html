@@ -1222,7 +1222,8 @@ var ChatqPage = (function () {
             };
         }
         // a prompt is the one thing it can take: queued, and handed to that
-        // chat once it is idle. Whatever the event, nothing else. Waiting on
+        // chat once its turn ends - its tab at the PC closed for the run,
+        // whoever is in front of it. Whatever the event, nothing else. Waiting on
         // a permission or a question, it cannot be answered from here: the
         // text waits until someone at the PC answers, so the box says so
         if (job === 'live') {
@@ -1230,7 +1231,7 @@ var ChatqPage = (function () {
             return {
                 text: true, send: { act: 'prompt', label: 'Send' }, more: [status],
                 placeholder: held ? 'A new prompt - not the answer' : 'Next prompt for this chat',
-                hint: held ? 'not the answer: a new prompt, for after the PC answers - behind a question, it asks you again first' : 'goes into this chat when it is idle', about: ''
+                hint: held ? 'not the answer: a new prompt, for after the PC answers - behind a question, it asks you again first' : 'goes in after its turn - closes its PC tab', about: ''
             };
         }
         var skip = { act: 'skip', label: 'Skip' };
@@ -1906,7 +1907,7 @@ var ChatqBoard = (function () {
             if (row.ni) return '#' + row.ni + ' needs input - a message does not answer it; its row in the queue does';
             if (row.live === 'waiting') return 'waits on you at the PC - a message goes once that is answered there';
             if (row.live === 'busy') return 'working now - a message goes when this turn ends';
-            if (row.live) return 'open - a message goes in when it is idle';
+            if (row.live) return 'open - goes in now, closes its tab';
             return row.q ? 'a message goes after the ' + row.q + ' queued for it' : 'a message goes next';
         }
         var jobs = type === 'queue' ? [{ n: row.n, s: row.s, e: row.e, k: row.k }] : (row.jobs || []);
@@ -1924,7 +1925,7 @@ var ChatqBoard = (function () {
         if (q) return queued;
         // what auto-continue does with it, in full, when the PC says (al)
         if (type === 'cut') return (row.al || row.d || 'cut off') + ' - a message goes after the reset';
-        if (type === 'open') return 'open in ' + (whereText(row.where) || 'a window') + ' - a message goes in when it is idle';
+        if (type === 'open') return 'open in ' + (whereText(row.where) || 'a window') + ' - goes in now, closes its tab';
         return 'a message goes next';
     }
     // The mode chip: the PC gives the phone's cap, and a mode above it is
