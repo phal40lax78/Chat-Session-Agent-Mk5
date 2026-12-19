@@ -398,6 +398,8 @@ a.linkish[hidden] { display: none; }
 .abody pre code { padding: 0; background: transparent; }
 .abody .tool, .abody .tools { display: block; margin: 0 0 6px; padding: 0; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; text-align: left; }
 .abody .note { margin: 0 0 8px; color: var(--warn); font-weight: 600; }
+/* a fence in the chat view: one muted line, as the card shows it */
+.abody .codeline { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
 .astate { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; font-size: 14px; color: var(--muted); }
 .astate button { min-height: 36px; padding: 4px 12px; border-radius: 10px; border: 1px solid var(--accent); background: transparent; color: var(--accent); font: inherit; font-weight: 600; }
 /* the question the chat waits on: above the whole
@@ -434,9 +436,6 @@ a.linkish[hidden] { display: none; }
 .acount { margin: 0; }
 @media (max-height: 520px) {
     .ask { max-height: 30vh; }
-    /* the answer stays while you type, in a box of its own that scrolls,
-       so the box and Send still fit above the keys */
-    .chat .answer .abody { max-height: 40vh; }
     .bhead .usage, .bfoot .blisten { display: none; }
 }
 /* The dark look is the game's HUD, as the overlay's quest tracker and its
@@ -526,6 +525,38 @@ a.linkish[hidden] { display: none; }
 .chat .talk:not(:has(> :not([hidden]))) { display: none; }
 .chat .talk > .answer, .chat .talk > .ask { border: 0; background: transparent; clip-path: none; margin: 0 -10px; }
 .chat .talk > .ask { margin: 0 0 10px; padding: 0; }
+/* The chat view is the screen's height, so the page itself does not scroll,
+   and its talk is the one box that does: the head and the compose area at
+   their own sizes, .talk the rest. With the keyboard up the same layout holds
+   in the smaller viewport. Only where a talk shows: the folders and a new
+   chat keep the page's own scroll. The talk keeps a box worth reading (9rem)
+   with the keys down too: on a short phone or with many picks the head and
+   the compose area must not squeeze it to nothing; if they do not fit with
+   it, the page scrolls past the head. #chat, not .chat - the alert's page is
+   .chat too. overflow-anchor is off so that the script keeps the place itself
+   when an earlier page is drawn above, with no browser moving it a second time. */
+#chat:has(.talk > :not([hidden])) { height: 100vh; height: 100dvh; }
+#chat > :not(.talk) { flex-shrink: 0; }
+#chat .talk { flex: 1 1 auto; min-height: 9rem; overflow-y: auto; overflow-anchor: none; overscroll-behavior-y: contain; scrollbar-width: thin; padding-bottom: 8px; }
+#chat .talk > * { flex-shrink: 0; }
+/* Earlier messages: pages above the last answer, oldest first, inside the
+   talk's scroller, with the line that asks for the next page on top. The
+   drag that asks must not reload the page (iOS before 16 ignores this; the
+   tap on the line works there). */
+.chat .earlier, .chat .earlier #cPages { display: flex; flex-direction: column; }
+.chat .talk > .earlier { margin: 0 -10px; }
+.earlier .cprompt { margin-right: 12px; }
+.cmp { margin: 4px 12px 10px; padding-top: 6px; border-top: 1px solid var(--line); text-align: center; color: var(--muted); font-size: 12px; }
+.emore { align-self: center; min-height: 36px; font-size: 13px; color: var(--muted); }
+.emore:disabled { opacity: 1; }
+html:has(#chat:not([hidden])) { overscroll-behavior-y: contain; }
+/* once an earlier page is drawn, the last answer's own "first N characters
+   are left out" is no longer the top of anything */
+.chat[data-earlier] #cAnswer .acut { display: none; }
+@media (max-height: 520px) {
+    /* the keyboard is up: no earlier pages then, the pull is off with the keys up */
+    .chat .earlier { display: none; }
+}
 @media (prefers-color-scheme: dark) {
     .chat { --hud-cyan: #5ef6ff; --hud-red: #ff5d54; }
     .chat .title { color: var(--q-proj); }
@@ -540,7 +571,7 @@ a.linkish[hidden] { display: none; }
     .chat .more button[aria-checked="true"] { border-color: var(--accent); background-color: rgba(255, 248, 80, .1); }
     .chat .more button::before { border-color: var(--hud-cyan); }
     .chat .more button[aria-checked="true"]::before { border-color: var(--accent); }
-    .chat .abody { scrollbar-color: var(--hud-red) transparent; }
+    .chat .abody, #chat .talk { scrollbar-color: var(--hud-red) transparent; }
     .chat textarea { border-color: rgba(255, 93, 84, .6); background: #0b0b0d; }
     .chat textarea:focus { outline-color: var(--q-proj); }
 }
@@ -665,7 +696,8 @@ a.linkish[hidden] { display: none; }
     <div id="cHead" class="row qhead"><span class="rm"><span id="cProj" class="rj" hidden></span><span class="qline"><span id="cBadge" class="qb" hidden></span><h1 id="cTitle" class="title"></h1></span></span></div>
     <p id="cMeta" class="meta"></p>
     <div class="cline"><span id="cMode" class="mchip"></span><span id="cState"></span><a id="cTunnel" class="linkish" target="_blank" rel="noopener noreferrer" hidden>Open in VS Code</a></div>
-    <div class="talk">
+    <div id="cTalk" class="talk">
+        <div id="cEarlier" class="earlier" hidden><button id="cMore" class="linkish emore" type="button"></button><div id="cPages"></div></div>
         <p id="cWho" class="who you" hidden>YOU</p>
         <p id="cPrompt" class="cprompt msg sent" hidden></p>
         <div id="cAsk" class="ask" hidden></div>
@@ -1490,7 +1522,7 @@ var ChatqBoard = (function () {
     var MAX_INFLATE = 4194304, MAX_ATTACH = 2097152;
     // what the phone sends about no alert, and read - the one alert act
     // this block adds (the watcher's list is the judge of both)
-    var ACTS = ['board', 'list', 'status', 'read', 'send', 'new', 'continue', 'now', 'skip', 'stop', 'retry', 'allow', 'answer'];
+    var ACTS = ['board', 'list', 'status', 'read', 'earlier', 'send', 'new', 'continue', 'now', 'skip', 'stop', 'retry', 'allow', 'answer'];
     var ALERT_ACTS = ['read'];
     // the whole answer comes with these, about a chat
     var FULL_EVENTS = ['done', 'needs input', 'failed'];
@@ -1521,6 +1553,7 @@ var ChatqBoard = (function () {
         if (act === 'new') return [['h', x.h], ['name', x.name || ''], ['text', x.text]];
         if (['now', 'skip', 'stop', 'retry', 'allow'].indexOf(act) >= 0) return [['h', x.h], ['n', x.n]];
         if (act === 'read' || act === 'continue') return [['h', x.h]];
+        if (act === 'earlier') return [['h', x.h], ['from', x.from]];
         if (act === 'answer') return [['h', x.h], ['id', x.id], ['rid', x.rid], ['qh', x.qh], ['a', x.a], ['o', x.o]];
         return [];
     }
@@ -2037,6 +2070,35 @@ var ChatqBoard = (function () {
     };
     function answerHead(p) { return 'Claude\'s answer' + (p && p.at ? ' - ' + hhmm(p.at) : ''); }
     function cutText(n) { return n > 0 ? 'The first ' + Number(n).toLocaleString('en-US') + ' characters are left out.' : ''; }
+    // Earlier messages in the chat view: the line under the talk's top, by
+    // state. \u2026 is an ellipsis, kept out of the file as a character.
+    var EARLIER = {
+        idle: 'Earlier messages - pull down, or tap',
+        loading: 'Getting earlier messages\u2026',
+        top: 'Start of the chat.',
+        noanswer: 'No answer from the PC - pull down to try again.',
+        empty: 'Nothing to show in that stretch - pull down for earlier.',
+        nodecomp: PANEL.nodecomp,
+        refused: function (say) { return String(say || 'The PC said no') + ' - pull down to try again.'; }
+    };
+    // A page from the PC as what is drawn: you and cmp each their own, every
+    // run of text, tools and notes one body. What is not a part of those kinds,
+    // or has no words, is dropped.
+    function earlierModel(parts) {
+        var out = [], run = null;
+        (parts || []).forEach(function (p) {
+            if (!p || typeof p.s !== 'string' || !p.s) return;
+            if (p.t === 'you' || p.t === 'cmp') { run = null; out.push({ t: p.t, s: p.s }); return; }
+            if (p.t !== 'text' && p.t !== 'tool' && p.t !== 'note') return;
+            if (!run) { run = { t: 'abody', parts: [] }; out.push(run); }
+            run.parts.push({ t: p.t, s: p.s });
+        });
+        return out;
+    }
+    // A drag down of this many px, begun with the talk at its top, asks for
+    // an earlier page - unless the keyboard is up or the touch began in a field
+    var PULL_PX = 64;
+    function pullWanted(o) { return !!o && typeof o.dy === 'number' && o.dy >= PULL_PX && !!o.atTop && !o.keyboard && !o.inField; }
     // A word the PC put in a why line (a mode, a version): one line, short
     function word(s) { return String(s || '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 40); }
     // Why the phone cannot answer, in the page's words:
@@ -2181,6 +2243,7 @@ var ChatqBoard = (function () {
         hhmm: hhmm, ageText: ageText, sections: sections, projects: projects, olderRows: olderRows, rowSign: rowSign, rowView: rowView, whereText: whereText, norm: norm, filterRows: filterRows,
         chatOfJob: chatOfJob, chatActions: chatActions, stateLine: stateLine, modeText: modeText, listenText: listenText, tunnelUrl: tunnelUrl, tunnelFolderUrl: tunnelFolderUrl, rowDir: rowDir,
         usageLines: usageLines, notices: notices, cardText: cardText, answerHead: answerHead, cutText: cutText, askView: askView,
+        EARLIER: EARLIER, earlierModel: earlierModel, pullWanted: pullWanted, PULL_PX: PULL_PX,
         whyText: whyText, answerState: answerState, answerDraft: answerDraft, pickOption: pickOption, pickOther: pickOther, typeOther: typeOther,
         answerWire: answerWire, answerForm: answerForm, cleanOther: cleanOther
     };
@@ -3325,6 +3388,7 @@ var ChatqBoard = (function () {
     function backToBoard() {
         if (cv) cv.gen++;
         cv = null;
+        clearEarlier();
         mode = 'board';
         views('board');
         document.title = 'chatq board';
@@ -3550,9 +3614,15 @@ var ChatqBoard = (function () {
         cv.acts = [];
         cv.canSend = false;
         cv.picked = null;
+        // earlier pages belong to the chat opened, not to the next one
+        cv.earlier = null;
+        clearEarlier();
+        // a chat opens at the foot of its talk, where the newest message is
+        cv.foot = true;
         mode = 'chat';
         clearTimeout(bd.refresh);
         views('chat');
+        $('cTalk').scrollTop = 0;
         $('cStatus').hidden = true;
         $('cAnswer').hidden = true;
         $('cAnswer').textContent = '';
@@ -3628,6 +3698,7 @@ var ChatqBoard = (function () {
         $('cText').placeholder = 'Next prompt for this chat';
         if (canSend) $('cText').value = readDraftC();
         drawPicksC();
+        keepFoot('cAnswer');
     }
     function openFolders() {
         var b = bd.b;
@@ -3832,8 +3903,86 @@ var ChatqBoard = (function () {
         var quiet = function (kind, text) { if (kind === 'bad') drawPanel(id, 'none', { text: text }); };
         await sendAct('read', { h: h }, quiet, live, function (res, sealed, failed) {
             if (!live() || failed) return;
+            // a Claude chat's answer says where its turn began: from there the
+            // talk can be read further back, a page at a time
+            var pl = res && res.payload;
+            if (cv && pl && pl.kind === 'reply' && typeof pl.from === 'number' && isFinite(pl.from) && pl.from >= 0) {
+                cv.earlier = { h: h, from: pl.from, top: pl.from === 0, state: pl.from === 0 ? 'top' : 'idle', say: '', loading: false, pages: [] };
+                drawEarlier();
+            }
             settlePanel(id, res, null);
         }, null, ['reply', 'ack']);
+    }
+
+    // --- earlier messages: pages of the talk above the last answer -----------------
+    // cv.earlier: { h (the chat's handle), from (the byte offset the next page
+    // ends at), top, state, say, loading, pages (oldest first, each { cut,
+    // parts }) }. A page is drawn only if it ends below the last one's start;
+    // a failure leaves from alone, so trying again asks the same page.
+    function clearEarlier() {
+        $('cEarlier').hidden = true;
+        $('cPages').textContent = '';
+        $('cMore').textContent = '';
+        $('chat').removeAttribute('data-earlier');
+    }
+    function drawEarlier() {
+        var e = cv && cv.earlier;
+        if (!e) return clearEarlier();
+        var t = $('cTalk'), h0 = t.scrollHeight, t0 = t.scrollTop;
+        $('cEarlier').hidden = false;
+        var more = $('cMore');
+        more.textContent = e.state === 'refused' ? EARLIER_TEXT.refused(e.say) : EARLIER_TEXT[e.state] || EARLIER_TEXT.idle;
+        more.disabled = e.top || e.loading;
+        var box = $('cPages');
+        box.textContent = '';
+        e.pages.forEach(function (pg) {
+            var cut = B.cutText(pg.cut);
+            if (cut) box.appendChild(el('p', 'acut', cut));
+            B.earlierModel(pg.parts).forEach(function (k) {
+                if (k.t === 'you') box.appendChild(el('p', 'cprompt msg sent', k.s));
+                else if (k.t === 'cmp') box.appendChild(el('p', 'cmp', k.s));
+                else {
+                    var body = el('div', 'abody');
+                    drawBubbles(body, { parts: k.parts }, { codeShort: true });
+                    box.appendChild(body);
+                }
+            });
+        });
+        if (e.pages.length) $('chat').setAttribute('data-earlier', '1'); else $('chat').removeAttribute('data-earlier');
+        // the place kept: what was drawn above pushes the view down by as
+        // much as it is tall, so the scroll goes down by the same
+        var grew = t.scrollHeight - h0;
+        if (grew) t.scrollTop = t0 + grew;
+    }
+    var EARLIER_TEXT = B.EARLIER;
+    async function askEarlier() {
+        var e = cv && cv.earlier;
+        if (!e || e.loading || e.top || mode !== 'chat') return;
+        if (!B.canInflate()) { e.state = 'nodecomp'; return drawEarlier(); }
+        var my = cv.gen, from = e.from;
+        var live = function () { return cv && cv.gen === my && cv.earlier === e && mode === 'chat'; };
+        e.loading = true;
+        e.state = 'loading';
+        drawEarlier();
+        // the words of the line are the page's own; a post that failed or a
+        // seal that did not work ends the wait here, as no answer does
+        var say = function (kind) { if (kind === 'bad' && live()) { e.loading = false; e.state = 'noanswer'; drawEarlier(); } };
+        await sendAct('earlier', { h: e.h, from: from }, say, live, function (res, sealed, failed) {
+            if (!live()) return;
+            e.loading = false;
+            var pl = res && res.payload;
+            if (res && res.nodecomp) e.state = 'nodecomp';
+            else if (failed || !pl) e.state = 'noanswer';
+            else if (pl.kind === 'ack') { e.state = 'refused'; e.say = pl.say || ''; }
+            else if (pl.kind === 'earlier' && typeof pl.from === 'number' && isFinite(pl.from) && pl.from >= 0 && pl.from < from && Array.isArray(pl.parts)) {
+                e.from = pl.from;
+                e.top = pl.top === true || pl.from === 0;
+                if (B.earlierModel(pl.parts).length) e.pages.unshift({ cut: typeof pl.cut === 'number' ? pl.cut : 0, parts: pl.parts });
+                e.state = e.top ? 'top' : B.earlierModel(pl.parts).length ? 'idle' : 'empty';
+            }
+            else e.state = 'noanswer';
+            drawEarlier();
+        }, null, ['earlier', 'ack']);
     }
 
     // --- the whole answer, above the box --------------------------------------------
@@ -3843,6 +3992,16 @@ var ChatqBoard = (function () {
     // once - kept apart from gen, which every ask and every look counts up
     function panel(id) { return panels[id] || (panels[id] = { gen: 0, payload: null, full: false, note: '', asked: false }); }
     function stopPanel(id) { panel(id).gen++; }
+    // The chat view's talk is the one scroller. Whether you are at its foot
+    // is kept as you scroll (cv.foot), so a new answer drawn into it takes
+    // you to the foot only if you were there: reading above is not pulled
+    // away. A few px of slack for the browser's fractional scroll positions.
+    function atFoot(t) { return t.scrollHeight - t.scrollTop - t.clientHeight <= 4; }
+    function keepFoot(id) {
+        if (id !== 'cAnswer' || !cv || !cv.foot) return;
+        var t = $('cTalk');
+        t.scrollTop = t.scrollHeight;
+    }
     // A panel in one of its states: loading, shown, none, gone, asked,
     // noanswer, nodecomp - all but shown are words alone, with no button to
     // try again. Built with createElement and textContent alone: nothing the
@@ -3870,33 +4029,42 @@ var ChatqBoard = (function () {
             var cut = B.cutText(pl.cut);
             if (cut) box.appendChild(el('p', 'acut', cut));
             var body = el('div', 'abody');
-            drawBubbles(body, pl);
+            // the chat view shows a fence as one line; the alert page keeps it
+            drawBubbles(body, pl, { codeShort: id === 'cAnswer' });
             box.appendChild(body);
             if (p.note) box.appendChild(el('div', 'astate', p.note));
+            keepFoot(id);
             return;
         }
         var st = el('div', 'astate');
         st.appendChild(el('span', '', extra.text || B.PANEL[state] || ''));
         box.appendChild(st);
+        keepFoot(id);
     }
     // Claude's turn as the game's phone shows it: a small "CLAUDE - time"
     // heading the turn once, a bubble for each of B.bubbleModel's
     // messages, the tool lines and notes between them as drawBlocks has them
-    function drawBubbles(body, pl) {
+    // opts.codeShort: a fence is one muted line "[code, N lines]", as the PC's
+    // card shows it (the chat view sets it; the alert page's answer does not).
+    // Copy still has the whole fence: it reads the parts, not this drawing.
+    function drawBubbles(body, pl, opts) {
         // the turn's header heads the turn, above any tools it began with
         var items = B.bubbleModel(pl.parts), at = B.hhmm(pl.at);
         if (items.some(function (k) { return k.t === 'msg'; }))
             body.appendChild(el('p', 'who', 'CLAUDE' + (at ? ' ' + String.fromCharCode(0xB7) + ' ' + at : '')));
         items.forEach(function (k) {
-            if (k.t !== 'msg') { drawBlocks(body, [k]); return; }
+            if (k.t !== 'msg') { drawBlocks(body, [k], opts); return; }
             var m = el('div', 'msg');
-            drawBlocks(m, k.blocks);
+            drawBlocks(m, k.blocks, opts);
             body.appendChild(m);
         });
     }
-    function drawBlocks(body, blocks) {
+    function drawBlocks(body, blocks, opts) {
         blocks.forEach(function (k) {
-            if (k.t === 'pre') {
+            if (k.t === 'pre' && !k.table && opts && opts.codeShort) {
+                var n = k.s ? String(k.s).split('\n').length : 0;
+                body.appendChild(el('p', 'codeline', '[code, ' + n + (n === 1 ? ' line]' : ' lines]')));
+            } else if (k.t === 'pre') {
                 var pre = el('pre', k.table ? 'tbl' : '');
                 pre.appendChild(el('code', '', k.s));
                 body.appendChild(pre);
@@ -4291,6 +4459,36 @@ var ChatqBoard = (function () {
         if (cv && cv.type === 'new') openFolders();
         else backToBoard();
     });
+    // where the talk is scrolled to: at its foot or not (see keepFoot)
+    $('cTalk').addEventListener('scroll', function () { if (cv) cv.foot = atFoot($('cTalk')); }, { passive: true });
+    // An earlier page is asked for by a one-finger drag down of 64 px that began with the talk
+    // at its top, a wheel up at the top, or a tap on the line above the talk: nowhere
+    // with the keyboard up (the line is off the page then too), while one is
+    // loading, or at the chat's start. All listeners are passive: the page's
+    // own scroll is not held up for them.
+    var pull = null;
+    function keyboardUp() { return typeof window.matchMedia === 'function' && !!window.matchMedia('(max-height: 520px)').matches; }
+    function inField(n) {
+        for (; n; n = n.parentNode) { if (n.tagName === 'INPUT' || n.tagName === 'TEXTAREA' || n.tagName === 'SELECT') return true; }
+        return false;
+    }
+    function earlierAllowed() { var e = cv && cv.earlier; return mode === 'chat' && !!e && !e.loading && !e.top && !keyboardUp(); }
+    $('cTalk').addEventListener('touchstart', function (ev) {
+        var ts = ev && ev.touches;
+        pull = ts && ts.length === 1 ? { y: ts[0].clientY, atTop: $('cTalk').scrollTop <= 0, inField: inField(ev.target) } : null;
+    }, { passive: true });
+    $('cTalk').addEventListener('touchmove', function (ev) {
+        var ts = ev && ev.touches;
+        if (!pull) return;
+        if (!ts || ts.length !== 1) { pull = null; return; }
+        if (B.pullWanted({ dy: ts[0].clientY - pull.y, atTop: pull.atTop, keyboard: keyboardUp(), inField: pull.inField }) && earlierAllowed()) { pull = null; askEarlier(); }
+    }, { passive: true });
+    $('cTalk').addEventListener('touchend', function () { pull = null; }, { passive: true });
+    $('cTalk').addEventListener('touchcancel', function () { pull = null; }, { passive: true });
+    $('cTalk').addEventListener('wheel', function (ev) {
+        if (ev && ev.deltaY < 0 && $('cTalk').scrollTop <= 0 && earlierAllowed()) askEarlier();
+    }, { passive: true });
+    $('cMore').addEventListener('click', function () { if (earlierAllowed()) askEarlier(); });
     $('cSearch').addEventListener('input', function () { if (cv && cv.type === 'folders') drawFolders(); });
     $('cText').addEventListener('input', function () {
         if (cv && cv.pending && cv.pending.text !== $('cText').value.trim()) { cv.pending = null; $('cAgain').hidden = true; }

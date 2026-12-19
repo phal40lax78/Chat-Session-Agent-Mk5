@@ -3978,7 +3978,7 @@ function Test-ChatOverlayVerbArg {
     keys, as it drew them: "ask-go k1,k2". The headless host's panel names
     what its click was on (Invoke-ChatOverlayPanelVerb): "opened <key>
     <exit> [front|behind|none|looking]" or "opened <key> behind|late|nostart",
-    "delete <key>", "card <key>", "skin <id>" (a pack's id, written by
+    "delete <key>", "card <key> [<more>]" (the pages of earlier talk the card is scrolled back to: 1 to 3 digits, which only the Rust host reads), "skin <id>" (a pack's id, written by
     chatq-overlay --skin-import for the panel), "reload-answer <pid>:<id> reload|later",
     "auto-chip <key> dont|continue", and a setting of its box, "config
     opacity|maxRows|theme|recent|hudSize|characterSize|animations|panelLines <value>" - a key as a row's (s:<id>,
@@ -3989,7 +3989,8 @@ function Test-ChatOverlayVerbArg {
     switch -CaseSensitive ($Verb) {
         { $_ -cin 'ask-go', 'ask-leave' } { return ($Arg -cmatch '^[0-9A-Za-z_,-]{1,8000}$') }
         'opened' { return ($Arg -cmatch "^$key (-?[0-9]{1,5}( (front|behind|none|looking))?|behind|late|nostart)$") }
-        { $_ -cin 'delete', 'card', 'skin' } { return ($Arg -cmatch "^$key$") }
+        { $_ -cin 'delete', 'skin' } { return ($Arg -cmatch "^$key$") }
+        'card' { return ($Arg -cmatch "^$key( [0-9]{1,3})?$") }
         'reload-answer' { return ($Arg -cmatch "^$key (reload|later)$") }
         'auto-chip' { return ($Arg -cmatch "^$key (dont|continue)$") }
         'config' { return ($Arg -cmatch '^(opacity [0-9.]{1,6}|maxRows [0-9]{1,2}|theme (dark|light|system)|recent [0-9]{1,2}|hudSize (50|100|150|200)|characterSize (50|100|150|200)|animations (on|off|windows)|panelLines (on|off))$') }
@@ -4578,6 +4579,31 @@ function Get-ChatOverlayCardSource {
     return $out
 }
 
+# The Rust card's words::whole (native/overlay/collect/src/card/words.rs): a
+# reply as the card shows it, all of it - each paragraph one line with one
+# blank line between, a header's # marks dropped, a fenced block one line of
+# its own, [code, N lines], as the phone's chat view draws it.
+function Get-ChatOverlayCardWhole {
+    param([string]$Text)
+    if (-not $Text) { return '' }
+    $t = [regex]::Replace($Text, '```[\s\S]*?```', {
+            param($m)
+            # N: the lines between the fences, the info string after the
+            # opening ones not a line; a block with no line break is one
+            $inner = $m.Value.Substring(3, $m.Value.Length - 6)
+            $nl = $inner.IndexOf("`n")
+            $body = if ($nl -ge 0) { $inner.Substring($nl + 1) } else { $inner }
+            $n = 0
+            if ($body) {
+                if ($body.EndsWith("`n")) { $body = $body.Substring(0, $body.Length - 1) }
+                $n = ($body.Length - $body.Replace("`n", '').Length) + 1
+            }
+            "`n`n[code, $n line$(if ($n -eq 1) { '' } else { 's' })]`n`n"
+        })
+    $paras = @($t -split '\r?\n\s*\r?\n' | ForEach-Object { ($_ -replace '(?m)^\s*#+\s*', '' -replace '\s+', ' ').Trim() } | Where-Object { $_ })
+    return ($paras -join "`n`n")
+}
+
 # Deferred: DEFERRED.md "The hover card: what it leaves out"
 function Get-ChatOverlayCardModel {
     <#
@@ -4675,11 +4701,11 @@ function Get-ChatOverlayCardModel {
     # calls to sit among them
     $turnMs = [System.Collections.Generic.List[object]]::new()
     if ($you -and $you.Text) {
-        $turns.Add([pscustomobject]@{ Who = 'YOU'; At = (Format-ChatOverlayCardTime $you.At $now); Text = (Limit-ChatqText ($script:ChatOverlayControlRx.Replace([string]$you.Text, '')) 280 -Ellipsis) })
+        $turns.Add([pscustomobject]@{ Who = 'YOU'; At = (Format-ChatOverlayCardTime $you.At $now); Text = $script:ChatOverlayControlRx.Replace([string]$you.Text, '') })
         $turnMs.Add($you.At)
     }
     if ($Tail -and $Tail.Reply) {
-        $c = [pscustomobject]@{ Who = 'CLAUDE'; At = (Format-ChatOverlayCardTime $Tail.ReplyAt $now); Text = (Get-ChatqExcerpt $Tail.Reply 280) }
+        $c = [pscustomobject]@{ Who = 'CLAUDE'; At = (Format-ChatOverlayCardTime $Tail.ReplyAt $now); Text = (Get-ChatOverlayCardWhole $Tail.Reply) }
         # a prompt sent after it, not yet answered: the reply came first
         if ($turns.Count -and $you.At -and $Tail.ReplyAt -and [int64]$you.At -gt [int64]$Tail.ReplyAt) { $turns.Insert(0, $c); $turnMs.Insert(0, $Tail.ReplyAt) }
         else { $turns.Add($c); $turnMs.Add($Tail.ReplyAt) }
@@ -4688,7 +4714,7 @@ function Get-ChatOverlayCardModel {
     $olderMs = [System.Collections.Generic.List[object]]::new()
     $older = @(foreach ($u in @(if ($Tail -and $turns.Count) { $Tail.Talk })) {
             if (-not $u) { continue }
-            $text = if ($u.Who -eq 'YOU') { Limit-ChatqText ($script:ChatOverlayControlRx.Replace([string]$u.Text, '')) 280 -Ellipsis } else { Get-ChatqExcerpt $u.Text 280 }
+            $text = if ($u.Who -eq 'YOU') { $script:ChatOverlayControlRx.Replace([string]$u.Text, '') } else { Get-ChatOverlayCardWhole $u.Text }
             $olderMs.Add($u.At)
             [pscustomobject]@{ Who = [string]$u.Who; At = (Format-ChatOverlayCardTime $u.At $now); Text = $text }
         })

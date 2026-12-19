@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.6.12 — Earlier talk on demand on the card and the phone, whole messages, and compactions marked
+
+- **The card's talk goes back to the chat's start.** At the top of an
+  open card's talk, turn the wheel up once more: `Loading earlier
+  messages…`, then ten earlier messages above what you were reading,
+  which stays where it was; again, until `Start of chat`. Leaving the
+  row goes back to the ten newest.
+- **The card shows each message whole.** A long prompt or reply was cut
+  to 280 characters, a reply to its last paragraphs, ending in `…`. Now
+  the whole text shows, its paragraphs kept; the talk scrolls. A code
+  block shows as one line, `[code, 3 lines]`.
+- **Each compaction is marked.** Where Claude Code compacted the chat, the
+  card and the phone's chat view show its own line, `Conversation
+  compacted`, with its time. The talk reads straight across it: a
+  compaction keeps every earlier message in the transcript.
+- **The phone's chat view fills the screen, and its talk scrolls in
+  place.** The talk was as tall as its answer and the page scrolled; now
+  it is the box between the chat's head and the reply box, as with the
+  keyboard up, and opens at the newest message. A code block shows as
+  `[code, N lines]` there too; **Copy** still copies the code.
+- **Earlier messages on the phone.** Pull down at the top of a chat's
+  talk, or tap **Earlier messages**, for the stretch before, about
+  30,000 characters at a time (`reply.fullMax`), until `Start of the
+  chat.`. Claude chats only, not while the keyboard is up; 60 pages an
+  hour, each one of the day's whole answers.
+
+## 1.6.11 — The overlay no longer ends a healthy panel as hung
+
+- **The panel stays up on a PC where it was ended every minute.** Since
+  1.6.6 the host ends a panel Windows calls not responding for 60 s. It
+  asked every window of the panel, and one PC's panel had a hidden
+  "Default IME" window on a worker thread that never reads messages,
+  which Windows calls hung for good. So a healthy panel was ended three
+  times and the overlay stopped within 4 minutes of every start. Now
+  only the windows of the panel's own UI thread are asked; a panel that
+  really hangs is still ended.
+
 ## 1.6.10 — A queued prompt no longer waits for you to leave its chat's tab
 
 - **A queued run takes the chat's tab even when it is in front of you.**

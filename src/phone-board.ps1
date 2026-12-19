@@ -33,6 +33,8 @@ $script:ChatqComposeActs = @{
     list = @{ Age = 600; Class = 'look'; Kind = $null }
     status = @{ Age = 600; Class = 'look'; Kind = $null }
     read = @{ Age = 600; Class = 'read'; Kind = 'chat' }
+    # a page of the talk before the last answer: its own class, so paging a long chat does not use up read's
+    earlier = @{ Age = 600; Class = 'earlier'; Kind = 'chat' }
     send = @{ Age = 3600; Class = 'change'; Kind = 'chat' }
     continue = @{ Age = 3600; Class = 'change'; Kind = 'chat' }
     new = @{ Age = 3600; Class = 'change'; Kind = 'folder' }
@@ -47,7 +49,7 @@ $script:ChatqComposeActs = @{
 # how many of each in the last hour: a board is asked every 30 s while the
 # page is up, a list or a status now and then; what changes the queue, and
 # new chats above all, far less
-$script:ChatqComposeLimits = @{ board = 120; look = 30; read = 20; change = 20; new = 5 }
+$script:ChatqComposeLimits = @{ board = 120; look = 30; read = 20; earlier = 60; change = 20; new = 5 }
 # the last board built, and when (At, Body): a board asked again within 10 s
 # is sent as it was. A scan's rows are kept 40 s (Scan, ScanAt) and built on
 # again, with the queue and each row's jobs read afresh
@@ -305,7 +307,7 @@ function Receive-ChatqCompose {
             # the answer's share of ntfy.sh's day: a whole answer's for read
             $budget = $false
             if (-not $fail -or $say) {
-                $spend = if (-not $fail -and $composeAct -eq 'read') { 'full' } else { 'other' }
+                $spend = if (-not $fail -and $composeAct -in 'read', 'earlier') { 'full' } else { 'other' }
                 $budget = Add-ChatqDownSpent $st $spend ([int]$composeRc.DownPerDay) $now
             }
             if (-not $fail) {
@@ -339,13 +341,13 @@ function Receive-ChatqCompose {
         # the page that asked waits for its answer. One unreadable, or an act
         # this PC does not know, may have been a change. $rec.Say is set once
         # a minute at most, so the push keeps the refusal's rate limit.
-        if ($rec.Say -and $composeAct -notin 'board', 'list', 'status', 'read') { [void](Send-ChatqAlert 'reply' $rec.Say 1 -Loud -NoReply -Quick:$Quick) }
+        if ($rec.Say -and $composeAct -notin 'board', 'list', 'status', 'read', 'earlier') { [void](Send-ChatqAlert 'reply' $rec.Say 1 -Loud -NoReply -Quick:$Quick) }
         return $null
     }
     Write-ChatqReplyLog "compose $Id - $composeAct$(if ($pl.h) { " $($pl.h)" })"
     if (-not $rec.Budget) {
         Write-ChatqReplyLog "compose $Id - no answer: the day's down messages are used (reply.downPerDay)"
-        if ($composeAct -in 'board', 'list', 'status', 'read') { return [pscustomobject]@{ Act = $composeAct; Ok = $false; Say = 'the day''s budget is used'; Job = $null } }
+        if ($composeAct -in 'board', 'list', 'status', 'read', 'earlier') { return [pscustomobject]@{ Act = $composeAct; Ok = $false; Say = 'the day''s budget is used'; Job = $null } }
     }
     return (Invoke-ChatqCompose $pl $rec.Pick -Cid $cid -Rc $Rc -Quick:$Quick -NoAck:(-not $rec.Budget) -Raw $Message)
 }
@@ -409,11 +411,13 @@ function Invoke-ChatqCompose {
             # read: a prompt written while it goes is one the phone did not see
             $readAt = Get-ChatqStamp
             $readLen = try { [int64][System.IO.FileInfo]::new([string]$row.Path).Length } catch { $null }
-            $turn = Get-ChatqTurnText ([string]$row.Path) $Rc.FullMax
+            # -From: where earlier messages go on from; -SkipSummary: a compaction's
+            # summary is no prompt, so the answer starts at the one typed
+            $turn = Get-ChatqTurnText ([string]$row.Path) $Rc.FullMax -From -SkipSummary
             if (-not $turn -or -not @($turn.Parts).Count) { $say = 'that chat has no answer yet'; break }
             $body = [ordered]@{
                 v = 3; kind = 'reply'; ref = $Cid; ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); event = ''
-                title = (Format-ChatTitle ([string]$row.Title) 60); at = $(if ($turn.At) { $turn.At.ToUniversalTime().ToString('o') } else { $null }); cut = [int]$turn.Cut; parts = @($turn.Parts)
+                title = (Format-ChatTitle ([string]$row.Title) 60); at = $(if ($turn.At) { $turn.At.ToUniversalTime().ToString('o') } else { $null }); cut = [int]$turn.Cut; parts = @($turn.Parts); from = [int64]$turn.From
             }
             if ($NoAck) { return [pscustomobject]@{ Act = $act; Ok = $false; Say = 'the day''s budget is used'; Job = $null } }
             $r = Send-ChatqDown $Rc $Cid $body
@@ -437,6 +441,33 @@ function Invoke-ChatqCompose {
                 catch {}
             }
             return [pscustomobject]@{ Act = $act; Ok = [bool]$r.Ok; Say = $(if ($r.Ok) { 'answer sent' } else { $r.Error }); Job = $null }
+        }
+        'earlier' {
+            # a page of the talk before what the phone has: from the offset it
+            # holds, a line start of the transcript. Whole answers off means
+            # none here either - each page is one of the day's whole answers
+            if (-not $Rc.Full) { $say = 'whole answers are off on the PC - chatnotify -FullText on'; break }
+            $row = Get-ChatqRowById -Id $Pick.sessionId -Provider $Pick.provider -Path $Pick.path -Cwd $Pick.cwd
+            if (-not $row) { $say = 'that chat is gone'; break }
+            if ($row.Provider -ne 'claude') { $say = 'earlier messages are read from Claude chats only'; break }
+            # a from that is no whole number, or no line start of this file as
+            # it is now (a chat that began again), is a page that cannot be read
+            $before = $null
+            $fromAt = $Payload.from
+            if ($fromAt -is [int] -or $fromAt -is [long] -or $fromAt -is [double] -or $fromAt -is [decimal]) {
+                if ($fromAt -eq [Math]::Floor([double]$fromAt) -and [Math]::Abs([double]$fromAt) -lt 9e15) { $before = [int64]$fromAt }
+            }
+            $page = if ($null -ne $before) { Get-ChatqEarlierText ([string]$row.Path) $before $Rc.FullMax } else { $null }
+            if (-not $page) { $say = 'that chat''s transcript changed - open it again'; break }
+            $body = [ordered]@{
+                v = 3; kind = 'earlier'; ref = $Cid; ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                from = [int64]$page.From; top = [bool]$page.Top; cut = [int]$page.Cut; parts = @($page.Parts)
+            }
+            if ($NoAck) { return [pscustomobject]@{ Act = $act; Ok = $false; Say = 'the day''s budget is used'; Job = $null } }
+            # the pick's at and len stay as the read left them: a page of old
+            # talk is no new look at the chat, so a send is judged as before
+            $r = Send-ChatqDown $Rc $Cid $body
+            return [pscustomobject]@{ Act = $act; Ok = [bool]$r.Ok; Say = $(if ($r.Ok) { 'earlier messages sent' } else { $r.Error }); Job = $null }
         }
         'send' {
             $row = Get-ChatqRowById -Id $Pick.sessionId -Provider $Pick.provider -Path $Pick.path -Cwd $Pick.cwd
@@ -556,7 +587,7 @@ function Invoke-ChatqCompose {
     # the ack reaches only a page still open, and none goes under -NoAck, so
     # a send typed and the phone locked was refused unheard. A look is not:
     # the page that asked is waiting for it.
-    if (-not $ok -and $act -notin 'board', 'list', 'status', 'read') { [void](Send-ChatqAlert 'reply' $(if ($push) { $push } else { $say }) 1 -Loud -Job $job -NoReply -Quick:$Quick) }
+    if (-not $ok -and $act -notin 'board', 'list', 'status', 'read', 'earlier') { [void](Send-ChatqAlert 'reply' $(if ($push) { $push } else { $say }) 1 -Loud -Job $job -NoReply -Quick:$Quick) }
     return [pscustomobject]@{ Act = $act; Ok = $ok; Say = $say; Job = $job }
 }
 

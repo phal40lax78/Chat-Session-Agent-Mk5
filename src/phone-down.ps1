@@ -473,6 +473,78 @@ function Get-ChatqToolLine {
     return ("$($Block.name) $(([string]$arg -split "`n")[0])").Trim()
 }
 
+function Read-ChatqBytesAt {
+    # -Count bytes of an open file from -At, as bytes: fewer where the file
+    # ends first. Read until it has them all - one Read may hand back less
+    param($Stream, [int64]$At, [int]$Count)
+    $buf = [byte[]]::new($Count)
+    $null = $Stream.Seek($At, [System.IO.SeekOrigin]::Begin)
+    $n = 0
+    while ($n -lt $Count) {
+        $got = $Stream.Read($buf, $n, $Count - $n)
+        if ($got -le 0) { break }
+        $n += $got
+    }
+    if ($n -lt $Count) {
+        $short = [byte[]]::new($n)
+        [Array]::Copy($buf, $short, $n)
+        return , $short
+    }
+    return , $buf
+}
+
+function Get-ChatqLineIndex {
+    <#
+    Where the whole lines of a byte buffer are, found on the raw bytes: @{ S;
+    E }, the buffer position of each line's first byte and of the byte past
+    its last, the \n not in it. Offsets never come from a decoded string - a
+    cut first character, a BOM or U+FFFD changes its length, not the file's.
+    -DropFirst: the buffer was read from past the file's start, so its first
+    piece is part of a line and is left out. -KeepTail: a last piece with no
+    \n after it counts as a line (the buffer ends where the file does).
+    #>
+    param([byte[]]$Buf, [switch]$DropFirst, [switch]$KeepTail)
+    $s = [System.Collections.Generic.List[int]]::new()
+    $e = [System.Collections.Generic.List[int]]::new()
+    $pos = 0
+    $first = $true
+    while ($pos -lt $Buf.Length) {
+        $skip = $first -and $DropFirst
+        $nl = [Array]::IndexOf($Buf, [byte]10, $pos)
+        if ($nl -lt 0) {
+            if ($KeepTail -and -not $skip) { $s.Add($pos); $e.Add($Buf.Length) }
+            break
+        }
+        if (-not $skip) { $s.Add($pos); $e.Add($nl) }
+        $first = $false
+        $pos = $nl + 1
+    }
+    return [pscustomobject]@{ S = $s; E = $e }
+}
+
+function Get-ChatqLineText {
+    # line $I of a Get-ChatqLineIndex, decoded on its own
+    param([byte[]]$Buf, $Ix, [int]$I)
+    return [System.Text.Encoding]::UTF8.GetString($Buf, $Ix.S[$I], $Ix.E[$I] - $Ix.S[$I])
+}
+
+function Get-ChatqAssistantParts {
+    # what an assistant record says, in order: its text (a note when Claude
+    # Code wrote it itself, <synthetic> - a limit, a 529) and a line for each
+    # tool it called. $O is the parsed record.
+    param($O)
+    $out = [System.Collections.Generic.List[object]]::new()
+    $synthetic = [string]$O.message.model -eq '<synthetic>'
+    foreach ($b in @($O.message.content)) {
+        if (-not $b) { continue }
+        if ($b.type -eq 'text' -and ([string]$b.text).Trim()) {
+            $out.Add([ordered]@{ t = $(if ($synthetic) { 'note' } else { 'text' }); s = [string]$b.text })
+        }
+        elseif ($b.type -eq 'tool_use') { $out.Add([ordered]@{ t = 'tool'; s = (Get-ChatqToolLine $b) }) }
+    }
+    return $out.ToArray()
+}
+
 function Get-ChatqTurnText {
     <#
     The last turn of a Claude transcript, for the phone: everything after the
@@ -482,43 +554,166 @@ function Get-ChatqTurnText {
     prompt is further back; a turn longer than that is the part that fits.
     Over -Max characters the front goes (Select-ChatqPartsTail). Returns
     @{ Parts; Cut; At } - parts @{ t = text|tool|note; s } - or $null.
+    -SkipSummary: a compaction's summary (isCompactSummary) is no prompt, so
+    after an auto-compaction in the middle of a turn the turn still starts at
+    the prompt that was typed. -From: also @{ From }, the byte offset of the
+    line the turn's earliest part came from - the prompt's line when nothing
+    was cut, the first kept part's when the front was, the first whole line
+    read when there was no prompt - where Get-ChatqEarlierText goes on. Both
+    for the board's read; the alert's send leaves them off, and its result is
+    what it always was.
     #>
-    param([string]$Path, [int]$Max = 30000)
+    param([string]$Path, [int]$Max = 30000, [switch]$From, [switch]$SkipSummary)
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $null }
-    $len = try { ([System.IO.FileInfo]::new($Path)).Length } catch { return $null }
-    foreach ($size in 4MB, 16MB) {
-        $t = Read-ChatqTail $Path $size
-        if (-not $t) { return $null }
-        $lines = $t -split "`n"
-        # the first line of a tail is cut in two
-        $start = if ($size -lt $len) { 1 } else { 0 }
-        $from = -1
-        for ($i = $lines.Count - 1; $i -ge $start; $i--) {
-            if (Test-ChatqRealPrompt $lines[$i]) { $from = $i; break }
-        }
-        if ($from -lt 0 -and $size -lt $len) { continue }
-        $parts = [System.Collections.Generic.List[object]]::new()
-        $at = $null
-        for ($i = [Math]::Max($from + 1, $start); $i -lt $lines.Count; $i++) {
-            $l = $lines[$i]
-            if ($l.IndexOf('"type":"assistant"', [StringComparison]::Ordinal) -lt 0) { continue }
-            $o = try { $l | ConvertFrom-Json } catch { $null }
-            if (-not $o -or [string]$o.type -ne 'assistant' -or $o.isSidechain -eq $true -or -not $o.message) { continue }
-            if ($o.timestamp) { $at = $o.timestamp }
-            $synthetic = [string]$o.message.model -eq '<synthetic>'
-            foreach ($b in @($o.message.content)) {
-                if (-not $b) { continue }
-                if ($b.type -eq 'text' -and ([string]$b.text).Trim()) {
-                    $parts.Add([ordered]@{ t = $(if ($synthetic) { 'note' } else { 'text' }); s = [string]$b.text })
-                }
-                elseif ($b.type -eq 'tool_use') { $parts.Add([ordered]@{ t = 'tool'; s = (Get-ChatqToolLine $b) }) }
+    try { $fs = Open-ChatRead $Path } catch { return $null }
+    try {
+        # the length once, from the handle the bytes are read through
+        $len = $fs.Length
+        if ($len -le 0) { return $null }
+        foreach ($size in 4MB, 16MB) {
+            $start = [Math]::Max([int64]0, $len - $size)
+            $buf = Read-ChatqBytesAt $fs $start ([int]($len - $start))
+            # the first line of a tail is cut in two
+            $ix = Get-ChatqLineIndex $buf -DropFirst:($start -gt 0) -KeepTail
+            $n = $ix.S.Count
+            $prompt = -1
+            for ($i = $n - 1; $i -ge 0; $i--) {
+                $l = Get-ChatqLineText $buf $ix $i
+                if ($SkipSummary -and $l.IndexOf('"isCompactSummary":true', [StringComparison]::Ordinal) -ge 0) { continue }
+                if (Test-ChatqRealPrompt $l) { $prompt = $i; break }
             }
+            if ($prompt -lt 0 -and $start -gt 0) { continue }
+            $parts = [System.Collections.Generic.List[object]]::new()
+            $partAt = [System.Collections.Generic.List[int64]]::new()
+            $at = $null
+            for ($i = $prompt + 1; $i -lt $n; $i++) {
+                $l = Get-ChatqLineText $buf $ix $i
+                if ($l.IndexOf('"type":"assistant"', [StringComparison]::Ordinal) -lt 0) { continue }
+                $o = try { $l | ConvertFrom-Json } catch { $null }
+                if (-not $o -or [string]$o.type -ne 'assistant' -or $o.isSidechain -eq $true -or -not $o.message) { continue }
+                if ($o.timestamp) { $at = $o.timestamp }
+                foreach ($p in @(Get-ChatqAssistantParts $o)) { $parts.Add($p); $partAt.Add($start + $ix.S[$i]) }
+            }
+            $sel = Select-ChatqPartsTail $parts.ToArray() $Max
+            $res = [ordered]@{ Parts = @($sel.Parts); Cut = $sel.Cut; At = (ConvertTo-ChatqDate $at) }
+            if ($From) {
+                $res['From'] = [int64]$(
+                    if ($sel.Cut -gt 0) { $partAt[$parts.Count - @($sel.Parts).Count] }
+                    elseif ($prompt -ge 0) { $start + $ix.S[$prompt] }
+                    elseif ($n -gt 0) { $start + $ix.S[0] }
+                    else { $start })
+            }
+            return [pscustomobject]$res
         }
-        $sel = Select-ChatqPartsTail $parts.ToArray() $Max
-        $when = ConvertTo-ChatqDate $at
-        return [pscustomobject]@{ Parts = @($sel.Parts); Cut = $sel.Cut; At = $when }
+        return $null
     }
-    return $null
+    finally { $fs.Dispose() }
+}
+
+function Get-ChatqEarlierLineParts {
+    <#
+    What one transcript line shows on the phone as earlier talk, as parts
+    @{ t; s } in order - none for most lines: a compact_boundary system record
+    (not a side chat's) is a cmp, its content as written and the time it was
+    made; a prompt that was typed is a you (a slash command by its name, text
+    that is no tag Claude Code wrote - local command output is one); Claude's
+    text, tools and notes as in Get-ChatqTurnText. A compaction's own summary
+    is never a you.
+    #>
+    param([string]$Text)
+    if ($Text.IndexOf('"subtype":"compact_boundary"', [StringComparison]::Ordinal) -ge 0) {
+        $o = try { $Text | ConvertFrom-Json } catch { $null }
+        if ($o -and [string]$o.type -eq 'system' -and [string]$o.subtype -eq 'compact_boundary' -and $o.isSidechain -ne $true -and $o.content -is [string]) {
+            $when = ConvertTo-ChatqDate $o.timestamp
+            $s = [string]$o.content
+            if ($when) { $s += " $([char]0xB7) " + $when.ToString('HH:mm', [System.Globalization.CultureInfo]::InvariantCulture) }
+            return [ordered]@{ t = 'cmp'; s = $s }
+        }
+        return @()
+    }
+    if ($Text.IndexOf('"type":"user"', [StringComparison]::Ordinal) -ge 0) {
+        if ($Text.IndexOf('"isCompactSummary":true', [StringComparison]::Ordinal) -ge 0) { return @() }
+        if (-not (Test-ChatqRealPrompt $Text)) { return @() }
+        $slash = Read-ClaudeSlashCommand $Text
+        if ($slash) { return [ordered]@{ t = 'you'; s = $slash } }
+        $o = try { $Text | ConvertFrom-Json } catch { $null }
+        if (-not $o) { return @() }
+        $c = $o.message.content
+        $say = if ($c -is [string]) { $c.Trim() }
+        else { (@(@($c) | Where-Object { $_ -and $_.type -eq 'text' -and ([string]$_.text).Trim() -and -not ([string]$_.text).TrimStart().StartsWith('<', [StringComparison]::Ordinal) } | ForEach-Object { ([string]$_.text).Trim() }) -join "`n`n") }
+        if (-not $say -or $say.StartsWith('<', [StringComparison]::Ordinal)) { return @() }
+        return [ordered]@{ t = 'you'; s = $say }
+    }
+    if ($Text.IndexOf('"type":"assistant"', [StringComparison]::Ordinal) -ge 0) {
+        $o = try { $Text | ConvertFrom-Json } catch { $null }
+        if (-not $o -or [string]$o.type -ne 'assistant' -or $o.isSidechain -eq $true -or -not $o.message) { return @() }
+        return (Get-ChatqAssistantParts $o)
+    }
+    return @()
+}
+
+function Get-ChatqEarlierText {
+    <#
+    The talk before a line start, for the phone's "earlier messages": whole
+    lines back from -Before (a line start, so the byte before it is \n) until
+    their text reaches -Max characters, or the window's lines are used up -
+    8 MB of transcript, grown x4 up to -Cap while it holds no whole line.
+    A line longer than that is skipped unread, its place found by walking the
+    bytes back to the \n before it, and said in a note part. Returns @{ Parts;
+    Cut; From; Top }: parts @{ t = you|text|tool|note|cmp; s } oldest first,
+    From the line start of the earliest line looked at (Before for the next
+    page), Top when that is the file's start. $null when there is no file,
+    Before is not a line start inside it, or it cannot be read. The edge
+    always moves back, so a page that shows nothing is not a loop.
+    #>
+    param([string]$Path, [int64]$Before, [int]$Max = 30000, [int64]$Window = 8MB, [int64]$Cap = 16MB)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path) -or $Before -lt 1) { return $null }
+    try { $fs = Open-ChatRead $Path } catch { return $null }
+    try {
+        if ($Before -gt $fs.Length) { return $null }
+        $last = Read-ChatqBytesAt $fs ($Before - 1) 1
+        if ($last.Length -ne 1 -or $last[0] -ne 10) { return $null }
+        $size = [Math]::Max([int64]1, $Window)
+        $Cap = [Math]::Max($Cap, $size)
+        while ($true) {
+            $start = [Math]::Max([int64]0, $Before - $size)
+            $buf = Read-ChatqBytesAt $fs $start ([int]($Before - $start))
+            $ix = Get-ChatqLineIndex $buf -DropFirst:($start -gt 0)
+            if ($ix.S.Count -or $start -eq 0) { break }
+            if ($size -ge $Cap) {
+                # one line longer than the cap: past it, unread
+                $at = $start
+                $found = -1
+                while ($at -gt 0 -and $found -lt 0) {
+                    $n = [int][Math]::Min([int64]1MB, $at)
+                    $at -= $n
+                    $chunk = Read-ChatqBytesAt $fs $at $n
+                    $k = [Array]::LastIndexOf($chunk, [byte]10)
+                    if ($k -ge 0) { $found = $at + $k }
+                }
+                $edge = $found + 1
+                return [pscustomobject]@{ Parts = @([ordered]@{ t = 'note'; s = 'a line too long to read was left out' }); Cut = 0; From = [int64]$edge; Top = ($edge -eq 0) }
+            }
+            $size = [Math]::Min($size * 4, $Cap)
+        }
+        $groups = [System.Collections.Generic.List[object]]::new()
+        $total = 0
+        $edge = $Before
+        for ($i = $ix.S.Count - 1; $i -ge 0; $i--) {
+            $edge = $start + $ix.S[$i]
+            $lp = @(Get-ChatqEarlierLineParts (Get-ChatqLineText $buf $ix $i))
+            if ($lp.Count) {
+                $groups.Add($lp)
+                foreach ($p in $lp) { $total += ([string]$p.s).Length }
+            }
+            if ($total -ge $Max) { break }
+        }
+        $parts = [System.Collections.Generic.List[object]]::new()
+        for ($g = $groups.Count - 1; $g -ge 0; $g--) { foreach ($p in $groups[$g]) { $parts.Add($p) } }
+        $sel = Select-ChatqPartsTail $parts.ToArray() $Max
+        return [pscustomobject]@{ Parts = @($sel.Parts); Cut = $sel.Cut; From = [int64]$edge; Top = ($edge -eq 0) }
+    }
+    finally { $fs.Dispose() }
 }
 
 function Get-ChatqJobTurnText {

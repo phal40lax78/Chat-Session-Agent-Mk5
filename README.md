@@ -1928,6 +1928,18 @@ box of its own that scrolls, so **Send** stays in sight. For a job chatq ran it 
 log - Codex's too; for a chat you run yourself, the transcript from your
 last prompt on.
 
+In a chat's view the talk is always that box: the chat's head at the
+top, the reply box at the foot, and between them the talk, which fills
+the rest of the screen, scrolls in place and opens at the newest
+message. A code block there shows as one line, `[code, 3 lines]`;
+**Copy** still copies it whole. **Pull down at the top of the talk**
+(or tap **Earlier messages**) for the stretch before, about
+`reply.fullMax` characters at a time, put above what you were reading;
+again until `Start of the chat.` Where Claude Code compacted the chat, a
+line gives its own words and time, `Conversation compacted · 13:02`.
+Claude chats only, and not while the keyboard is up; each page is one
+of the day's whole answers.
+
 Over `reply.fullMax` (30,000 characters) the start is left out, since the
 conclusion is at the end, and the page says how much. The PC sends it just
 before the push, so it is usually there as the page opens; the page looks
@@ -2037,8 +2049,8 @@ or, when it waited on input, `#12 was answered in the chat at the PC and
 is closed - ...`. The page goes back to a board asked for afresh - the
 older chats too - and keeps the text for when the chat is opened again. In
 an hour the PC takes 120
-boards, 30 lists and statuses, and 20 changes, 5 of them new chats, from
-the phone; a refusal is told once a minute at most, and one of a change is
+boards, 30 lists and statuses, 20 changes, 5 of them new chats, and 60
+pages of earlier messages from the phone; a refusal is told once a minute at most, and one of a change is
 pushed as well, with no link, so it reaches you with the page closed or
 the phone locked. Everything it queues or
 requeues runs within `reply.maxMode`, and `data/logs/replies.log` names
@@ -3993,7 +4005,16 @@ order. The talk is always the same height, however few or many messages
 and calls it holds: it opens on the newest, at its foot, with a scroll
 bar at the right (in Character view the game's, a red thumb on a dim red
 line); **turn the wheel over the card** to scroll back to older
-turns, and down again to the newest.
+turns, and down again to the newest. **Turn it up once more at the
+top** for ten earlier messages, back to the chat's start: `Loading
+earlier messages…`, then the earlier ones above what you were reading,
+which stays where it was; `Start of chat` at the end. Leaving the row
+goes back to the ten newest. Each message shows whole, its paragraphs
+kept; a code block shows as one line, `[code, 3 lines]`. Where Claude
+Code compacted the chat, a centred line gives its own words and time,
+`Conversation compacted · 13:02`; the talk reads straight across it,
+since a compaction keeps every earlier message in the transcript. A
+Codex job has no transcript here, so no earlier talk.
 
 A cut-off chat's card has its answers at its foot, under the talk and
 what the chat is doing now, as the phone's reply options: sent bubbles
